@@ -36,7 +36,16 @@ const coop = () => net.inRoom;
 // View range: the 3D world is drawn only within about VIEW_R m of the player (fog hides the edge); things load a little
 // further out so nothing pops in. VR is the range in use: graphics quality scales it (low 0.8x, medium 1x, high 1.3x).
 const VIEW_R = 200, VIEW_SCALE = [0.8, 1, 1.3], VIEW_MAX = VIEW_R * VIEW_SCALE[2];
-let VR = VIEW_R * VIEW_SCALE[(() => { try { const q = localStorage.getItem('nishiGfx'); return q === null ? 2 : Math.max(0, Math.min(2, +q | 0)); } catch { return 2; } })()];
+// Starting quality: the player's saved choice, else picked from the graphics chip. Integrated and mobile GPUs start at
+// medium (low for software renderers), others at high. The frame loop then adapts the resolution to hold 60 fps.
+const GPU = (() => { try { const gl = document.createElement('canvas').getContext('webgl2'); const x = gl?.getExtension('WEBGL_debug_renderer_info'); const s = x ? gl.getParameter(x.UNMASKED_RENDERER_WEBGL) : ''; gl?.getExtension('WEBGL_lose_context')?.loseContext(); return String(s || ''); } catch { return ''; } })();
+const START_GFX = (() => {
+  try { const q = localStorage.getItem('nishiGfx'); if (q !== null) return Math.max(0, Math.min(2, +q | 0)); } catch { /* no storage */ }
+  if (/SwiftShader|llvmpipe|Software|Basic Render/i.test(GPU)) return 0;
+  if (/Intel|UHD|Iris|HD Graphics|Mali|Adreno|PowerVR|Apple GPU|Radeon\(TM\) Graphics|Vega \d+ Graphics/i.test(GPU)) return 1;
+  return 2;
+})();
+let VR = VIEW_R * VIEW_SCALE[START_GFX];
 const rand = (a, b) => a + Math.random() * (b - a);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -80,7 +89,8 @@ const GROUND_ROADS = M.roads.filter((r, i) => !(M.roadH && M.roadH[i]) && !((M.r
 try { await Promise.all([document.fonts.load('700 30px "Hind Siliguri"'), document.fonts.load('800 30px "Baloo Da 2"')]); await document.fonts.ready; } catch { /* fonts optional */ }
 
 // ================================================================ renderer, sky, lights
-const renderer = new THREE.WebGLRenderer({ canvas: $('c'), antialias: true, powerPreference: 'high-performance' });
+// MSAA multiplies the pixel work; only high quality pays for it (it can't change without a reload).
+const renderer = new THREE.WebGLRenderer({ canvas: $('c'), antialias: START_GFX === 2, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
 renderer.setSize(innerWidth, innerHeight);
 renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -960,6 +970,14 @@ let swingT = 0;
 
 const barrels = [], lightPool = [];
 for (let i = 0; i < 4; i++) { const l = new THREE.PointLight(0xff9a3c, 0, 26, 1); scene.add(l); lightPool.push(l); }
+// Every light costs every lit pixel, even at intensity 0. The fire and torch lights only exist at night (and the torch
+// whenever it is on), so daytime frames skip them. Each material keeps a compiled shader per light setup, and both
+// setups are compiled while loading (warmShaders), so dusk and dawn do not stall.
+let lightsNight = true;
+function setNightLights(on) {
+  if (on === lightsNight) return; lightsNight = on;
+  campLight.visible = on; for (const l of lightPool) l.visible = on;
+}
 const barrelGeo = new THREE.CylinderGeometry(0.35, 0.35, 0.9, 14).translate(0, 0.45, 0);
 const barrelMat = new THREE.MeshStandardMaterial({ ...pbrSet('rust'), color: 0xc8b0a0, roughness: 1 }); // a rusted oil drum (CC0 ambientCG Rust009)
 function placeBarrel(x, z) {
@@ -1465,7 +1483,7 @@ addEventListener('keydown', e => {
   if (e.code === 'KeyR') useFuel();
   if (e.code === 'KeyC') buildBarrel();
   if (e.code === 'KeyQ' || e.code === 'Tab') { game.tp = !game.tp; say(t(game.tp ? 'Third-person view.' : 'First-person view.')); if (drive) drive.interior.visible = !game.tp; }
-  if (e.code === 'KeyG') { setQuality((gfx + 2) % 3); fpsN = 0; fpsT = 0; tuned = true; say(t('Graphics: {q}.', { q: t(['low', 'medium', 'high'][gfx]) })); }
+  if (e.code === 'KeyG') { setQuality((gfx + 2) % 3); fpsN = 0; fpsT = 0; frameMs.length = 0; tuned = true; say(t('Graphics: {q}.', { q: t(['low', 'medium', 'high'][gfx]) })); }
   if (e.code === 'KeyK') head.toggle();
   if (e.code === 'KeyJ') { if (e.shiftKey) { head.flip(); say(t('Head tracking direction reversed.')); } else { head.recenter(); say(t('Head tracking recentred.')); } }
   if (e.code === 'KeyN') { scape.setMusic(!scape.music); say(t(scape.music ? 'Music on.' : 'Music off.')); }
@@ -1684,15 +1702,25 @@ function loadGame(d) {
 }
 
 // ================================================================ graphics quality: 2 high, 1 medium, 0 low
-let gfx = 2, roadWet = 0, roadWetShown = 0, dayNow = 1;
-try { const q = localStorage.getItem('nishiGfx'); if (q !== null) gfx = clamp(+q, 0, 2); } catch { /* default high */ }
+let gfx = START_GFX, roadWet = 0, roadWetShown = 0, dayNow = 1;
+// Adaptive resolution: the frame loop scales the pixel ratio (resScale x the quality's basePR) to hold about 60 fps.
+let basePR = 1, resScale = 1;
+const RES_MIN = 0.55;
+function applyRes() {
+  const pr = Math.max(0.4, basePR * resScale);
+  renderer.setPixelRatio(pr); composer.setPixelRatio(pr); renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight);
+}
 function setQuality(q, remember = true) {
   gfx = q;
   VR = VIEW_R * VIEW_SCALE[q]; camera.far = VR + 250; camera.updateProjectionMatrix(); sky.scale.setScalar(VR + 200); // pools pick VR up on their next refresh
   wallMats = q === 2 ? wallStd : wallLam;
   world.setMaterials({ wall: wallMats }); // loaded tiles now, new tiles from here on
-  const pr = q === 2 ? Math.min(devicePixelRatio, 1.5) : q === 1 ? 0.9 : 0.75;
-  renderer.setPixelRatio(pr); composer.setPixelRatio(pr); renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight);
+  basePR = q === 2 ? Math.min(devicePixelRatio, 1.5) : q === 1 ? 0.9 : 0.75; resScale = 1; applyRes();
+  // Shadows: high has soft 2048 shadows over 180 m; medium has plain PCF at 1024 over 110 m (most of the shadow cost is
+  // per pixel, so the cheaper filter matters more than the map size); low has none.
+  const st = q === 2 ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap, ext = q === 2 ? 90 : 55;
+  if (renderer.shadowMap.type !== st) { renderer.shadowMap.type = st; scene.traverse(o => { const m = o.material; if (m) for (const x of Array.isArray(m) ? m : [m]) x.needsUpdate = true; }); }
+  Object.assign(sun.shadow.camera, { left: -ext, right: ext, top: ext, bottom: -ext }); sun.shadow.camera.updateProjectionMatrix();
   sun.castShadow = q > 0; sun.shadow.mapSize.set(q === 2 ? 2048 : 1024, q === 2 ? 2048 : 1024); sun.shadow.map?.dispose(); sun.shadow.map = null; renderer.shadowMap.needsUpdate = true;
   if (remember) try { localStorage.setItem('nishiGfx', q); } catch { /* not saved */ }
 }
@@ -1740,7 +1768,7 @@ function update(dt) {
   if (game.t >= 24) { game.t -= 24; game.day++; dogWant = 4 + (Math.random() * 3 | 0); say(t('Day {d}. You made it through the night.', { d: game.day })); }
   game.ayeshaT = Math.max(0, game.ayeshaT - dt);
   updateWeather(dt, hours);
-  const W = weather, el = Math.sin((game.t - 6) / 12 * Math.PI), dayRaw = smooth(-0.12, 0.25, el), dusk = Math.max(0, 1 - Math.abs(el) * 5) * (el > -0.2 ? 1 : 0); dayNow = dayRaw;
+  const W = weather, el = Math.sin((game.t - 6) / 12 * Math.PI), dayRaw = smooth(-0.12, 0.25, el), dusk = Math.max(0, 1 - Math.abs(el) * 5) * (el > -0.2 ? 1 : 0); dayNow = dayRaw; setNightLights(lightsNight ? dayRaw < 0.6 : dayRaw < 0.45); torch.visible = lightsNight || torch.intensity > 0;
   const day = dayRaw * (1 - W.rain * 0.45);
   tA.copy(skyNight).lerp(skyDay, dayRaw).lerp(storm, W.rain * 0.7 * dayRaw); tB.copy(hazeNight).lerp(hazeDay, dayRaw).lerp(skyDusk, dusk * 0.6).lerp(storm, W.rain * 0.6 * dayRaw);
   if (W.flash > 0) { tA.lerp(new THREE.Color(0xdde6ff), W.flash * 3); tB.lerp(new THREE.Color(0xdde6ff), W.flash * 3); }
@@ -2612,9 +2640,14 @@ camera.position.set(player.x, 1.65, player.z);
 await prepareArea(player.x, player.z); // buildings within 400 m and roads within 1.5 km, before the start screen
 streamBusy = world.stats().pending > 0;
 const clock = new THREE.Clock();
-let fpsN = 0, fpsT = 0, tuned = false, saveT = 20, shadowTick = 0, playT = 0;
+const frameMs = [];
+let fpsN = 0, fpsT = 0, tuned = false, slowWins = 0, fastWins = 0, calm = 0, saveT = 20, shadowTick = 0, playT = 0;
 renderer.shadowMap.autoUpdate = false; renderer.shadowMap.needsUpdate = true;
 setQuality(gfx, false);
+async function warmShaders() { // compile the night and day light setups up front (see setNightLights)
+  for (const on of [true, false]) { setNightLights(on); torch.visible = on; try { await renderer.compileAsync(scene, camera); } catch { /* compiled on first use */ } }
+}
+await warmShaders();
 // head tracking layers on top of whatever view this frame set (every camera path sets its rotation each frame)
 function applyHead() {
   const h = head.update(performance.now()); if (!h.active) return;
@@ -2624,9 +2657,22 @@ function applyHead() {
 function frame() {
   const raw = clock.getDelta(), dt = Math.min(0.05, raw);
   if (!game.paused && !game.dead) playT += raw;
-  if (!tuned && playT > 8 && !game.paused && !cityMap.isOpen() && !streamBusy && raw < 0.2) { // judge speed after a warm-up, only while nothing is loading
-    fpsN++; fpsT += raw;
-    if (fpsT > 4) { const fps = fpsN / fpsT; fpsN = 0; fpsT = 0; if (fps < 24 && gfx > 0) { setQuality(gfx - 1); playT = 4; say(t('Graphics lowered to {q} for smoother play (G to change).', { q: t(['low', 'medium', 'high'][gfx]) })); } else tuned = true; }
+  // Hold about 60 fps: every second, lower the render resolution if frames were slow, raise it back after a run of
+  // full-speed seconds. Only when resolution is already at its floor and frames stay slow does the quality step down
+  // (once, and never after the player picked a quality with G). Skipped while paused, on the map or while tiles load.
+  if (playT > 3 && !game.paused && !cityMap.isOpen() && !streamBusy && raw < 0.2) {
+    fpsN++; fpsT += raw; if (frameMs.length < 240) frameMs.push(raw * 1000);
+    if (fpsT >= 1) { // the median frame, so one-off stalls (a street loading) don't count as a slow GPU
+      frameMs.sort((a, b) => a - b); const fps = 1000 / frameMs[frameMs.length >> 1]; fpsN = 0; fpsT = 0; frameMs.length = 0;
+      if (fps < 55) {
+        fastWins = 0; calm = 10;
+        if (resScale > RES_MIN) { resScale = Math.max(RES_MIN, resScale - (fps < 45 ? 0.12 : 0.06)); applyRes(); slowWins = 0; }
+        else if (fps < 45 && ++slowWins >= 4 && !tuned && gfx > 0) { tuned = true; slowWins = 0; setQuality(gfx - 1); say(t('Graphics lowered to {q} for smoother play (G to change).', { q: t(['low', 'medium', 'high'][gfx]) })); }
+      } else {
+        slowWins = 0; if (calm > 0) calm--;
+        if (fps >= 58 && ++fastWins >= 4 && calm === 0 && resScale < 1) { resScale = Math.min(1, resScale + 0.05); applyRes(); fastWins = 0; }
+      }
+    }
   }
   pollPad(dt);
   const running = coop() ? true : !game.paused && !game.dead && !cityMap.isOpen();
@@ -2673,7 +2719,7 @@ for (const b of document.querySelectorAll('.langBtn')) b.onclick = () => { setLa
 refreshLang();
 $('prog').firstChild.style.width = '100%';
 $('go').disabled = false;
-window.__game = { head, voices, scape, barks, get AC() { return AC; }, get dayNow() { return dayNow; }, player, S, inv, get game() { return game; }, get gfx() { return gfx; }, setQuality, camera, renderer, scene, planTiles: (x, z) => world.update(x, z), world, prepareArea, weather, veh, enemies, dogs, ai, get aiMs() { return aiMs; }, spawnNishi: (variant, x = player.x + 30, z = player.z) => spawnNishi(variant || 'nishi', x, z), loot, npcObjs, setTime: t => { game.t = t; }, get cityMap() { return cityMap; }, roads, props, metro, moveVehicle(v, x, z, y, a) {
+window.__game = { head, voices, scape, barks, get AC() { return AC; }, get dayNow() { return dayNow; }, player, S, inv, get game() { return game; }, get gfx() { return gfx; }, setQuality, get resScale() { return resScale; }, camera, renderer, scene, composer, bloom, sun, planTiles: (x, z) => world.update(x, z), world, prepareArea, weather, veh, enemies, dogs, ai, get aiMs() { return aiMs; }, spawnNishi: (variant, x = player.x + 30, z = player.z) => spawnNishi(variant || 'nishi', x, z), loot, npcObjs, setTime: t => { game.t = t; }, get cityMap() { return cityMap; }, roads, props, metro, moveVehicle(v, x, z, y, a) {
   if (v.driven && drive && drive.v === v) { Object.assign(v, { x, z, y: y || 0, a }); drive.pv.teleport(x, y || 0, z, a); drive.dry = { x, y: y || 0, z, a }; player.x = x; player.z = z; player.y = y || 0; return; }
   gDel(vehGrid, v.id, v.x, v.z); Object.assign(v, { x, z, y, a, pitch: 0, roll: 0 }); gAdd(vehGrid, v.id, x, z);
   if (physParked.has(v.id)) phys.addParked(v.id, v.t, x, y || 0, z, a); // addParked replaces the old body
