@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Street props · dev viewer</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Baloo+Da+2:wght@600;800&family=Hind+Siliguri:wght@400;600&display=swap">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#141634;color:#fdf6e9;font:14px/1.45 "Hind Siliguri",system-ui,sans-serif}
+canvas{display:block}
+#ui{position:fixed;top:10px;left:10px;width:330px;background:#141634e0;border:2px solid #f6b93b;border-radius:10px;padding:10px 12px;display:grid;gap:6px}
+#ui b{color:#f6b93b}
+#ui a{color:#19a7a0;margin-right:8px}
+#ui button,#ui select{font:600 13px "Hind Siliguri",sans-serif;background:#e8317a;color:#fff;border:0;border-radius:8px;padding:4px 10px;min-height:30px;cursor:pointer}
+#ui select{background:#252860}
+#ui input[type=range]{width:100%}
+#pools{font:12px/1.35 ui-monospace,monospace;white-space:pre;margin:0;max-height:34vh;overflow:auto}
+#msg{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#141634e0;border:2px solid #19a7a0;border-radius:10px;padding:6px 14px;display:none;max-width:80vw}
+#cross{position:fixed;left:50%;top:50%;width:8px;height:8px;margin:-4px;border-radius:50%;background:#e8317a;box-shadow:0 0 0 2px #0008;pointer-events:none}
+</style>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+"three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}
+</script>
+</head>
+<body>
+<div id="ui">
+  <div><b>Street props</b> · FPS <b id="fps">–</b> · calls <b id="calls">–</b> · props <b id="pcalls">–</b></div>
+  <div><a href="#kawran">Kawran Bazar</a><a href="#shahbag">Shahbag</a><a href="#dhanmondi">Dhanmondi</a></div>
+  <label>Time <b id="todv"></b><input type="range" id="tod" min="0" max="24" step="0.05" value="20.5"></label>
+  <div style="display:flex;gap:6px;flex-wrap:wrap"><select id="ptype"></select><button id="next">Next (N)</button><button id="lang">বাংলা / English</button><button id="push">Push test (P)</button></div>
+  <div id="loc" style="font-size:12px;opacity:.8"></div>
+  <pre id="pools"></pre>
+  <div style="font-size:12px;opacity:.75">Drag to orbit, right-drag to pan. The pink dot is the "player" (orbit target). E interacts with a stall in range. #x,z in the URL jumps anywhere.</div>
+</div>
+<div id="cross"></div>
+<div id="msg"></div>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { createStreetProps, PT_NAMES } from '../streetprops.js';
+import { lang, setLang } from '../i18n.js';
+
+const $ = id => document.getElementById(id);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.12;
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.info.autoReset = false;
+document.body.prepend(renderer.domElement);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.3, 4000);
+const controls = new OrbitControls(camera, renderer.domElement); controls.enableDamping = true; controls.maxPolarAngle = Math.PI * 0.49;
+const hemi = new THREE.HemisphereLight(0xdfe8ff, 0x6b5a40, 1.2); scene.add(hemi);
+const sun = new THREE.DirectionalLight(0xffffff, 3); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -120, right: 120, top: 120, bottom: -120, near: 1, far: 600 }); scene.add(sun, sun.target);
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.6, 0.55, 0.78); composer.addPass(bloom); composer.addPass(new OutputPass());
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight); });
+
+$('loc').textContent = 'Loading ../dhaka.json…';
+const M = await (await fetch('../dhaka.json')).json();
+const [HX, HZ] = M.half;
+
+// ground and grey road ribbons (pavement band drawn lighter underneath ground roads)
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(HX * 2 + 400, HZ * 2 + 400).rotateX(-Math.PI / 2), new THREE.MeshLambertMaterial({ color: 0xb8a98a }));
+ground.receiveShadow = true; scene.add(ground);
+{
+  const P = [], C = [], push = (x, y, z, c) => { P.push(x, y, z); C.push(c[0], c[1], c[2]); };
+  const col = h => { const c = new THREE.Color(h); return [c.r, c.g, c.b]; };
+  const PAVE = col(0xd2cbbb), MAIN = col(0x4d4f52), MINOR = col(0x6b6d70), FOOT = col(0xa89f90), BRIDGE = col(0x8a8c90);
+  M.roads.forEach((r, i) => {
+    const [cls, flags] = M.roadInfo[i], H = Array.isArray(M.roadH[i]) ? M.roadH[i] : null, w = r[0];
+    const bands = cls === 7 ? [[w, 0.06, FOOT]] : H || (flags & 10) ? [[w, 0.06, BRIDGE]] : [[w + 4, 0.03, PAVE], [w, 0.06, cls <= 4 ? MAIN : MINOR]];
+    for (let k = 1; k + 3 < r.length; k += 2) {
+      const ax = r[k], az = r[k + 1], bx = r[k + 2], bz = r[k + 3], l = Math.hypot(bx - ax, bz - az); if (l < 0.01) continue;
+      const nx = (bz - az) / l, nz = -(bx - ax) / l, ha = H ? H[(k - 1) / 2] : 0, hb = H ? H[(k + 1) / 2] : 0;
+      for (const [bw, y, c] of bands) {
+        const o = bw / 2, ya = ha + y, yb = hb + y;
+        push(ax + nx * o, ya, az + nz * o, c); push(ax - nx * o, ya, az - nz * o, c); push(bx - nx * o, yb, bz - nz * o, c);
+        push(ax + nx * o, ya, az + nz * o, c); push(bx - nx * o, yb, bz - nz * o, c); push(bx + nx * o, yb, bz + nz * o, c);
+      }
+    }
+  });
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(C, 3)); g.computeVertexNormals();
+  const m = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
+  m.receiveShadow = true; scene.add(m);
+}
+
+// buildings: grid for insideBuilding, extruded only near the current spot
+const CELL = 25, bgrid = new Map(), bld = [], key = (a, b) => (a + 3000) * 8000 + (b + 3000);
+M.buildings.forEach((rec, bi) => {
+  const n = (rec.length - 1) / 2; let minx = 1e9, maxx = -1e9, minz = 1e9, maxz = -1e9; const pts = new Float32Array(n * 2);
+  for (let i = 0; i < n; i++) { const x = rec[1 + i * 2], z = rec[2 + i * 2]; pts[i * 2] = x; pts[i * 2 + 1] = z; minx = Math.min(minx, x); maxx = Math.max(maxx, x); minz = Math.min(minz, z); maxz = Math.max(maxz, z); }
+  bld.push({ pts, minx, maxx, minz, maxz, h: rec[0] });
+  for (let gx = Math.floor(minx / CELL); gx <= Math.floor(maxx / CELL); gx++) for (let gz = Math.floor(minz / CELL); gz <= Math.floor(maxz / CELL); gz++) { const k = key(gx, gz); let a = bgrid.get(k); if (!a) bgrid.set(k, a = []); a.push(bi); }
+});
+const inPoly = (x, z, p) => { let ins = false; for (let i = 0, j = p.length - 2; i < p.length; j = i, i += 2) { const xi = p[i], zi = p[i + 1], xj = p[j], zj = p[j + 1]; if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) ins = !ins; } return ins; };
+function insideBuilding(x, z) { const l = bgrid.get(key(Math.floor(x / CELL), Math.floor(z / CELL))); if (!l) return false; for (const i of l) { const b = bld[i]; if (x > b.minx && x < b.maxx && z > b.minz && z < b.maxz && inPoly(x, z, b.pts)) return true; } return false; }
+let bMesh = null;
+function buildBuildings(cx, cz, R = 450) {
+  if (bMesh) { scene.remove(bMesh); bMesh.geometry.dispose(); }
+  const P = [];
+  for (const b of bld) {
+    if (b.maxx < cx - R || b.minx > cx + R || b.maxz < cz - R || b.minz > cz + R) continue;
+    const p = b.pts, n = p.length / 2, h = Math.max(3, b.h);
+    for (let i = 0; i < n; i++) { const j = (i + 1) % n, ax = p[i * 2], az = p[i * 2 + 1], bx = p[j * 2], bz = p[j * 2 + 1]; P.push(ax, 0, az, bx, 0, bz, bx, h, bz, ax, 0, az, bx, h, bz, ax, h, az); }
+    const contour = []; for (let i = 0; i < n; i++) contour.push(new THREE.Vector2(p[i * 2], p[i * 2 + 1]));
+    for (const t of THREE.ShapeUtils.triangulateShape(contour, [])) for (const k of t) P.push(p[k * 2], h, p[k * 2 + 1]);
+  }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.computeVertexNormals();
+  bMesh = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ color: 0xe6dccb, side: THREE.DoubleSide, transparent: true, opacity: 0.55, depthWrite: false }));
+  scene.add(bMesh);
+}
+
+await document.fonts.ready;
+let t0 = performance.now();
+const props = createStreetProps({ THREE, scene, M, insideBuilding });
+const buildMs = performance.now() - t0, D = props.data;
+console.log('street props built in', buildMs.toFixed(0), 'ms', props.stats());
+
+// jump spots
+const SPOTS = { kawran: [1279, -485], shahbag: [1000, 1150], dhanmondi: [-780, 330] };
+let closeView = false;
+function jump(x, z) {
+  const k = closeView ? 0.2 : 1; closeView = false;
+  controls.target.set(x, 0, z); camera.position.set(x + 45 * k, 55 * k + 2, z + 70 * k); controls.update(); buildBuildings(x, z); props.update(0.31, { x, z, y: 0, day: dayRaw, time: hour });
+}
+function fromHash() {
+  const h = location.hash.slice(1); if (SPOTS[h]) return jump(...SPOTS[h]);
+  const m = h.match(/^(-?[\d.]+),(-?[\d.]+)$/); if (m) return jump(+m[1], +m[2]);
+  jump(...SPOTS.kawran);
+}
+addEventListener('hashchange', fromHash);
+
+// cycle through props of one type
+PT_NAMES.forEach((nm, k) => { const o = document.createElement('option'); o.value = k; o.textContent = `${nm} (${D.counts[nm]})`; $('ptype').append(o); });
+const cursor = new Int32Array(PT_NAMES.length);
+function nextOfType() {
+  const t = +$('ptype').value, P = D.P;
+  for (let n = 0; n < P.n; n++) { const i = (cursor[t] + n) % P.n; if (P.type[i] === t) { cursor[t] = i + 1; closeView = true; location.hash = `${P.x[i].toFixed(1)},${P.z[i].toFixed(1)}`; return; } }
+}
+$('next').onclick = nextOfType;
+$('lang').onclick = () => { setLang(lang === 'bn' ? 'en' : 'bn'); props.refreshText(); };
+
+// time of day (same curve as main.js)
+let hour = 20.5, dayRaw = 0;
+const skyDay = new THREE.Color(0x8fb2cc), skyNight = new THREE.Color(0x060a1c);
+function setTime(h) {
+  hour = h; const el = Math.sin((h - 6) / 12 * Math.PI), t = Math.min(1, Math.max(0, (el + 0.12) / 0.37)); dayRaw = t * t * (3 - 2 * t);
+  hemi.intensity = 0.35 + 0.95 * dayRaw; sun.intensity = 3.1 * dayRaw;
+  scene.background = skyNight.clone().lerp(skyDay, dayRaw);
+  bloom.enabled = dayRaw < 0.6; bloom.strength = 0.25 + (1 - dayRaw) * 0.55;
+  $('todv').textContent = `${String(Math.floor(h)).padStart(2, '0')}:${String(Math.floor(h % 1 * 60)).padStart(2, '0')} · day ${dayRaw.toFixed(2)}`;
+}
+$('tod').oninput = e => setTime(+e.target.value); setTime(+$('tod').value);
+
+// push test: a red box drives through the orbit target along the view direction
+const car = new THREE.Mesh(new THREE.BoxGeometry(4.4, 1.4, 1.8), new THREE.MeshLambertMaterial({ color: 0xc0392b })); car.visible = false; car.castShadow = true; scene.add(car);
+let carT = 0; const carV = new THREE.Vector3();
+function pushTest() {
+  const f = new THREE.Vector3(); camera.getWorldDirection(f); f.y = 0; f.normalize();
+  carV.copy(f).multiplyScalar(12); car.position.copy(controls.target).addScaledVector(f, -24); car.position.y = 0.7; car.rotation.y = Math.atan2(-f.z, f.x); car.visible = true; carT = 4;
+}
+$('push').onclick = pushTest;
+const msg = text => { $('msg').textContent = text; $('msg').style.display = 'block'; clearTimeout(msg.t); msg.t = setTimeout(() => { $('msg').style.display = 'none'; }, 4000); };
+addEventListener('keydown', e => {
+  if (e.code === 'KeyP') pushTest();
+  if (e.code === 'KeyN') nextOfType();
+  if (e.code === 'KeyE') { const p = props.prompt(controls.target.x, controls.target.z); if (p) { const r = props.interact(p.id); msg(`${r.msg}  ${JSON.stringify({ stamina: r.stamina, water: r.water, hp: r.hp })}`); } }
+});
+
+fromHash();
+const clock = new THREE.Clock(); let frames = 0, acc = 0, uiT = 0;
+const st = { x: 0, z: 0, y: 0, day: 0, time: 0 };
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(0.1, clock.getDelta());
+  controls.update();
+  st.x = controls.target.x; st.z = controls.target.z; st.day = dayRaw; st.time = hour;
+  if (carT > 0) {
+    carT -= dt; car.position.addScaledVector(carV, dt);
+    const fx = Math.cos(car.rotation.y), fz = -Math.sin(car.rotation.y);
+    for (const s of [-1.3, 1.3]) props.pushFrom(car.position.x + fx * s, car.position.z + fz * s, 0.9, carV.x, carV.z);
+    if (carT <= 0) car.visible = false;
+  }
+  props.update(dt, st);
+  sun.position.set(st.x + Math.cos((hour - 6) / 12 * Math.PI) * 200, 160, st.z + 90); sun.target.position.set(st.x, 0, st.z);
+  renderer.info.reset();
+  if (bloom.enabled) composer.render(); else renderer.render(scene, camera);
+  frames++; acc += dt; uiT -= dt;
+  if (acc >= 0.5) { $('fps').textContent = Math.round(frames / acc); frames = 0; acc = 0; }
+  if (uiT <= 0) {
+    uiT = 0.25; const s = props.stats();
+    $('calls').textContent = renderer.info.render.calls; $('pcalls').textContent = s.drawCalls;
+    const p = props.prompt(st.x, st.z);
+    $('loc').textContent = `x ${st.x.toFixed(0)}, z ${st.z.toFixed(0)} · built in ${buildMs.toFixed(0)} ms · ${s.junctions} signal junctions` + (p ? ` · ${p.text}` : '');
+    $('pools').textContent = Object.entries(s.pools).map(([k, [n, cap]]) => `${k.padEnd(9)} ${String(n).padStart(4)} / ${cap}`).join('\n');
+  }
+});
+</script>
+</body>
+</html>

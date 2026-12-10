@@ -1,0 +1,93 @@
+# Third-party asset licences
+
+Every asset listed here is **CC0 1.0 Universal (public domain dedication)**,
+https://creativecommons.org/publicdomain/zero/1.0/. No attribution is required; this file is a courtesy record.
+All of them were downloaded on **2026-12-10**. Raw downloads are kept in `data/asset_downloads/`.
+The game-ready conversion notes are in `docs/ASSET_PLAN.md`.
+
+## Textures: Poly Haven (https://polyhaven.com/license)
+
+Each set was made from the 1K `diff`, `nor_gl` and `arm` JPGs and resized or re-encoded to 1024², JPEG quality 85.
+`rough.jpg` is the ARM green channel and `ao.jpg` is the ARM red channel. Normals use the OpenGL convention as published.
+
+| Game asset | Source page | Author(s) | Licence |
+|---|---|---|---|
+| textures/asphalt_fresh | https://polyhaven.com/a/clean_asphalt | Dimitrios Savva | CC0 |
+| textures/asphalt_worn | https://polyhaven.com/a/asphalt_02 | Rob Tuytel | CC0 |
+| textures/concrete | https://polyhaven.com/a/concrete_floor_worn_001 | Dimitrios Savva, Rico Cilliers | CC0 |
+| textures/plaster_painted | https://polyhaven.com/a/painted_plaster_wall | Amal Kumar | CC0 |
+| textures/brick_red | https://polyhaven.com/a/red_brick | Rob Tuytel | CC0 |
+| textures/pavers | https://polyhaven.com/a/concrete_pavers | Amal Kumar | CC0 |
+| textures/dirt | https://polyhaven.com/a/dirt_floor | eye-candy.xyz | CC0 |
+| textures/grass | https://polyhaven.com/a/leafy_grass | Charlotte Baglioni | CC0 (colour map tinted greener) |
+
+## Sky: Poly Haven
+
+| Game asset | Source page | Author | Licence |
+|---|---|---|---|
+| sky/kloofendal_misty_morning_puresky_2k.hdr | https://polyhaven.com/a/kloofendal_misty_morning_puresky | Greg Zaal | CC0 |
+
+## Models: Kenney (https://kenney.nl, author Kenney / Kenney Vleugels)
+
+All models were rescaled to metres, joined into one mesh, given an origin at the base centre and exported as GLB (Y-up).
+Nature models were recoloured to natural greens and browns.
+
+| Game asset | Source model | Kit page | Licence |
+|---|---|---|---|
+| nature/palm.glb | tree_palmDetailedTall | https://kenney.nl/assets/nature-kit | CC0 |
+| nature/tree_rain.glb | tree_plateau | https://kenney.nl/assets/nature-kit | CC0 |
+| nature/tree_mango.glb | tree_oak | https://kenney.nl/assets/nature-kit | CC0 |
+| nature/tree_banyan.glb | tree_detailed | https://kenney.nl/assets/nature-kit | CC0 |
+| nature/bush.glb | tree_fat | https://kenney.nl/assets/nature-kit | CC0 |
+| nature/plant.glb | plant_bushDetailed | https://kenney.nl/assets/nature-kit | CC0 |
+| props/bench.glb | detail-bench | https://kenney.nl/assets/retro-urban-kit | CC0 |
+| props/barrier_construction.glb | detail-barrier-type-a | https://kenney.nl/assets/retro-urban-kit | CC0 |
+| props/barrier_jersey.glb | detail-barrier-strong-type-a | https://kenney.nl/assets/retro-urban-kit | CC0 |
+| props/bin.glb | trashcan | https://kenney.nl/assets/furniture-kit | CC0 |
+| props/dumpster.glb | dumpster | https://kenney.nl/assets/city-kit-roads | CC0 |
+| props/cone.glb | construction-cone | https://kenney.nl/assets/city-kit-roads | CC0 |
+| props/lamp_post.glb | light-curved | https://kenney.nl/assets/city-kit-roads | CC0 |
+| props/traffic_light.glb | traffic-light | https://kenney.nl/assets/city-kit-roads | CC0 |
+| props/sign_stop.glb | road-sign-stop | https://kenney.nl/assets/city-kit-roads | CC0 |
+| props/sign_warning.glb | road-sign-warning | https://kenney.nl/assets/city-kit-roads | CC0 |
+| props/sign_street.glb | road-sign-street | https://kenney.nl/assets/city-kit-roads | CC0 |
+| props/utility_pole.glb | electricity-pole-single | https://kenney.nl/assets/city-kit-roads | CC0 |
+
+---
+
+# Batch 2 (downloaded 2026-12-10)
+
+## Textures: ambientCG (https://ambientcg.com/license, CC0 1.0)
+
+Made from each 1K-JPG zip: Color, NormalGL (already OpenGL, not converted), Roughness, AmbientOcclusion where shipped, and Metalness where shipped (saved as `metal.jpg`).
+Output is 1024², JPEG quality 85. Author: ambientCG (Lennart Demes).
+
+| Game asset | Source page | Licence | Notes |
+|---|---|---|---|
+| textures/tin_blue | https://ambientcg.com/view?id=CorrugatedSteel007A | CC0 | includes metal.jpg |
+| textures/tin_green_rust | https://ambientcg.com/view?id=CorrugatedSteel006A | CC0 | includes metal.jpg |
+| textures/tin_rust | https://ambientcg.com/view?id=CorrugatedSteel005 | CC0 | bare galvanised tin. Substitute for CorrugatedSteel008A, which is yellow-painted. Includes metal.jpg |
+| textures/rust | https://ambientcg.com/view?id=Rust009 | CC0 | |
+| textures/concrete_stained | https://ambientcg.com/view?id=Concrete035 | CC0 | source is 1024x512, stacked twice vertically to make 1024² (keeps the aspect; no ao in source) |
+| textures/asphalt_wet | https://ambientcg.com/view?id=Asphalt025C | CC0 | tagged wet, rain |
+
+## Night sky: Poly Haven
+
+| Game asset | Source page | Author | Licence |
+|---|---|---|---|
+| sky/rooftop_night_2k.hdr | https://polyhaven.com/a/rooftop_night | Greg Zaal | CC0 |
+
+## Sounds: Freesound (CC0 1.0 only)
+
+**Preview quality.** These are Freesound's public HQ preview MP3s (128 kbps), not the original uploads, because downloading originals requires a Freesound login. CC0 applies to the previews too.
+
+| Game asset | Source page | Author (Freesound user) | Licence | Length |
+|---|---|---|---|---|
+| sounds/horn_car.mp3 | https://freesound.org/people/keweldog/sounds/182474/ | keweldog | CC0 | 4.3 s |
+| sounds/horn_beep.mp3 | https://freesound.org/people/AmishRob/sounds/423990/ | AmishRob | CC0 | 0.7 s |
+| sounds/horn_bus.mp3 | https://freesound.org/people/LaurenPonder/sounds/635681/ | LaurenPonder | CC0 | 4.5 s |
+| sounds/bell_rickshaw.mp3 | https://freesound.org/people/bsumusictech/sounds/81875/ | bsumusictech | CC0 | 1.8 s (bicycle bell) |
+| sounds/crows.mp3 | https://freesound.org/people/talatahmed/sounds/452714/ | talatahmed | CC0 | 12.8 s ("Crows of Dhaka") |
+| sounds/rain_loop.mp3 | https://freesound.org/people/inuetc/sounds/507902/ | inuetc | CC0 | 54 s |
+| sounds/traffic_ambience.mp3 | https://freesound.org/people/Balaram_Mahalder/sounds/715399/ | Balaram_Mahalder | CC0 | 61 s (recorded in Dhaka) |
+| sounds/dog_bark.mp3 | https://freesound.org/people/ken788/sounds/386766/ | ken788 | CC0 | 2.6 s |

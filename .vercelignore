@@ -1,0 +1,11 @@
+# Only the playable game (game/) and the signalling API (api/) go to Vercel.
+# Tools, docs, the Node LAN server and dev-only data stay in GitHub but are not deployed.
+tools/
+docs/
+server/
+data/
+start.bat
+start-multiplayer.bat
+game/dev/
+game/world_test/
+game/dhaka.json

@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>dev: world streaming engine</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Baloo+Da+2:wght@600;800&family=Hind+Siliguri:wght@400;600;700&display=swap">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#20222a;color:#eee;font:12px/1.45 ui-monospace,Consolas,monospace}
+canvas{display:block}
+#hud{position:fixed;left:8px;top:8px;background:#000b;padding:6px 9px;border-radius:4px;max-width:520px;white-space:pre-wrap;pointer-events:none}
+#side{position:fixed;right:8px;top:8px;background:#000b;padding:6px 9px;border-radius:4px;display:flex;flex-direction:column;gap:4px;width:210px}
+#side button{font:inherit;background:#2c3140;color:#eee;border:1px solid #4a5268;border-radius:3px;padding:3px 6px;cursor:pointer;text-align:left}
+#side button:hover{background:#3a4156}
+#side button.on{background:#7a5a18;border-color:#c99a32}
+#side .h{color:#9cf;margin-top:4px}
+#fps{position:fixed;right:8px;bottom:8px;background:#000b;padding:3px 7px;border-radius:4px;font-size:14px}
+#help{position:fixed;left:8px;bottom:8px;background:#000b;padding:4px 8px;border-radius:4px;color:#bbb}
+</style>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+"three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}
+</script>
+</head>
+<body>
+<div id="hud">loading…</div>
+<div id="side">
+  <div class="h">jump</div>
+  <button data-x="1279" data-z="-485">Kawran Bazar</button>
+  <button data-x="-153" data-z="3593">Old Dhaka</button>
+  <button data-x="1800" data-z="-4600">Gulshan</button>
+  <button data-x="-2500" data-z="-4000">Mirpur</button>
+  <div class="h">building variants</div>
+  <button id="vUnf">next unfinished (concrete skeleton)</button>
+  <button id="vCol">next collapsed (ruin + rubble)</button>
+  <div id="vCount" style="color:#bbb"></div>
+  <div class="h">modes</div>
+  <button id="fast">fly fast: 80 m/s tour (F)</button>
+  <button id="night">night (N)</button>
+  <button id="qual">walls: Standard (G)</button>
+  <button id="roads">roads: on (R)</button>
+</div>
+<div id="fps">-- fps</div>
+<div id="help">drag: look · WASD: move · Space/C: up/down · Shift: ×4 · F: fly fast · N: night · G: wall material · ?world=world_test|world &amp; x= z=</div>
+<script type="module">
+import * as THREE from 'three';
+import { createWorldStream } from '../engine/worldstream.js';
+
+const $ = id => document.getElementById(id), hud = $('hud'), fpsEl = $('fps');
+const q = new URLSearchParams(location.search);
+// which world: ?world=world_test or ?world=world; default world/ when its manifest exists, else world_test/
+let worldName = q.get('world');
+if (!worldName) worldName = (await fetch('../world/manifest.json', { method: 'HEAD' }).then(r => r.ok).catch(() => false)) ? 'world' : 'world_test';
+const baseUrl = `../${worldName}/`;
+const manifest = await (await fetch(baseUrl + 'manifest.json')).json();
+try { await Promise.all([document.fonts.load('700 30px "Hind Siliguri"', 'বাংলা'), document.fonts.load('800 30px "Baloo Da 2"', 'বাংলা')]); await document.fonts.ready; } catch { /* fonts optional */ }
+
+// ---------------------------------------------------------------- renderer, sky, lights (as main.js, simplified)
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5)); renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.12;
+document.body.prepend(renderer.domElement);
+const scene = new THREE.Scene();
+scene.fog = new THREE.Fog(0xb8c4c4, 60, 650); scene.background = new THREE.Color(0xb8c4c4);
+const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.25, 1500); camera.rotation.order = 'YXZ'; scene.add(camera);
+const hemi = new THREE.HemisphereLight(0xdfe8ff, 0x6b5a45, 1.2); scene.add(hemi);
+const sun = new THREE.DirectionalLight(0xfff1dc, 2.4); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -90, right: 90, top: 90, bottom: -90, near: 1, far: 500 }); sun.shadow.bias = -0.0008; scene.add(sun, sun.target);
+{ const pm = new THREE.PMREMGenerator(renderer), es = new THREE.Scene();
+  es.add(new THREE.Mesh(new THREE.SphereGeometry(10, 32, 16), new THREE.ShaderMaterial({ side: THREE.BackSide,
+    vertexShader: 'varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+    fragmentShader: 'varying vec3 vP; void main(){ float h = normalize(vP).y; vec3 c = h > 0.0 ? mix(vec3(.86,.83,.74), vec3(.42,.58,.75), pow(h, .55)) : mix(vec3(.55,.5,.44), vec3(.22,.2,.18), -h); gl_FragColor = vec4(c, 1.0); }' })));
+  scene.environment = pm.fromScene(es, 0.03).texture; pm.dispose(); }
+const [HX, HZ] = manifest.half;
+{ const g = new THREE.PlaneGeometry(HX * 2 + 1600, HZ * 2 + 1600); g.rotateX(-Math.PI / 2);
+  const ground = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ color: 0xb8a98a })); ground.receiveShadow = true; scene.add(ground); }
+
+// ---------------------------------------------------------------- materials: copied from main.js
+const speckle = (g, S, n, a, b, alpha) => { for (let i = 0; i < n; i++) { const v = a + Math.random() * (b - a) | 0; g.fillStyle = `rgba(${v},${v},${v},${alpha})`; g.fillRect(Math.random() * S, Math.random() * S, 1 + Math.random() * 2, 1 + Math.random() * 2); } };
+function windowTextures(style) {
+  const S = 256, a = document.createElement('canvas'), e = document.createElement('canvas');
+  a.width = e.width = a.height = e.height = S;
+  const g = a.getContext('2d'), h = e.getContext('2d'), c = S / 4;
+  g.fillStyle = '#fff'; g.fillRect(0, 0, S, S); h.fillStyle = '#000'; h.fillRect(0, 0, S, S);
+  speckle(g, S, 2500, 200, 255, 0.3); // weathered plaster
+  for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) {
+    const X = x * c, Y = y * c;
+    g.fillStyle = '#d9d4cc'; g.fillRect(X, Y + c - 6, c, 6); // floor slab line
+    if (style === 0) { // grilled windows
+      g.fillStyle = '#4a5560'; g.fillRect(X + 14, Y + 14, c - 28, c - 30);
+      for (let k = 0; k < 4; k++) { g.fillStyle = '#6d757c'; g.fillRect(X + 16 + k * 9, Y + 14, 2, c - 30); }
+      g.fillStyle = '#8b939b'; g.fillRect(X + 12, Y + c - 18, c - 24, 4);
+      if (Math.random() < 0.38) { h.fillStyle = Math.random() < 0.7 ? '#ffcc77' : '#bfe0ff'; h.fillRect(X + 14, Y + 14, c - 28, c - 30); }
+    } else { // balcony with railing and a sliding door
+      g.fillStyle = '#3c4650'; g.fillRect(X + 8, Y + 10, c - 16, c - 22);
+      g.fillStyle = '#9aa7b0'; g.fillRect(X + c / 2 - 1, Y + 10, 2, c - 22);
+      g.fillStyle = '#c9c3b8'; g.fillRect(X + 4, Y + c - 24, c - 8, 4);
+      for (let k = 0; k < 7; k++) { g.fillStyle = '#5b6168'; g.fillRect(X + 6 + k * 8.5, Y + c - 22, 2, 14); }
+      g.fillStyle = '#c9c3b8'; g.fillRect(X + 4, Y + c - 10, c - 8, 4);
+      if (Math.random() < 0.3) { g.fillStyle = ['#e8317a', '#19a7a0', '#f6b93b', '#3b6ea5'][Math.random() * 4 | 0]; g.fillRect(X + 10, Y + c - 30, c - 24, 6); } // washing on the line
+      if (Math.random() < 0.38) { h.fillStyle = Math.random() < 0.7 ? '#ffcc77' : '#bfe0ff'; h.fillRect(X + 8, Y + 10, c - 16, c - 34); }
+    }
+  }
+  const r = document.createElement('canvas'); r.width = r.height = S; const rg = r.getContext('2d'), id = g.getImageData(0, 0, S, S), od = rg.createImageData(S, S);
+  for (let i = 0; i < id.data.length; i += 4) { const lum = id.data[i] * 0.3 + id.data[i + 1] * 0.59 + id.data[i + 2] * 0.11, v = lum < 105 ? 38 : 245; od.data[i] = od.data[i + 1] = od.data[i + 2] = v; od.data[i + 3] = 255; }
+  rg.putImageData(od, 0, 0);
+  const t1 = new THREE.CanvasTexture(a), t2 = new THREE.CanvasTexture(e), t3 = new THREE.CanvasTexture(r);
+  for (const t of [t1, t2, t3]) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 4; }
+  t1.colorSpace = t2.colorSpace = THREE.SRGBColorSpace;
+  return [t1, t2, t3];
+}
+const WTEX = [0, 1].map(st => windowTextures(st));
+const wallStd = WTEX.map(([m, em, ro]) => new THREE.MeshStandardMaterial({ vertexColors: true, map: m, emissiveMap: em, emissive: 0xffffff, emissiveIntensity: 0, roughnessMap: ro, roughness: 1, metalness: 0.05, envMapIntensity: 0.7 }));
+const wallLam = WTEX.map(([m, em]) => new THREE.MeshLambertMaterial({ vertexColors: true, map: m, emissiveMap: em, emissive: 0xffffff, emissiveIntensity: 0 }));
+const SHOPS = ['মায়ের দোয়া স্টোর', 'বিসমিল্লাহ হোটেল', 'ভাই ভাই টেলিকম', 'নিউ ঢাকা ফার্মেসি', 'আল্লাহর দান ভ্যারাইটিজ', 'ঢাকা টেইলার্স', 'সততা ইলেকট্রনিক্স', 'জননী মেডিসিন কর্নার'];
+const shopTex = (() => {
+  const c = document.createElement('canvas'); c.width = 2048; c.height = 256; const g = c.getContext('2d');
+  const boards = ['#1e7d3a', '#c0392b', '#f6b93b', '#2a5aa8', '#e8317a', '#19a7a0', '#6c3483', '#d35400'];
+  SHOPS.forEach((name, i) => {
+    const X = i * 256;
+    g.fillStyle = '#e9e4da'; g.fillRect(X, 0, 256, 256);
+    g.fillStyle = boards[i]; g.fillRect(X + 4, 6, 248, 66);
+    g.fillStyle = i === 2 ? '#141634' : '#ffffff'; g.font = '700 30px "Hind Siliguri", sans-serif'; g.textAlign = 'center'; g.fillText(name, X + 128, 50, 236);
+    if (i % 3 === 1) { // open shop: dark interior with shelves of goods
+      g.fillStyle = '#2a2420'; g.fillRect(X + 10, 80, 236, 170);
+      for (let r = 0; r < 4; r++) for (let k = 0; k < 9; k++) { g.fillStyle = ['#c0392b', '#f6b93b', '#2e7d32', '#3b6ea5', '#e9e4d8'][(r * 9 + k + i) % 5]; g.fillRect(X + 18 + k * 25, 92 + r * 40, 18, 26); }
+    } else { // rolling shutter
+      g.fillStyle = '#8f969c'; g.fillRect(X + 10, 80, 236, 170);
+      for (let y = 84; y < 250; y += 7) { g.fillStyle = '#6f767c'; g.fillRect(X + 10, y, 236, 2); }
+      g.fillStyle = '#4b5156'; g.fillRect(X + 118, 236, 20, 8);
+    }
+    g.fillStyle = '#7d766b'; g.fillRect(X, 248, 256, 8);
+  });
+  const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; return t;
+})();
+const shopMat = new THREE.MeshLambertMaterial({ map: shopTex, vertexColors: true });
+const adTex = (() => {
+  const c = document.createElement('canvas'); c.width = 512; c.height = 896; const g = c.getContext('2d');
+  [['#c0392b', 'সোনালী সিমেন্ট', 'মজবুত বাড়ির ভরসা', '#fff', '#f6d365'], ['#19a7a0', 'রূপসী শাড়ি ঘর', 'নতুন ঈদ কালেকশন', '#fff', '#fff3c4'],
+   ['#1d4f9c', 'নিউ ঢাকা হাউজিং', 'রেডি ফ্ল্যাট বিক্রি চলছে', '#fff', '#9fd3ff'], ['#f6b93b', 'মিষ্টিমুখ দই-মিষ্টি', 'বগুড়ার আসল স্বাদ', '#141634', '#7a1f2b']]
+    .forEach(([bgc, a, b, c1, c2], k) => {
+      const Y = k * 224; g.fillStyle = '#f4f1ea'; g.fillRect(0, Y, 512, 224); g.fillStyle = bgc; g.fillRect(8, Y + 8, 496, 208);
+      g.textAlign = 'center'; g.fillStyle = c1; g.font = '800 62px "Baloo Da 2", "Hind Siliguri", sans-serif'; g.fillText(a, 256, Y + 112, 470);
+      g.fillStyle = c2; g.font = '600 34px "Hind Siliguri", sans-serif'; g.fillText(b, 256, Y + 172, 470);
+    });
+  speckle(g, 512, 6000, 120, 255, 0.12);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; return t;
+})();
+const adMat = new THREE.MeshLambertMaterial({ map: adTex, vertexColors: true });
+const roofMat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+
+// ---------------------------------------------------------------- the engine
+const world = createWorldStream({ THREE, scene, baseUrl, manifest, materials: { wall: wallStd, shop: shopMat, roof: roofMat, ad: adMat } });
+let loadedEv = 0, unloadedEv = 0;
+world.onTileLoaded(() => loadedEv++); world.onTileUnloaded(() => unloadedEv++);
+
+// roads from base.json as thin lines, for orientation
+const roadLines = new THREE.Group(); scene.add(roadLines);
+fetch(baseUrl + manifest.base).then(r => r.json()).then(B => {
+  const P = [];
+  for (const r of B.roads || []) for (let i = 1; i + 3 < r.length; i += 2) P.push(r[i], 0.15, r[i + 1], r[i + 2], 0.15, r[i + 3]);
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
+  roadLines.add(new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0x3a3d42 })));
+}).catch(() => {});
+
+// ---------------------------------------------------------------- fly camera
+const cam = { x: +(q.get('x') ?? 1279), y: 40, z: +(q.get('z') ?? -485), yaw: 0.6, pitch: -0.35 };
+const keys = new Set();
+addEventListener('keydown', e => { if (e.target.tagName === 'INPUT') return; keys.add(e.code);
+  if (e.code === 'KeyF') toggleFast(); if (e.code === 'KeyN') toggleNight(); if (e.code === 'KeyG') toggleQual(); if (e.code === 'KeyR') toggleRoads(); });
+addEventListener('keyup', e => keys.delete(e.code));
+let drag = null;
+renderer.domElement.addEventListener('pointerdown', e => { drag = { x: e.clientX, y: e.clientY }; renderer.domElement.setPointerCapture(e.pointerId); });
+renderer.domElement.addEventListener('pointermove', e => { if (!drag) return; cam.yaw -= (e.clientX - drag.x) * 0.004; cam.pitch = Math.max(-1.5, Math.min(1.5, cam.pitch - (e.clientY - drag.y) * 0.004)); drag = { x: e.clientX, y: e.clientY }; });
+renderer.domElement.addEventListener('pointerup', () => { drag = null; });
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+function jump(x, z, y = 40) { cam.x = x; cam.z = z; cam.y = y; tour = null; $('fast').classList.remove('on'); world.update(x, z); }
+for (const b of document.querySelectorAll('#side button[data-x]')) b.onclick = () => jump(+b.dataset.x, +b.dataset.z);
+
+// fast tour at 80 m/s around the four jump points, 60 m up: the streaming stress test
+const TOUR = [[1279, -485], [-153, 3593], [-2500, -4000], [1800, -4600]];
+let tour = null;
+function toggleFast() { tour = tour ? null : { i: 0 }; $('fast').classList.toggle('on', !!tour); if (tour) cam.y = 60; }
+$('fast').onclick = toggleFast;
+let night = false;
+function toggleNight() {
+  night = !night; $('night').classList.toggle('on', night);
+  const day = night ? 0 : 1;
+  for (const m of [...wallStd, ...wallLam]) m.emissiveIntensity = (1 - day) * 1.1;
+  for (const m of wallStd) m.envMapIntensity = 0.08 + 0.62 * day;
+  hemi.intensity = night ? 0.25 : 1.2; sun.intensity = night ? 0.05 : 2.4;
+  scene.fog.color.setHex(night ? 0x101521 : 0xb8c4c4); scene.background.copy(scene.fog.color);
+}
+$('night').onclick = toggleNight;
+let lambert = false;
+function toggleQual() { lambert = !lambert; world.setMaterials({ wall: lambert ? wallLam : wallStd }); $('qual').textContent = `walls: ${lambert ? 'Lambert' : 'Standard'} (G)`; }
+$('qual').onclick = toggleQual;
+function toggleRoads() { roadLines.visible = !roadLines.visible; $('roads').textContent = `roads: ${roadLines.visible ? 'on' : 'off'} (R)`; }
+$('roads').onclick = toggleRoads;
+
+// variant finder: nearest not-yet-visited example among loaded tiles; looks at it from 30 m away
+const seen = new Set();
+function nextVariant(v) {
+  let best = null, bd = Infinity;
+  for (const t of world.loadedTiles()) for (const b of t.buildings) if (b.variant === v && !seen.has(b.id)) {
+    const d = (b.cx - cam.x) ** 2 + (b.cz - cam.z) ** 2; if (d < bd) { bd = d; best = b; }
+  }
+  if (!best) { hud.textContent = 'no example in the loaded tiles yet'; return; }
+  seen.add(best.id); tour = null; $('fast').classList.remove('on');
+  const dist = 22 + Math.max(best.maxx - best.minx, best.maxz - best.minz) * 0.6;
+  cam.x = best.cx + dist * 0.7; cam.z = best.cz + dist * 0.7; cam.y = Math.max(6, best.h * 0.9 + 6);
+  const dx = best.cx - cam.x, dz = best.cz - cam.z, dy = best.h * 0.6 - cam.y;
+  cam.yaw = Math.atan2(-dx, -dz); cam.pitch = Math.atan2(dy, Math.hypot(dx, dz));
+  world.update(cam.x, cam.z);
+}
+$('vUnf').onclick = () => nextVariant(1);
+$('vCol').onclick = () => nextVariant(2);
+
+// ---------------------------------------------------------------- loop
+await world.ready(cam.x, cam.z);
+const clock = new THREE.Clock();
+let slow = 0, fpsN = 0, fpsT = 0, fps = 0, hudT = 0;
+function frame() {
+  const dt = Math.min(0.1, clock.getDelta());
+  if (tour) {
+    const [tx, tz] = TOUR[tour.i], dx = tx - cam.x, dz = tz - cam.z, d = Math.hypot(dx, dz);
+    if (d < 40) tour.i = (tour.i + 1) % TOUR.length;
+    else { cam.x += dx / d * 80 * dt; cam.z += dz / d * 80 * dt; const want = Math.atan2(-dx, -dz); cam.yaw += Math.atan2(Math.sin(want - cam.yaw), Math.cos(want - cam.yaw)) * Math.min(1, dt * 2); cam.pitch = -0.25; }
+  } else {
+    const sp = (keys.has('ShiftLeft') || keys.has('ShiftRight') ? 4 : 1) * 15 * dt, fx = -Math.sin(cam.yaw), fz = -Math.cos(cam.yaw);
+    if (keys.has('KeyW')) { cam.x += fx * sp; cam.z += fz * sp; } if (keys.has('KeyS')) { cam.x -= fx * sp; cam.z -= fz * sp; }
+    if (keys.has('KeyA')) { cam.x += fz * sp; cam.z -= fx * sp; } if (keys.has('KeyD')) { cam.x -= fz * sp; cam.z += fx * sp; }
+    if (keys.has('Space')) cam.y += sp; if (keys.has('KeyC')) cam.y = Math.max(1.6, cam.y - sp);
+  }
+  camera.position.set(cam.x, cam.y, cam.z); camera.rotation.set(cam.pitch, cam.yaw, 0);
+  sun.position.set(cam.x + 120, 200, cam.z + 60); sun.target.position.set(cam.x, 0, cam.z); sun.target.updateMatrixWorld();
+  slow -= dt; if (slow <= 0) { slow = 0.3; world.update(cam.x, cam.z); }
+  fpsN++; fpsT += dt; if (fpsT > 0.5) { fps = fpsN / fpsT; fpsN = 0; fpsT = 0; fpsEl.textContent = `${fps.toFixed(0)} fps`; }
+  hudT -= dt; if (hudT <= 0) { hudT = 0.25; drawHud(); }
+  renderer.render(scene, camera);
+  requestAnimationFrame(frame);
+}
+function drawHud() {
+  const s = world.stats();
+  let v1 = 0, v2 = 0, nb = 0; for (const t of world.loadedTiles()) for (const b of t.buildings) { nb++; if (b.variant === 1) v1++; else if (b.variant === 2) v2++; }
+  $('vCount').textContent = `loaded: ${v1} unfinished, ${v2} collapsed of ${nb}`;
+  hud.textContent = `world: ${baseUrl} (${manifest.tiles.length} tiles)\nkernel: ${s.wasm ? 'WASM' : 'JS fallback'}${s.inline ? ' (inline, no workers)' : ` in ${s.workers} worker(s)`}${s.kernelError ? '\nkernel error: ' + s.kernelError : ''}\n` +
+    `camera: ${cam.x.toFixed(0)}, ${cam.z.toFixed(0)}  y ${cam.y.toFixed(0)}${tour ? '  FAST 80 m/s' : ''}  inside building: ${world.insideBuilding(cam.x, cam.z)}\n` +
+    `tiles loaded ${s.loaded}, pending ${s.pending}, failed ${s.failed}, upload queue ${s.uploadQueue}\nmeshes ${s.meshes}, triangles ${s.triangles.toLocaleString()}\n` +
+    `avg tile build ${s.avgBuildMs} ms (request to on screen), worker ${s.workerMs} ms/tile, main thread ${s.mainMs} ms/tile\n` +
+    `events: ${loadedEv} loaded, ${unloadedEv} unloaded · draw calls ${renderer.info.render.calls} · fps ${fps.toFixed(0)}`;
+}
+frame();
+window.__world = { world, cam, THREE, scene };
+</script>
+</body>
+</html>

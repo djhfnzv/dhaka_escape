@@ -1,0 +1,15 @@
+# raw downloads and build intermediates (large, re-creatable with tools/)
+data/
+**/node_modules/
+*.part
+__pycache__/
+*.log
+
+# dev-only outputs
+game/world_test/
+docs/previews/
+
+# local / deployment secrets
+.env
+.env.*
+.vercel/

@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>dev: ai.js (navmesh, Nishi, survivors, dogs)</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#20222a;color:#eee;font:12px/1.45 ui-monospace,Consolas,monospace}
+canvas{display:block}
+#ui{position:fixed;left:8px;top:8px;background:#000b;padding:7px 9px;border-radius:4px;max-width:360px}
+#ui button{font:inherit;margin:2px 2px 2px 0;padding:3px 7px;background:#333a48;color:#eee;border:1px solid #556;border-radius:3px;cursor:pointer}
+#ui button.on{background:#7a2b2b;border-color:#c55}
+#ui label{display:inline-block;margin-right:8px}
+#stats{position:fixed;right:8px;top:8px;background:#000b;padding:7px 9px;border-radius:4px;white-space:pre;min-width:290px}
+#hurt{position:fixed;inset:0;pointer-events:none;background:radial-gradient(transparent 40%,#c0141488);opacity:0;transition:opacity .25s}
+#msg{position:fixed;left:50%;bottom:14px;transform:translateX(-50%);background:#000b;padding:4px 10px;border-radius:4px}
+</style>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+"three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}
+</script>
+</head>
+<body>
+<div id="ui">
+  <div><b>ai.js</b> test page: click the ground to walk there</div>
+  <button id="night">Night: off</button><button id="fire">Place fire</button><button id="clear">Clear fires</button><button id="dog">+ dog</button><button id="home">Back to camp</button>
+  <div><label><input type="checkbox" id="nav" checked> navmesh</label><label><input type="checkbox" id="tgt" checked> Nishi targets</label><label><input type="checkbox" id="rings" checked> safe circles</label></div>
+  <div>fire radius <input type="range" id="fr" min="4" max="16" value="12" style="width:110px;vertical-align:middle"> <span id="frv">12</span> m</div>
+  <div style="color:#aab;margin-top:4px">?roads=0 skips roads.js · ?x=..&amp;z=.. starts elsewhere · ?radius=300 navmesh radius</div>
+</div>
+<div id="stats">loading…</div>
+<div id="hurt"></div>
+<div id="msg"></div>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { createAI, RECAST_URLS } from '../ai.js';
+
+const $ = id => document.getElementById(id), statsEl = $('stats'), msgEl = $('msg');
+const say = (s, ms = 2500) => { msgEl.textContent = s; msgEl.style.display = ''; clearTimeout(say.t); say.t = setTimeout(() => msgEl.style.display = 'none', ms); };
+const params = new URLSearchParams(location.search);
+const START = { x: +(params.get('x') ?? 1279), z: +(params.get('z') ?? -485) };
+const LOAD_R = 800;
+
+// ---------------------------------------------------------------- data: world/ (DKB1 tiles) or dhaka.json
+statsEl.textContent = 'loading world/manifest.json…';
+let M = null, buildingTiles = []; // [{ key, ix, iz, buildings: [{ ring, h, id }] }]
+function decodeDKB1(buf) {
+  const dv = new DataView(buf); if (String.fromCharCode(...new Uint8Array(buf, 0, 4)) !== 'DKB1') throw new Error('not DKB1');
+  const n = dv.getUint32(4, true), x0 = dv.getFloat32(8, true), z0 = dv.getFloat32(12, true), out = [];
+  let o = 16;
+  for (let i = 0; i < n; i++) {
+    const h = dv.getUint16(o, true) / 10, flags = dv.getUint8(o + 2), id = dv.getUint32(o + 4, true), k = dv.getUint16(o + 8, true); o += 10;
+    const ring = new Float32Array(k * 2);
+    for (let j = 0; j < k; j++) { ring[j * 2] = x0 + dv.getInt16(o, true) / 10; ring[j * 2 + 1] = z0 + dv.getInt16(o + 2, true) / 10; o += 4; }
+    out.push({ ring, h, flags, id });
+  }
+  return out;
+}
+const tileNear = (ix, iz, S) => Math.hypot(Math.max(ix * S, Math.min(START.x, ix * S + S)) - START.x, Math.max(iz * S, Math.min(START.z, iz * S + S)) - START.z) <= LOAD_R;
+try {
+  const man = await (await fetch('../world/manifest.json')).json();
+  M = await (await fetch('../world/' + (man.base || 'base.json'))).json();
+  const S = man.tileSize, list = man.tiles.filter(([ix, iz]) => tileNear(ix, iz, S));
+  statsEl.textContent = `decoding ${list.length} DKB1 tiles…`;
+  buildingTiles = await Promise.all(list.map(async ([ix, iz]) => {
+    const url = '../world/' + man.buildings.replace('{ix}', ix).replace('{iz}', iz);
+    return { key: `${ix}_${iz}`, ix, iz, buildings: decodeDKB1(await (await fetch(url)).arrayBuffer()) };
+  }));
+} catch (e) {
+  console.warn('world/ not available, falling back to dhaka.json', e);
+  statsEl.textContent = 'loading ../dhaka.json…';
+  M = await (await fetch('../dhaka.json')).json();
+  const S = 500, byTile = new Map();
+  M.buildings.forEach((b, i) => {
+    const n = (b.length - 1) >> 1; let cx = 0, cz = 0; for (let j = 0; j < n; j++) { cx += b[1 + j * 2]; cz += b[2 + j * 2]; } cx /= n; cz /= n;
+    const ix = Math.floor(cx / S), iz = Math.floor(cz / S); if (!tileNear(ix, iz, S)) return;
+    const k = `${ix}_${iz}`; if (!byTile.has(k)) byTile.set(k, { key: k, ix, iz, buildings: [] });
+    byTile.get(k).buildings.push({ ring: Float32Array.from(b.slice(1)), h: b[0], id: i });
+  });
+  buildingTiles = [...byTile.values()];
+}
+
+// ---------------------------------------------------------------- scene
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5)); renderer.setSize(innerWidth, innerHeight);
+document.body.prepend(renderer.domElement);
+const scene = new THREE.Scene();
+const DAY = new THREE.Color(0xb8c4c4), NIGHT = new THREE.Color(0x10131c);
+scene.background = DAY.clone(); scene.fog = new THREE.Fog(DAY.clone(), 300, 1400);
+const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.3, 3000);
+const controls = new OrbitControls(camera, renderer.domElement); controls.enableDamping = true; controls.maxPolarAngle = Math.PI * 0.48;
+const hemi = new THREE.HemisphereLight(0xdfe8ff, 0x6b5a45, 1.3), sun = new THREE.DirectionalLight(0xfff1dc, 1.8);
+sun.position.set(80, 160, 50); scene.add(hemi, sun);
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(20000, 20000).rotateX(-Math.PI / 2), new THREE.MeshLambertMaterial({ color: 0xa89b7f }));
+scene.add(ground);
+
+let roads = null;
+if (params.get('roads') !== '0') {
+  statsEl.textContent = 'roads.js: building lookups (lazy)…';
+  try { const { createRoadsAsync } = await import('../roads.js'); roads = await createRoadsAsync({ THREE, scene, M, lazy: true }); }
+  catch (e) { console.warn('roads.js failed, continuing without roads', e); }
+}
+
+// buildings: one merged mesh per 500 m tile (walls + roofs), coloured from the stable id
+statsEl.textContent = 'building meshes…';
+const bMat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+let nBuildings = 0;
+for (const t of buildingTiles) {
+  const pos = [], col = [], c = new THREE.Color();
+  for (const b of t.buildings) {
+    const r = b.ring, n = r.length >> 1, h = Math.max(2.5, b.h || 3); if (n < 3) continue;
+    const s = ((b.id * 2654435761) >>> 0) / 4294967296; c.setHSL(0.07 + s * 0.08, 0.15 + s * 0.2, 0.55 + s * 0.2);
+    const push = (x, y, z, k = 1) => { pos.push(x, y, z); col.push(c.r * k, c.g * k, c.b * k); };
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n, ax = r[i * 2], az = r[i * 2 + 1], bx = r[j * 2], bz = r[j * 2 + 1];
+      push(ax, 0, az, 0.7); push(bx, 0, bz, 0.7); push(bx, h, bz); push(ax, 0, az, 0.7); push(bx, h, bz); push(ax, h, az);
+    }
+    const pts = []; for (let i = 0; i < n; i++) pts.push(new THREE.Vector2(r[i * 2], r[i * 2 + 1]));
+    for (const [a, b2, d] of THREE.ShapeUtils.triangulateShape(pts, [])) for (const k of [a, b2, d]) push(pts[k].x, h, pts[k].y, 1.08);
+    nBuildings++;
+  }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3)); g.computeVertexNormals();
+  scene.add(new THREE.Mesh(g, bMat));
+}
+
+// ---------------------------------------------------------------- AI
+statsEl.textContent = 'loading recast-navigation (WASM) from jsDelivr…';
+const tAI = performance.now();
+const ai = await createAI({ THREE, roads, navRadius: +(params.get('radius') || 300) });
+for (const t of buildingTiles) ai.addBuildingTile(t.key, t.buildings);
+const initMs = performance.now() - tAI;
+const preMs = ai.prebuild(START.x, START.z, 90);
+const navMesh = ai.debugMesh(); scene.add(navMesh);
+
+// player on walkable ground near the start
+const player = { x: START.x, y: 0, z: START.z, hp: 100, path: null, pi: 0 };
+{ const p = ai.randomPointNear(START.x, START.z, 25); if (p) { player.x = p.x; player.z = p.z; } }
+const playerMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.4, 1.0, 4, 10).translate(0, 0.9, 0), new THREE.MeshLambertMaterial({ color: 0xe8317a, emissive: 0x3a0a1c }));
+scene.add(playerMesh);
+const pathLine = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xff66aa }));
+pathLine.frustumCulled = false; scene.add(pathLine);
+controls.target.set(player.x, 0, player.z); camera.position.set(player.x + 45, 55, player.z + 55);
+
+// fires (safe spots) + the survivor camp
+const fireGeo = new THREE.CylinderGeometry(0.35, 0.35, 0.9, 10).translate(0, 0.45, 0), flameGeo = new THREE.ConeGeometry(0.32, 0.8, 7).translate(0, 1.25, 0);
+const flameMat = new THREE.MeshBasicMaterial({ color: 0xffa23a, fog: false }), drumMat = new THREE.MeshLambertMaterial({ color: 0x5b3b2a });
+const ringMat = new THREE.MeshBasicMaterial({ color: 0xffa23a, transparent: true, opacity: 0.18, depthWrite: false, side: THREE.DoubleSide });
+const fires = []; // { x, z, r, g, ring, light }
+function addFire(x, z, r, camp = false) {
+  const g = new THREE.Group(); g.add(new THREE.Mesh(fireGeo, drumMat), new THREE.Mesh(flameGeo, flameMat)); g.position.set(x, 0, z);
+  const light = new THREE.PointLight(0xff9a40, 0, 30, 1.6); light.position.set(0, 2, 0); g.add(light);
+  const ring = new THREE.Mesh(new THREE.RingGeometry(r - 0.25, r, 48).rotateX(-Math.PI / 2), ringMat); ring.position.set(x, 0.35, z);
+  scene.add(g, ring); const f = { x, z, r, g, ring, light, camp }; fires.push(f); return f;
+}
+const campP = ai.randomPointNear(player.x, player.z, 40, { min: 18 }) || { x: player.x + 20, z: player.z };
+const campFire = addFire(campP.x, campP.z, 10, true);
+
+// agents
+const meshes = new Map(); // id -> { g, kind, body, eyes? }
+const nishiMat = new THREE.MeshLambertMaterial({ color: 0x0a0a14, transparent: true, opacity: 0.92 }), eyeMat = new THREE.MeshBasicMaterial({ color: 0xff5530, fog: false });
+const nishiGeo = new THREE.ConeGeometry(0.45, 2.1, 7).translate(0, 1.05, 0), eyeGeo = new THREE.SphereGeometry(0.07, 6, 6);
+const survGeo = new THREE.CapsuleGeometry(0.35, 0.95, 4, 8).translate(0, 0.83, 0), dogGeo = new THREE.BoxGeometry(0.3, 0.45, 0.8).translate(0, 0.42, 0), dogHead = new THREE.BoxGeometry(0.22, 0.22, 0.25).translate(0, 0.7, 0.45);
+const survMats = { Idle: new THREE.MeshLambertMaterial({ color: 0x3b6ea5 }), Walk: new THREE.MeshLambertMaterial({ color: 0x4f8fd0 }), Talk: new THREE.MeshLambertMaterial({ color: 0xe0c040 }), Run: new THREE.MeshLambertMaterial({ color: 0x80c0ff }) };
+const dogMat = new THREE.MeshLambertMaterial({ color: 0x8a6a45 }), dogBark = new THREE.MeshLambertMaterial({ color: 0xd08a40, emissive: 0x402000 });
+const TGT_MAX = 128, tgtBuf = new Float32Array(TGT_MAX * 6), tgtGeo = new THREE.BufferGeometry();
+tgtGeo.setAttribute('position', new THREE.BufferAttribute(tgtBuf, 3).setUsage(THREE.DynamicDrawUsage));
+const tgtLines = new THREE.LineSegments(tgtGeo, new THREE.LineBasicMaterial({ color: 0xff3030, transparent: true, opacity: 0.7 }));
+tgtLines.frustumCulled = false; scene.add(tgtLines);
+function spawn(kind, x, z, opts) {
+  const id = ai.addAgent(kind, { x, y: 0, z }, opts), g = new THREE.Group();
+  let body;
+  if (kind === 'nishi') { body = new THREE.Mesh(nishiGeo, nishiMat.clone()); const e1 = new THREE.Mesh(eyeGeo, eyeMat), e2 = new THREE.Mesh(eyeGeo, eyeMat); e1.position.set(-0.1, 1.75, 0.3); e2.position.set(0.1, 1.75, 0.3); g.add(e1, e2); }
+  else if (kind === 'survivor') body = new THREE.Mesh(survGeo, survMats.Idle);
+  else { body = new THREE.Mesh(dogGeo, dogMat); g.add(new THREE.Mesh(dogHead, dogMat)); }
+  g.add(body); g.position.set(x, 0, z); scene.add(g);
+  meshes.set(id, { g, kind, body, ph: Math.random() * 6 });
+  return id;
+}
+function despawn(id) { const m = meshes.get(id); if (m) { scene.remove(m.g); meshes.delete(id); } ai.removeAgent(id); }
+for (let i = 0; i < 3; i++) { const a = (i / 3) * Math.PI * 2, x = campP.x + Math.cos(a) * 2, z = campP.z + Math.sin(a) * 2; spawn('survivor', x, z, { camp: { x: campP.x, z: campP.z }, home: { x, z } }); }
+for (let i = 0; i < 3; i++) { const p = ai.randomPointNear(player.x, player.z, 60, { min: 15 }); if (p) spawn('dog', p.x, p.z); }
+
+let hits = 0, barks = 0, hurtT = 0;
+ai.onAttack(id => { hits++; player.hp = Math.max(0, player.hp - 11); hurtT = 0.5; const m = meshes.get(id); if (m) m.body.scale.set(1.3, 1.1, 1.3); });
+ai.onBark(id => { barks++; const m = meshes.get(id); if (m) m.barkT = 1.2; });
+
+// ---------------------------------------------------------------- UI
+let night = false, placing = false;
+const nightBtn = $('night'), fireBtn = $('fire');
+function spawnPack(n = 8) {
+  let made = 0;
+  for (let k = 0; k < 60 && made < n; k++) {
+    const p = ai.randomPointNear(player.x, player.z, 90, { min: 40, kind: 'nishi', hidden: k < 40 }); if (!p) continue;
+    spawn('nishi', p.x, p.z); made++;
+  }
+  say(`${made} Nishi spawned out of sight (40-90 m)`);
+}
+nightBtn.onclick = () => {
+  night = !night; nightBtn.textContent = 'Night: ' + (night ? 'on' : 'off'); nightBtn.classList.toggle('on', night);
+  if (night) spawnPack(8); else say('Dawn: the Nishi retreat and fade');
+};
+fireBtn.onclick = () => { placing = !placing; fireBtn.classList.toggle('on', placing); if (placing) say('click the ground to light a fire'); };
+$('clear').onclick = () => { for (const f of fires.filter(f => !f.camp)) { scene.remove(f.g, f.ring); fires.splice(fires.indexOf(f), 1); } };
+$('dog').onclick = () => { const p = ai.randomPointNear(player.x, player.z, 30, { min: 8 }); if (p) spawn('dog', p.x, p.z); };
+$('home').onclick = () => walkTo(campP.x + 3, campP.z + 3);
+$('fr').oninput = () => { $('frv').textContent = $('fr').value; };
+
+function walkTo(x, z) {
+  const p = ai.findPath({ x: player.x, z: player.z }, { x, z });
+  if (!p) return say('no path there');
+  player.path = p; player.pi = 1;
+  pathLine.geometry.dispose(); pathLine.geometry = new THREE.BufferGeometry().setFromPoints(p.map(([px, pz]) => new THREE.Vector3(px, 0.4, pz)));
+}
+const ray = new THREE.Raycaster(), plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), mouse = new THREE.Vector2(), hit = new THREE.Vector3();
+let downAt = null;
+renderer.domElement.addEventListener('pointerdown', e => { downAt = [e.clientX, e.clientY]; });
+renderer.domElement.addEventListener('pointerup', e => {
+  if (!downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 5 || e.button !== 0) return;
+  mouse.set(e.clientX / innerWidth * 2 - 1, -e.clientY / innerHeight * 2 + 1); ray.setFromCamera(mouse, camera);
+  if (!ray.ray.intersectPlane(plane, hit)) return;
+  if (placing) { addFire(hit.x, hit.z, +$('fr').value); placing = false; fireBtn.classList.remove('on'); say('fire lit: Nishi treat its circle as a no-go zone'); }
+  else walkTo(hit.x, hit.z);
+});
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+
+// ---------------------------------------------------------------- loop
+const clock = new THREE.Clock();
+let frames = 0, fpsT = performance.now(), fps = 0, slowT = 0, navT = 0, aiWorst = 0, frameWorst = 0;
+const ONE = new THREE.Vector3(1, 1, 1);
+let nTgt = 0;
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.1);
+  // player follows its path at walking pace
+  if (player.path) {
+    let step = 4.4 * dt;
+    while (step > 0 && player.path) {
+      const [tx, tz] = player.path[player.pi], dx = tx - player.x, dz = tz - player.z, d = Math.hypot(dx, dz);
+      if (d <= step) { player.x = tx; player.z = tz; step -= d; if (++player.pi >= player.path.length) player.path = null; }
+      else { player.x += dx / d * step; player.z += dz / d * step; step = 0; }
+    }
+  }
+  const ox = controls.target.x, oz = controls.target.z;
+  controls.target.set(player.x, 0, player.z); camera.position.x += player.x - ox; camera.position.z += player.z - oz; controls.update();
+  playerMesh.position.set(player.x, 0, player.z);
+
+  const T0 = performance.now();
+  ai.update(dt, { player, safeSpots: fires, night });
+  const aiFrame = performance.now() - T0;
+  frameWorst = Math.max(frameWorst, aiFrame);
+
+  nTgt = 0;
+  for (const [id, m] of meshes) {
+    const a = ai.agent(id); if (!a) continue;
+    if (a.state === 'gone') { despawn(id); continue; }
+    m.g.position.set(a.x, a.y + (m.kind === 'nishi' ? 0.1 + Math.sin(m.ph += dt * 3) * 0.12 : 0), a.z); m.g.rotation.y = a.yaw;
+    if (m.kind === 'nishi') {
+      m.g.scale.setScalar(Math.max(0.01, a.fade)); m.body.material.opacity = 0.92 * a.fade;
+      m.body.scale.lerp(ONE, 0.15);
+      if (a.state !== 'retreat' && nTgt < TGT_MAX) { tgtBuf.set([a.x, 1, a.z, a.tx, 1, a.tz], nTgt * 6); nTgt++; }
+    } else if (m.kind === 'survivor') m.body.material = survMats[a.anim] || survMats.Idle;
+    else { m.barkT = (m.barkT || 0) - dt; m.body.material = m.barkT > 0 ? dogBark : dogMat; m.g.position.y += m.barkT > 0 ? Math.abs(Math.sin(performance.now() / 60)) * 0.15 : 0; }
+  }
+  tgtGeo.attributes.position.needsUpdate = true; tgtGeo.setDrawRange(0, nTgt * 2); tgtLines.visible = $('tgt').checked;
+
+  // night look, fire lights, overlays
+  const k = night ? 1 : 0; scene.background.lerp(night ? NIGHT : DAY, 0.05); scene.fog.color.copy(scene.background);
+  hemi.intensity += ((night ? 0.25 : 1.3) - hemi.intensity) * 0.05; sun.intensity += ((night ? 0.1 : 1.8) - sun.intensity) * 0.05;
+  for (const f of fires) { f.light.intensity = k * (14 + Math.sin(performance.now() / 70 + f.x) * 3); f.ring.visible = $('rings').checked; }
+  hurtT = Math.max(0, hurtT - dt); $('hurt').style.opacity = hurtT * 1.6;
+  navMesh.visible = $('nav').checked;
+  if ((navT -= dt) <= 0 && navMesh.visible) { navT = 0.5; ai.debugMesh(); }
+  if ((slowT -= dt) <= 0 && roads) { slowT = 0.3; roads.setVisibleAround(player.x, player.z, 900); }
+  renderer.render(scene, camera);
+
+  frames++;
+  const now = performance.now();
+  if (now - fpsT > 500) {
+    fps = Math.round(frames * 1000 / (now - fpsT)); frames = 0; fpsT = now;
+    const s = ai.stats();
+    aiWorst = Math.max(aiWorst, s.aiMsMax);
+    const states = {}; for (const a of ai.agents()) { const key = a.kind + ' ' + a.state; states[key] = (states[key] || 0) + 1; }
+    statsEl.textContent =
+      `${fps} fps   ${M.world ? 'world/ DKB1' : 'dhaka.json'}: ${buildingTiles.length} tiles, ${nBuildings} buildings\n` +
+      `recast-navigation ${s.recast} (init ${initMs.toFixed(0)} ms, prebuild ${preMs.toFixed(0)} ms)\n` +
+      `navmesh: ${s.tilesBuilt}/${s.tiles} tiles of ${s.tileSize.toFixed(1)} m, ${s.queued} queued, ${s.polys} polys\n` +
+      `  tile build avg ${s.buildMsAvg.toFixed(2)} ms (recent ${s.buildMsRecent.toFixed(2)}, max ${s.buildMsMax.toFixed(2)})\n` +
+      `  build this frame ${s.buildMsFrame.toFixed(2)} ms; obstacles: ${s.statics ? s.statics.medians + ' medians, ' + s.statics.pillars + ' pillars' : 'buildings only'}\n` +
+      `AI ${s.aiMs.toFixed(3)} ms (avg ${s.aiMsAvg.toFixed(3)}, worst ${aiWorst.toFixed(2)}), crowd ${s.crowdMs.toFixed(3)} ms\n` +
+      `update() incl. build: worst ${frameWorst.toFixed(2)} ms\n` +
+      `agents ${s.agents} (${s.active} in crowd, ${s.dormant} waiting), ${s.groups} Nishi groups\n` +
+      Object.entries(states).sort().map(([k, v]) => `  ${k}: ${v}`).join('\n') + '\n' +
+      `night ${night ? 'on' : 'off'}, fires ${fires.length}, hits taken ${hits} (hp ${player.hp}), barks ${barks}\n` +
+      `player ${player.x.toFixed(1)}, ${player.z.toFixed(1)}`;
+    frameWorst = 0;
+  }
+});
+window.__ai = { ai, player, fires, RECAST_URLS };
+say('click the ground to walk; Night spawns 8 Nishi; Place fire to see them avoid it', 5000);
+</script>
+</body>
+</html>

@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dev: city map</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Baloo+Da+2:wght@600;800&family=Hind+Siliguri:wght@400;600&display=swap">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#2a2d4a;color:#fdf6e9;font:15px/1.45 "Hind Siliguri",system-ui,sans-serif}
+#mini{position:fixed;top:12px;right:12px;width:200px;height:200px;border-radius:50%;border:3px solid #f6b93b;box-shadow:0 0 0 3px #e8317a,0 6px 20px #0008;background:#e9e1cf}
+.panel{position:fixed;left:12px;top:12px;width:min(430px,calc(100vw - 250px));background:#141634e8;border:2px solid #f6b93b;border-radius:14px;padding:10px 14px;display:grid;gap:8px}
+.panel h1{margin:0;font:800 22px "Baloo Da 2",sans-serif;color:#f6b93b}
+.row{display:flex;flex-wrap:wrap;gap:6px}
+.panel button{font:600 14px "Hind Siliguri",sans-serif;background:#e8317a;color:#fff;border:0;border-radius:10px;padding:6px 12px;cursor:pointer}
+.panel button.alt{background:#19a7a0}
+pre{margin:0;font:12px/1.4 ui-monospace,Consolas,monospace;white-space:pre-wrap;max-height:40vh;overflow:auto;background:#0006;border-radius:8px;padding:6px 8px}
+#veh{position:fixed;left:50%;bottom:34px;transform:translateX(-50%);background:#141634d8;border:2px solid #f6b93b;border-radius:12px;padding:6px 16px;text-align:center;display:none;white-space:nowrap}
+#keys{font-size:13px;opacity:.85}
+</style>
+</head>
+<body>
+<canvas id="mini" width="200" height="200"></canvas>
+<div class="panel">
+  <h1>City map dev</h1>
+  <div class="row">
+    <button id="bOpen">Open map (M)</button>
+    <button id="bLang" class="alt">English / বাংলা</button>
+    <button id="bZoom" class="alt">Minimap zoom</button>
+    <button id="bVeh" class="alt">In vehicle</button>
+    <button id="bPause" class="alt">Pause walk</button>
+  </div>
+  <div class="row">
+    <button id="bCircle" class="alt">Circle Kawran Bazar</button>
+    <button id="bRoad" class="alt">Teleport: random named road</button>
+    <button id="bDeck" class="alt">Teleport: flyover deck</button>
+  </div>
+  <div id="keys">Game keys received: <span id="kList">–</span></div>
+  <pre id="out">loading dhaka.json…</pre>
+</div>
+<div id="veh"><b>White sedan</b> · 42 km/h · fuel 75%<br><small>F get out · H horn</small></div>
+<script type="module">
+import { createCityMap, decodeDKB1 } from '../citymap.js';
+import { lang, setLang } from '../i18n.js';
+
+const $ = id => document.getElementById(id), out = $('out');
+const log = s => { out.textContent = s; };
+const T0 = performance.now();
+// ?world=world or ?world=world_test: streamed buildings (docs/ENGINE.md); ?world alone tries world/ then world_test/.
+const qp = new URLSearchParams(location.search);
+let worldDir = qp.has('world') ? qp.get('world') : null, manifest = null;
+if (worldDir !== null) {
+  for (const d of worldDir ? [worldDir] : ['world', 'world_test']) {
+    try { const r = await fetch(`../${d}/manifest.json`); if (r.ok) { manifest = await r.json(); worldDir = d; break; } } catch { /* try the next */ }
+  }
+  if (!manifest) console.warn('[citymap dev] no world manifest found; falling back to dhaka.json');
+}
+const M = await (await fetch(manifest ? `../${worldDir}/${manifest.base || 'base.json'}` : '../dhaka.json')).json();
+try { await document.fonts.ready; } catch { /* fonts optional */ }
+const T1 = performance.now();
+let buildings = null, world = null;
+if (manifest) world = makeStubWorld(manifest, `../${worldDir}/`);
+else { buildings = M.buildings.map(r => Float32Array.from(r.slice(1))); delete M.buildings; } // the game deletes it too
+
+/** Stands in for engine/worldstream.js: keeps building tiles within 900 m of the player "loaded" (dropped past 1150 m),
+ *  answers buildingsInRect for loaded tiles only, and decodes any tile on request with fetchTileRings. */
+function makeStubWorld(manifest, dir) {
+  const TS = manifest.tileSize || 500, loaded = new Map(), loading = new Set();
+  const url = (ix, iz) => dir + manifest.buildings.replace('{ix}', ix).replace('{iz}', iz);
+  const fetchTileRings = async (ix, iz) => { const r = await fetch(url(ix, iz)); if (!r.ok) throw new Error('tile ' + ix + ',' + iz + ': ' + r.status); return decodeDKB1(await r.arrayBuffer()); };
+  const boxed = list => list.map(b => { let a = 1e9, c = -1e9, d = 1e9, e = -1e9; const r = b.ring; for (let k = 0; k < r.length; k += 2) { if (r[k] < a) a = r[k]; if (r[k] > c) c = r[k]; if (r[k + 1] < d) d = r[k + 1]; if (r[k + 1] > e) e = r[k + 1]; } return { ...b, minx: a, maxx: c, minz: d, maxz: e }; });
+  return {
+    manifest, fetchTileRings,
+    buildingsInRect(x0, z0, x1, z1, cb) {
+      for (const t of loaded.values()) {
+        if (t.x0 - 150 > x1 || t.x0 + TS + 150 < x0 || t.z0 - 150 > z1 || t.z0 + TS + 150 < z0) continue;
+        for (const b of t.list) if (b.maxx >= x0 && b.minx <= x1 && b.maxz >= z0 && b.minz <= z1) cb(b.ring, b.h, b.flags, b.id);
+      }
+    },
+    update(x, z) {
+      const near = manifest.tiles.map(([ix, iz]) => [ix, iz, Math.hypot((ix + 0.5) * TS - x, (iz + 0.5) * TS - z)]).sort((a, b) => a[2] - b[2]);
+      for (const [ix, iz, d] of near) {
+        const key = ix + ',' + iz;
+        if (d < 900 && !loaded.has(key) && !loading.has(key) && loading.size < 4) {
+          loading.add(key);
+          fetchTileRings(ix, iz).then(l => loaded.set(key, { x0: ix * TS, z0: iz * TS, list: boxed(l) }), e => console.warn(e)).finally(() => loading.delete(key));
+        } else if (d > 1150) loaded.delete(key);
+      }
+    },
+    stats: () => ({ loaded: loaded.size, loading: loading.size }),
+  };
+}
+
+// ---- fake game state
+const KB = { x: 1279, z: -485 };
+const player = { x: KB.x + 120, z: KB.z, y: 0, dir: { x: 0, z: -1 } };
+let mode = 'circle', ang = 0, paused = false, inVehicle = false, miniZ = 1, walkT = 0, tele = null;
+const pins = [{ x: KB.x + 260, z: KB.z - 180, n: 1 }, { x: KB.x - 420, z: KB.z + 300, n: 2 }, { x: KB.x + 900, z: KB.z + 650, n: 3 }];
+let activePin = 2, route = null;
+function makeRoute() {
+  const p = pins.find(q => q.n === activePin) || null;
+  route = p ? { pts: [[player.x, player.z], [(player.x + p.x) / 2 + 40, (player.z + p.z) / 2], [p.x, p.z]], pin: true, len: 0 } : null;
+  if (route) for (let i = 1; i < route.pts.length; i++) route.len += Math.hypot(route.pts[i][0] - route.pts[i - 1][0], route.pts[i][1] - route.pts[i - 1][1]);
+}
+const NPC = { rahim: ['Rahim Chacha', 'রহিম চাচা', 'tea stall', 'চায়ের দোকান'], nusrat: ['Nusrat', 'নুসরাত', 'nurse', 'নার্স'], babul: ['Babul', 'বাবুল', 'rickshaw puller', 'রিকশাচালক'], sumon: ['Sumon Mistri', 'সুমন মিস্ত্রি', 'mechanic', 'মেকানিক'], imran: ['Imran', 'ইমরান', 'student', 'ছাত্র'], ayesha: ['Ayesha', 'আয়েশা', 'boatwoman', 'মাঝি'] };
+const pk = (en, bn) => lang === 'bn' ? bn : en;
+const rnd = (a => () => (a = (a * 16807) % 2147483647) / 2147483647)(7);
+const vehicles = Array.from({ length: 16 }, (_, i) => ({ x: KB.x + (rnd() - 0.5) * 500, z: KB.z + (rnd() - 0.5) * 500, a: rnd() * 6.28, t: ['sedan', 'cng', 'rick', 'bus', 'sedan'][i % 5], color: i % 5 === 0 ? 0x3a6ea5 : undefined }));
+const starter = { x: KB.x + 30, z: KB.z + 18 };
+vehicles.push({ x: starter.x, z: starter.z, a: 0.3, t: 'sedan', color: 0xf2f2ef });
+const fuel = M.pois.filter(p => p[2] === 'p').map(p => ({ x: p[0], z: p[1], en: p[3], bn: p[4] }));
+const barrels = [{ x: KB.x + 60, z: KB.z - 40 }];
+function getState() {
+  return {
+    player: { x: player.x, z: player.z, y: player.y, dir: { ...player.dir } }, inVehicle,
+    pins: pins.map(p => ({ ...p })), activePin, route,
+    objective: { x: M.spots.rahim[0], z: M.spots.rahim[1], text: pk('Find Rahim Chacha (tea stall, Dhanmondi Lake)', 'রহিম চাচাকে খুঁজুন (চায়ের দোকান, ধানমন্ডি লেক)') },
+    npcs: Object.entries(NPC).map(([k, v]) => ({ x: M.spots[k][0], z: M.spots[k][1], name: pk(v[0], v[1]), role: pk(v[2], v[3]), current: k === 'rahim' })),
+    vehicles, fuel, barrels,
+    ghat: { x: M.spots.ghat[0], z: M.spots.ghat[1], name: pk('Sadarghat launch', 'সদরঘাট লঞ্চ') }, starter,
+  };
+}
+const actions = {
+  addPin(x, z) { if (pins.length >= 9) pins.shift(); const used = new Set(pins.map(p => p.n)); let n = 1; while (used.has(n)) n++; pins.push({ x, z, n }); makeRoute(); cm.markDirty(); return n; },
+  selectPin(n) { activePin = n; makeRoute(); cm.markDirty(); },
+  removePin(n) { const i = pins.findIndex(p => p.n === n); if (i >= 0) pins.splice(i, 1); if (activePin === n) activePin = pins.length ? pins[pins.length - 1].n : null; makeRoute(); cm.markDirty(); },
+  clearPins() { pins.length = 0; activePin = null; makeRoute(); cm.markDirty(); },
+  onOpenChange(open) { console.log('[citymap] open:', open); },
+};
+makeRoute();
+
+const T2 = performance.now();
+if (world) { world.update(player.x, player.z); await new Promise(r => setTimeout(r, 400)); world.update(player.x, player.z); }
+const cm = createCityMap({ M, buildings, world, getState, actions });
+const T3 = performance.now();
+window.__cm = cm; window.__M = M;
+const mini = $('mini').getContext('2d');
+
+// ---- UI
+$('bOpen').onclick = () => cm.toggle();
+$('bLang').onclick = () => { setLang(lang === 'bn' ? 'en' : 'bn'); cm.refreshLang(); };
+$('bZoom').onclick = () => { miniZ = (miniZ + 1) % 3; };
+$('bVeh').onclick = () => { inVehicle = !inVehicle; $('veh').style.display = inVehicle ? 'block' : 'none'; };
+$('bPause').onclick = () => { paused = !paused; };
+$('bCircle').onclick = () => { mode = 'circle'; player.y = 0; };
+$('bRoad').onclick = () => { // walk along a random named ground road
+  let i; do { i = Math.floor(Math.random() * M.roads.length); } while (M.roadInfo[i][3] < 0 || (M.roadH[i] && M.roadH[i].length) || M.roads[i].length < 6);
+  tele = { r: M.roads[i], k: 0, f: 0, h: null }; mode = 'road'; player.y = 0;
+};
+$('bDeck').onclick = () => { // walk along a flyover deck at its height
+  const ds = M.roadH.map((h, i) => h && h.length && Math.max(...h) > 8 && M.roadInfo[i][3] >= 0 ? i : -1).filter(i => i >= 0);
+  const i = ds[Math.floor(Math.random() * ds.length)]; tele = { r: M.roads[i], k: 0, f: 0, h: M.roadH[i] }; mode = 'road';
+};
+const kSeen = [];
+addEventListener('keydown', e => { // stands in for the game's key handler
+  kSeen.push(e.key); if (kSeen.length > 12) kSeen.shift(); $('kList').textContent = kSeen.join(' ');
+  if (e.code === 'KeyM' && !e.repeat) cm.toggle();
+});
+
+// ---- loop: move the player, minimap at 10 Hz, chip at 10 Hz
+let last = performance.now(), hudT = 0, streamT = 0;
+function frame(now) {
+  const dt = Math.min(0.1, (now - last) / 1000); last = now;
+  if (!paused) {
+    if (mode === 'circle') { // ~2 m/s around Kawran Bazar
+      ang += dt * 2 / 120; const nx = KB.x + Math.cos(ang) * 120, nz = KB.z + Math.sin(ang) * 120;
+      player.dir = { x: -Math.sin(ang), z: Math.cos(ang) }; player.x = nx; player.z = nz;
+    } else if (tele) {
+      const r = tele.r, n = (r.length - 1) / 2; let k = tele.k;
+      if (k >= n - 1) { tele.k = 0; tele.f = 0; k = 0; }
+      const ax = r[1 + k * 2], az = r[2 + k * 2], bx = r[3 + k * 2], bz = r[4 + k * 2], L = Math.hypot(bx - ax, bz - az) || 1;
+      tele.f += dt * (inVehicle ? 12 : 3) / L; if (tele.f >= 1) { tele.k++; tele.f = 0; }
+      player.x = ax + (bx - ax) * tele.f; player.z = az + (bz - az) * tele.f; player.dir = { x: (bx - ax) / L, z: (bz - az) / L };
+      player.y = tele.h ? tele.h[k] + (tele.h[k + 1] - tele.h[k]) * tele.f : 0;
+    }
+    makeRoute(); if (cm.isOpen()) cm.markDirty();
+  }
+  streamT -= dt; if (world && streamT <= 0) { streamT = 0.3; world.update(player.x, player.z); }
+  hudT -= dt;
+  if (hudT <= 0) {
+    hudT = 0.1; const st = getState(); cm.updateHUD(st); cm.drawMini(mini, 200, miniZ);
+    const s = cm.stats();
+    log(`mode ${s.mode}${worldDir ? ' (' + worldDir + ')' : ''} · load json ${Math.round(T1 - T0)} ms · rings ${Math.round(T2 - T1)} ms · createCityMap ${Math.round(T3 - T2)} ms (index ${s.indexMs}, base ${s.baseMs}; ${s.baseS.toFixed(3)} px/m, ${s.baseMP} MP)
+search index ${s.searchIndexMs ?? '(not built yet)'} ms · streamed tiles: fetched ${s.bTilesFetched}, cached ${s.bTilesCached}, in flight ${s.bInflight}, queued ${s.bQueued}${world ? ' · stub stream loaded ' + world.stats().loaded : ''}
+redraws ${s.redraws} · last ${s.lastRedrawMs.toFixed(1)} ms · avg ${s.avgRedrawMs.toFixed(1)} · max ${s.maxRedrawMs.toFixed(1)}
+tiles made ${s.tilesMade} (avg ${s.avgTileMs.toFixed(1)} ms) · cached ${s.tilesCached} · minimap cache ${s.miniCacheMs ?? '–'} ms
+player ${player.x.toFixed(0)}, ${player.z.toFixed(0)}, y ${player.y.toFixed(1)} · mode ${mode} · mini zoom ${miniZ}`);
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+// ---- ?bench: timings for the report (run headless or by hand)
+if (location.search.includes('bench')) {
+  const res = { createMs: Math.round(T3 - T2), ...cm.stats(), views: [] };
+  cm.open(); paused = true;
+  const D = cm.debug;
+  for (const s of [0.1, 0.3, 0.6, 1, 2, 4, 8]) {
+    D.setView(KB.x, KB.z, s); const fill = D.flush();
+    const r = []; for (let i = 0; i < 5; i++) r.push(D.redraw());
+    D.setView(KB.x + 300 / s, KB.z, s); const pan = D.redraw(); // pan by 300 px: new tiles missing, base backdrop
+    const panFill = D.flush();
+    res.views.push({ s, fillMs: Math.round(fill), redrawMs: +(r.reduce((a, b) => a + b) / r.length).toFixed(1), redrawMaxMs: +Math.max(...r).toFixed(1), panRedrawMs: +pan.toFixed(1), panFillMs: Math.round(panFill) });
+  }
+  const st = cm.stats(); res.avgTileMs = +st.avgTileMs.toFixed(1); res.tilesMade = st.tilesMade;
+  const mm = [];
+  for (const z of [0, 1, 2]) { player.x = KB.x + z * 3000; const a = performance.now(); cm.drawMini(mini, 200, z); const b = performance.now(); cm.drawMini(mini, 200, z); mm.push({ z, firstMs: +(b - a).toFixed(1), nextMs: +(performance.now() - b).toFixed(1) }); }
+  res.mini = mm;
+  let a = performance.now(); for (let i = 0; i < 1000; i++) D.nearestRoad(KB.x + (i % 50) * 7, KB.z + (i % 37) * 9, { maxDist: 25, y: 0 }); res.nearestRoadUs = +((performance.now() - a)).toFixed(0);
+  a = performance.now(); for (const q of ['road', 'ধান', 'mirpur', 'a', 'pharma']) D.search(q); res.search5Ms = +(performance.now() - a).toFixed(1);
+  res.sample = { nearKB: D.nearestRoad(KB.x, KB.z, { maxDist: 40 }), mirpur: D.search('mirpur').slice(0, 3).map(r => [r.e.type, r.e.en, Math.round(r.d)]) };
+  res.dpr = devicePixelRatio; res.viewport = [innerWidth, innerHeight];
+  const pre = document.createElement('pre'); pre.id = 'bench'; pre.textContent = JSON.stringify(res); document.body.appendChild(pre);
+  document.title = 'BENCH DONE';
+}
+</script>
+</body>
+</html>

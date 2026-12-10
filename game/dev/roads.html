@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>dev: roads.js</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Baloo+Da+2:wght@600;800&family=Hind+Siliguri:wght@400;600&display=swap">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#20222a;color:#eee;font:12px/1.45 ui-monospace,Consolas,monospace}
+canvas{display:block}
+#hud{position:fixed;left:8px;top:8px;background:#000a;padding:6px 9px;border-radius:4px;max-width:460px;white-space:pre-wrap}
+#spots{position:fixed;right:8px;top:8px;background:#000a;padding:6px 9px;border-radius:4px}
+#spots a{color:#9cf;margin-left:8px}
+#fps{position:fixed;right:8px;bottom:8px;background:#000a;padding:3px 7px;border-radius:4px;font-size:14px}
+</style>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+"three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}
+</script>
+</head>
+<body>
+<div id="hud">loading dhaka.json…</div>
+<div id="spots">jump:<a href="#expressway">expressway</a><a href="#footbridge">footbridge</a><a href="#kawran">kawran</a><a href="#dhanmondi">dhanmondi</a> · <a href="?world=world#kawran">full city</a> · <a href="?#kawran">dhaka.json</a><br>
+pedestrian vs carriageway (full city): <a href="?world=world#sliproads">slip roads</a><a href="?world=world#twinroad">overlapping ways</a><a href="?world=world#bundle">parallel carriageways</a><a href="?world=world#sidewalk">sidewalk</a><a href="?world=world#zebra">footway zebra</a> · <a href="#" id="dbg">pedestrian stats</a></div>
+<div id="fps">-- fps</div>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { createRoads, createRoadsAsync } from '../roads.js';
+// ?world=world loads the full-city world/base.json (streams tile meshes lazily); ?lazy=1 streams dhaka.json too
+
+const hud = document.getElementById('hud'), fpsEl = document.getElementById('fps');
+const params = new URLSearchParams(location.search), WORLD = params.get('world') === 'world', LAZY = WORLD || params.get('lazy') === '1';
+hud.textContent = 'loading ' + (WORLD ? 'world/base.json' : 'dhaka.json') + '…';
+const M = await (await fetch(WORLD ? '../world/base.json' : '../dhaka.json')).json();
+try { await Promise.all([document.fonts.load('700 40px "Hind Siliguri"', 'বাংলা'), document.fonts.load('800 40px "Baloo Da 2"', 'বাংলা')]); await document.fonts.ready; } catch { /* fonts optional */ }
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5)); renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.12;
+document.body.prepend(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xb8c4c4); scene.fog = new THREE.Fog(0xb8c4c4, 250, 1600);
+const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.25, 3000);
+const controls = new OrbitControls(camera, renderer.domElement); controls.enableDamping = true; controls.maxPolarAngle = Math.PI * 0.495;
+scene.add(new THREE.HemisphereLight(0xdfe8ff, 0x6b5a45, 1.2));
+const sun = new THREE.DirectionalLight(0xfff1dc, 2.4); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -90, right: 90, top: 90, bottom: -90, near: 1, far: 500 }); sun.shadow.bias = -0.0008;
+scene.add(sun, sun.target);
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(40000, 40000).rotateX(-Math.PI / 2), new THREE.MeshLambertMaterial({ color: 0xa89b7f }));
+ground.receiveShadow = true; scene.add(ground);
+
+const t0 = performance.now();
+const R = LAZY ? await createRoadsAsync({ THREE, scene, M, lazy: true }) : createRoads({ THREE, scene, M });
+const buildMs = Math.round(performance.now() - t0);
+console.log('[roads] built in', buildMs, 'ms', R.stats);
+
+// a probe that walks on the road logic: it sits at the orbit target, follows heightAt and is pushed by collide
+const probe = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.35, 1.7, 12).translate(0, 0.85, 0), new THREE.MeshLambertMaterial({ color: 0xe8317a }));
+probe.castShadow = true; scene.add(probe);
+const P = { x: 0, z: 0 }; let probeY = 0;
+
+// named spots
+const deckOf = cls => { const out = []; M.roads.forEach((r, i) => { if (M.roadInfo[i][0] === cls && Array.isArray(M.roadH[i])) out.push(i); }); return out; };
+function nearestVertex(list, x, z, minH = 0) {
+  let best = null, bd = Infinity;
+  for (const i of list) { const r = M.roads[i], H = M.roadH[i]; for (let j = 1; j < r.length; j += 2) { const h = H[(j - 1) / 2]; if (h < minH) continue; const d = Math.hypot(r[j] - x, r[j + 1] - z); if (d < bd) { bd = d; best = { x: r[j], z: r[j + 1], h }; } } }
+  return best;
+}
+const spots = {
+  expressway: (() => { const v = nearestVertex(deckOf(0), 1100, -1300, 10); return v ? [v.x, v.z, v.h, 70] : [1100, -1300, 0, 90]; })(),
+  footbridge: (() => {
+    for (const i of deckOf(7)) {
+      if (!(M.roadInfo[i][1] & 2)) continue;
+      const r = M.roads[i], H = M.roadH[i];
+      for (let j = 0; j < H.length; j++) if (H[j] >= 5) { const x = r[1 + 2 * j], z = r[2 + 2 * j]; for (const [dx, dz] of [[0, 0], [6, 0], [-6, 0], [0, 6], [0, -6]]) { const n = R.nearestRoad(x + dx, z + dz, 0); if (n && n.cls <= 2 && n.dist === 0) return [x, z, H[j], 35]; } }
+    }
+    const v = nearestVertex(deckOf(7), 0, 0, 5); return v ? [v.x, v.z, v.h, 35] : [0, 0, 0, 50];
+  })(),
+  kawran: [1279, -485, 0, 60],
+  dhanmondi: [-780, 330, 0, 80],
+  // spots where raised pavements used to sit on other carriageways (base.json coordinates)
+  sliproads: [2385, -8025, 0, 70],
+  twinroad: [-3285, -4575, 0, 60],
+  bundle: [4560, 4800, 0, 120],
+  // first dropped sidewalk / footway zebra the build reports (R.debug.sidewalks / R.debug.xings)
+  sidewalk: (() => { const s = R.debug.sidewalks && R.debug.sidewalks[0]; return s ? [s.x, s.z, 0, 40] : [0, 0, 0, 60]; })(),
+  zebra: (() => { const s = R.debug.xings && R.debug.xings[0]; return s ? [s.x, s.z, 0, 35] : [0, 0, 0, 60]; })(),
+};
+document.getElementById('dbg').onclick = e => { e.preventDefault(); console.log('[roads] pedestrian clean-up', R.stats.pedestrian, 'sidewalks dropped', R.debug.sidewalks, 'footway zebras', R.debug.xings); };
+function jump() {
+  const s = spots[location.hash.slice(1)] || spots.expressway;
+  const [x, z, h, d] = s;
+  controls.target.set(x, h, z); camera.position.set(x + d * 0.8, h + d * 0.55, z + d * 0.8);
+  P.x = x; P.z = z; probeY = h; controls.update();
+}
+addEventListener('hashchange', jump); jump();
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+
+let frames = 0, fpsT = performance.now(), slow = 0;
+renderer.setAnimationLoop(() => {
+  controls.update();
+  const tg = controls.target;
+  P.x = tg.x; P.z = tg.z;
+  probeY = R.heightAt(P.x, P.z, probeY);
+  const pushed = R.collide(P, 0.35, probeY);
+  probe.position.set(P.x, probeY, P.z);
+  sun.position.set(tg.x + 80, tg.y + 160, tg.z + 50); sun.target.position.copy(tg);
+  if (LAZY) R.setVisibleAround(tg.x, tg.z, 1500); // builds a few runs per frame (about 4 ms)
+  else if (--slow <= 0) { slow = 15; R.setVisibleAround(tg.x, tg.z, 1500); }
+  renderer.render(scene, camera);
+  frames++;
+  const now = performance.now();
+  if (now - fpsT > 500) {
+    fpsEl.textContent = Math.round(frames * 1000 / (now - fpsT)) + ' fps'; frames = 0; fpsT = now;
+    const n = R.nearestRoad(P.x, P.z, probeY), nm = n && n.nameIdx >= 0 ? M.roadNames[n.nameIdx] : null, inf = renderer.info.render, st = R.stats;
+    const ls = LAZY ? R.lazyStats() : null;
+    hud.textContent = (LAZY ? `${WORLD ? 'world/base.json' : 'dhaka.json'} (${M.roads.length} roads): lazy startup ${buildMs} ms; tiles built ${ls.built} (${(ls.buildMs / Math.max(1, ls.built)).toFixed(1)} ms each), live ${ls.live}, ${(ls.triangles / 1e3).toFixed(0)} k tris\n`
+      : `roads.js built in ${buildMs} ms: ${st.tiles} tiles, ${st.meshes} meshes, ${(st.triangles / 1e6).toFixed(2)} M tris\n`)
+      + `${st.junctions} junctions (${st.majorJunctions} major), ${st.pillars} pillars, ${st.bumps} speed breakers\n`
+      + `draw calls ${inf.calls}, triangles drawn ${(inf.triangles / 1e3).toFixed(0)} k\n`
+      + `probe x ${P.x.toFixed(1)} z ${P.z.toFixed(1)} y ${probeY.toFixed(2)}${pushed ? ' (pushed)' : ''}\n`
+      + (n ? `road #${n.i} cls ${n.cls} dist ${n.dist.toFixed(1)} m: ${nm ? nm[0] + (nm[1] ? ' / ' + nm[1] : '') : '(unnamed)'}` : 'no road here')
+      + `\ndrag to orbit, right-drag to pan (the pink probe walks on heightAt and collide)`;
+  }
+});
+</script>
+</body>
+</html>

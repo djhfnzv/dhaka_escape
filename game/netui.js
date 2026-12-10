@@ -1,0 +1,221 @@
+// netui.js: the co-op screens for Nishi, built in the DOM and styled like the game's panels (index.html variables
+// --night --gold --pink --teal; Baloo Da 2 titles, Hind Siliguri text). Every player-supplied string (names, chat) goes
+// in with textContent only.
+//   lobby on the start screen (Single player / Host co-op / Join with a code, name, status), a status strip in the
+//   character creator, and a room box in the pause panel (code, Copy, players with mute buttons, voice, open mic, leave)
+//   chat: Enter opens the box, Enter sends, Esc cancels; 1-5 in an empty box send a quick phrase; the log fades in 20 s
+//   overlays: the HUD room chip, "you are down", "the host left"
+import { pick, digits } from './i18n.js';
+
+const CSS = `
+.mp{margin:16px 0 4px;padding:14px 16px;border-radius:16px;background:#ffffff0d;border:2px solid #fff2}
+.mp h3{margin:0 0 8px;font:800 20px/1.2 "Baloo Da 2",sans-serif;color:var(--gold)}
+.mp-modes{display:flex;flex-wrap:wrap;gap:6px}
+.mp-modes button,.mp-row button,.mp-room button,.mp-voice button{font:600 15px "Hind Siliguri",sans-serif;min-height:40px;padding:4px 14px;background:#fff1;box-shadow:none;border:2px solid #fff3}
+.mp-modes button[aria-pressed=true]{background:var(--pink);border-color:var(--gold)}
+.mp-row{display:flex;flex-wrap:wrap;gap:8px;align-items:end;margin-top:10px}
+.mp-row label{display:grid;gap:2px;font:600 14px "Baloo Da 2",sans-serif;color:var(--gold)}
+.mp input{font:16px "Hind Siliguri",sans-serif;padding:8px 12px;border-radius:10px;border:2px solid #fff4;background:#fff1;color:var(--ink);min-height:42px}
+.mp input:focus-visible{outline:3px solid var(--gold)}
+.mp input.mp-code{width:7.5em;text-transform:uppercase;letter-spacing:.18em;font:800 20px "Baloo Da 2",sans-serif}
+.mp .mp-next{background:var(--teal);box-shadow:0 3px 0 #0d6e69;border:0;font:800 18px "Baloo Da 2",sans-serif}
+.mp-status{margin:8px 0 0;font-size:14px;min-height:1.4em;color:#f6c96b}
+.mp-status.err{color:#ff9a9a}.mp-status.ok{color:#7fe0d8}
+.mp-room{margin-top:10px;display:grid;gap:8px}
+.mp-code-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.mp-code-row b{font:800 30px/1 "Baloo Da 2",sans-serif;letter-spacing:.14em;color:var(--gold);background:#0004;border:2px dashed var(--gold);border-radius:10px;padding:6px 12px}
+.mp-players{list-style:none;margin:0;padding:0;display:grid;gap:4px}
+.mp-players li{display:flex;align-items:center;gap:8px;background:#0003;border-radius:10px;padding:4px 10px;min-height:40px}
+.mp-players .nm{flex:1;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mp-players .tag{font:600 12px "Baloo Da 2",sans-serif;background:var(--teal);color:#fff;border-radius:6px;padding:0 6px}
+.mp-players .tag.h{background:var(--gold);color:var(--night)}
+.mp-players .dot{width:12px;height:12px;border-radius:50%;background:#fff2;flex:none;transition:background .1s,box-shadow .1s}
+.mp-players .dot.on{background:#7CFC9A;box-shadow:0 0 0 3px #7CFC9A55}
+.mp-players button{min-height:32px;padding:0 10px;font-size:13px}
+.mp-players button[aria-pressed=true]{background:#c0102a;border-color:#ff8a8a}
+.mp-voice{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.mp-voice button[aria-pressed=true]{background:var(--teal);border-color:var(--gold)}
+.mp-voice small{opacity:.8;font-size:13px}
+#mpChip{top:14px;left:50%;transform:translateX(-50%);background:#141634c8;border:2px solid var(--teal);border-radius:12px;padding:2px 12px;font:600 14px "Hind Siliguri",sans-serif;display:none;white-space:nowrap}
+#mpChip i{display:inline-block;width:9px;height:9px;border-radius:50%;background:#c0102a;margin-left:8px;vertical-align:middle;visibility:hidden}
+#mpChip i.on{visibility:visible;box-shadow:0 0 0 3px #c0102a66}
+#mpChat{left:16px;bottom:168px;width:min(380px,calc(100vw - 32px));display:flex;flex-direction:column;gap:4px;z-index:2}
+#mpLog{display:flex;flex-direction:column;gap:3px;font-size:14px;max-height:40vh;overflow:hidden;justify-content:flex-end}
+#mpLog div{background:#141634c8;border-left:4px solid var(--teal);padding:2px 10px;border-radius:6px;animation:mpfade 20s forwards;overflow-wrap:anywhere}
+#mpLog div b{color:var(--gold);font-weight:600}
+#mpLog div.sys{border-left-color:var(--gold);font-style:italic}
+@keyframes mpfade{0%,88%{opacity:1}100%{opacity:0}}
+#mpChat.open #mpLog div{animation:none;opacity:1}
+#mpBox{display:none;pointer-events:auto;background:#141634ee;border:2px solid var(--gold);border-radius:12px;padding:6px}
+#mpChat.open #mpBox{display:grid;gap:6px}
+#mpIn{width:100%;font:16px "Hind Siliguri",sans-serif;padding:6px 10px;border-radius:8px;border:2px solid #fff4;background:#fff1;color:var(--ink)}
+#mpIn:focus-visible{outline:2px solid var(--gold)}
+#mpQuick{display:flex;flex-wrap:wrap;gap:4px}
+#mpQuick button{font:600 13px "Hind Siliguri",sans-serif;min-height:30px;padding:0 8px;background:#fff1;box-shadow:none;border:1px solid #fff3;border-radius:8px}
+#mpQuick kbd{color:var(--gold);font:600 12px "Baloo Da 2";margin-right:3px}
+#mpBox small{opacity:.75;font-size:12px}
+#mpDown{left:50%;top:38%;transform:translate(-50%,-50%);background:#141634e0;border:3px solid var(--pink);border-radius:16px;padding:12px 22px;text-align:center;display:none;font:800 24px "Baloo Da 2",sans-serif;color:var(--gold)}
+#mpDown small{display:block;font:400 16px "Hind Siliguri",sans-serif;color:var(--ink)}
+#mpGone .panel{text-align:left}
+`;
+
+export const QUICK = [
+  ['Over here!', 'এদিকে এসো!'], ['Nishi!', 'নিশি!'], ['Grab a car', 'গাড়ি নাও'], ['Need help!', 'সাহায্য লাগবে!'], ['Light a fire', 'আগুন জ্বালাও'],
+];
+
+const el = (tag, props = {}, kids = []) => { const e = document.createElement(tag); for (const [k, v] of Object.entries(props)) { if (k === 'class') e.className = v; else if (k === 'text') e.textContent = v; else if (k.startsWith('on')) e[k] = v; else e.setAttribute(k, v); } for (const c of [].concat(kids)) if (c) e.append(c); return e; };
+const btn = (txt, onclick, props = {}) => el('button', { type: 'button', text: txt, onclick, ...props });
+
+// cb: { onMode(mode), onNext(), onCopy(), onVoice(), onOpenMic(), onMute(id), onLeave(), onRehost(), onSolo(), onChat(text), onChatOpen(open) }
+export function createNetUI(cb = {}) {
+  document.head.append(el('style', { text: CSS }));
+  const $ = id => document.getElementById(id);
+  let mode = 'single', status = { text: '', kind: '' }, room = null, chatOpen = false;
+  const statusEls = [], roomEls = [];
+  const savedName = (() => { try { return localStorage.getItem('nishiMpName') || ''; } catch { return ''; } })();
+  const urlCode = (() => { try { return (new URLSearchParams(location.search).get('room') || '').toUpperCase().slice(0, 5); } catch { return ''; } })();
+
+  // ---- start screen lobby
+  const startPanel = $('start').querySelector('.panel');
+  const title = el('h3');
+  const mSingle = btn('', () => setMode('single')), mHost = btn('', () => setMode('host')), mJoin = btn('', () => setMode('join'));
+  const nameIn = el('input', { maxlength: '18', autocomplete: 'off', value: savedName, class: 'mp-name' });
+  const codeIn = el('input', { maxlength: '5', autocomplete: 'off', class: 'mp-code', value: urlCode, inputmode: 'text', spellcheck: 'false' });
+  codeIn.oninput = () => { const c = codeIn.value.toUpperCase().replace(/[^A-Z0-9]/g, ''); if (c !== codeIn.value) codeIn.value = c; };
+  nameIn.oninput = () => { try { localStorage.setItem('nishiMpName', nameIn.value); } catch { /* */ } };
+  const nameL = el('label', {}, [el('span'), nameIn]), codeL = el('label', {}, [el('span'), codeIn]);
+  const next = btn('', () => cb.onNext?.(), { class: 'mp-next' });
+  const row = el('div', { class: 'mp-row' }, [nameL, codeL, next]);
+  const st1 = el('p', { class: 'mp-status', role: 'status', 'aria-live': 'polite' }); statusEls.push(st1);
+  const room1 = roomBox(false); roomEls.push(room1);
+  const lobby = el('div', { class: 'mp' }, [title, el('div', { class: 'mp-modes', role: 'group' }, [mSingle, mHost, mJoin]), row, st1, room1.root]);
+  const note = [...startPanel.querySelectorAll('p')].pop();
+  startPanel.insertBefore(lobby, note);
+
+  // ---- creator strip
+  const createPanel = $('create').querySelector('.panel');
+  const st2 = el('p', { class: 'mp-status', role: 'status', 'aria-live': 'polite' }); statusEls.push(st2);
+  const crTitle = el('h3');
+  const strip = el('div', { class: 'mp' }, [crTitle, st2]);
+  createPanel.insertBefore(strip, createPanel.querySelector('p:last-of-type'));
+
+  // ---- pause panel room box
+  const pausePanel = $('pause').querySelector('.panel');
+  const st3 = el('p', { class: 'mp-status', role: 'status', 'aria-live': 'polite' }); statusEls.push(st3);
+  const room3 = roomBox(true); roomEls.push(room3);
+  const pTitle = el('h3');
+  const pauseBox = el('div', { class: 'mp' }, [pTitle, room3.root, st3]);
+  pausePanel.append(pauseBox);
+
+  function roomBox(full) {
+    const code = el('b'), copy = btn('', () => cb.onCopy?.()), list = el('ul', { class: 'mp-players' });
+    const codeLbl = el('span');
+    const kids = [el('div', { class: 'mp-code-row' }, [codeLbl, code, copy]), list];
+    let vBtn = null, oBtn = null, leave = null, hint = null;
+    if (full) {
+      vBtn = btn('', () => cb.onVoice?.()); oBtn = btn('', () => cb.onOpenMic?.()); leave = btn('', () => cb.onLeave?.(), { class: 'ghost' }); hint = el('small');
+      kids.push(el('div', { class: 'mp-voice' }, [vBtn, oBtn, hint]), el('div', { class: 'mp-voice' }, [leave]));
+    }
+    const root = el('div', { class: 'mp-room' }, kids); root.hidden = true;
+    return { root, code, copy, list, codeLbl, vBtn, oBtn, leave, hint };
+  }
+
+  // ---- HUD: room chip, chat, downed
+  const chip = el('div', { class: 'hud', id: 'mpChip' }, [el('span'), el('i')]);
+  const log = el('div', { id: 'mpLog', 'aria-live': 'polite' });
+  const input = el('input', { id: 'mpIn', maxlength: '200', autocomplete: 'off', enterkeyhint: 'send' });
+  const quick = el('div', { id: 'mpQuick' });
+  const boxHint = el('small');
+  const chat = el('div', { class: 'hud', id: 'mpChat' }, [log, el('div', { id: 'mpBox' }, [input, quick, boxHint])]);
+  const down = el('div', { class: 'hud', id: 'mpDown' }, [el('span'), el('small')]);
+  document.body.append(chip, chat, down);
+  input.addEventListener('keydown', e => {
+    e.stopPropagation();
+    if (e.key === 'Enter') { e.preventDefault(); const v = input.value.trim(); if (v) cb.onChat?.(v); closeChat(true); }
+    else if (e.key === 'Escape') { e.preventDefault(); closeChat(false); }
+    else if (!input.value && /^Digit[1-5]$/.test(e.code)) { e.preventDefault(); const q = QUICK[+e.code.slice(5) - 1]; cb.onChat?.(pick(q[0], q[1])); closeChat(true); }
+  });
+  input.addEventListener('keyup', e => e.stopPropagation());
+  input.addEventListener('blur', () => { if (chatOpen) setTimeout(() => { if (chatOpen && document.activeElement !== input) closeChat(false); }, 150); });
+
+  // ---- host left dialog
+  const goneT = el('h2'), goneP = el('p'), rehost = btn('', () => cb.onRehost?.()), solo = btn('', () => cb.onSolo?.(), { class: 'ghost' });
+  const gone = el('div', { class: 'screen', id: 'mpGone', style: 'display:none' }, [el('div', { class: 'panel' }, [goneT, goneP, el('p', { style: 'display:flex;gap:12px;flex-wrap:wrap' }, [rehost, solo])])]);
+  document.body.append(gone);
+
+  function setMode(m) {
+    mode = m; cb.onMode?.(m); render();
+  }
+  function render() {
+    title.textContent = pick('Play together', 'একসাথে খেলুন');
+    mSingle.textContent = pick('Single player', 'একা খেলা'); mHost.textContent = pick('Host co-op', 'কো-অপ হোস্ট করুন'); mJoin.textContent = pick('Join with a code', 'কোড দিয়ে যোগ দিন');
+    for (const [b, m] of [[mSingle, 'single'], [mHost, 'host'], [mJoin, 'join']]) b.setAttribute('aria-pressed', String(mode === m));
+    nameL.firstChild.textContent = pick('Your name', 'আপনার নাম'); codeL.firstChild.textContent = pick('Room code', 'রুম কোড');
+    codeIn.placeholder = 'ABCDE'; nameIn.placeholder = pick('Name', 'নাম');
+    row.hidden = mode === 'single'; codeL.hidden = mode !== 'join';
+    next.textContent = pick('Next: your character', 'পরের ধাপ: চরিত্র');
+    for (const id of ['cont', 'go']) { const b = $(id); if (b) b.parentElement.hidden = mode !== 'single'; }
+    crTitle.textContent = mode === 'host' ? pick('Co-op: you will host a room', 'কো-অপ: আপনি রুম হোস্ট করবেন') : mode === 'join' ? pick('Co-op: joining room {c}', 'কো-অপ: {c} রুমে যোগ দিচ্ছেন').replace('{c}', codeIn.value || '?') : '';
+    strip.hidden = mode === 'single';
+    pTitle.textContent = pick('Co-op room', 'কো-অপ রুম'); pauseBox.hidden = !room;
+    for (const s of statusEls) { s.textContent = status.text; s.className = 'mp-status ' + (status.kind || ''); }
+    for (const r of roomEls) renderRoom(r);
+    goneT.textContent = pick('The host left', 'হোস্ট চলে গেছেন'); goneP.textContent = pick('The room has ended. You can host a new room from where you were: the time, the quest, the looted shops and the fires carry over. Share the new code with your friends.', 'রুমটি শেষ হয়ে গেছে। যেখানে ছিলেন সেখান থেকেই নতুন রুম হোস্ট করতে পারেন: সময়, কাজের ধাপ, খোঁজা দোকান আর আগুন সব থাকবে। নতুন কোডটি বন্ধুদের পাঠান।');
+    rehost.textContent = pick('Host a new room from here', 'এখান থেকে নতুন রুম হোস্ট করুন'); solo.textContent = pick('Back to the start screen', 'শুরুর পর্দায় ফিরুন');
+    boxHint.textContent = pick('Enter sends · Esc cancels · 1-5 in an empty box: quick phrase', 'Enter পাঠায় · Esc বাতিল · খালি ঘরে ১-৫: ঝটপট বার্তা');
+    quick.replaceChildren(...QUICK.map(([en, bn], i) => { const b = btn('', () => { cb.onChat?.(pick(en, bn)); closeChat(true); }); b.append(el('kbd', { text: digits(i + 1) }), pick(en, bn)); b.tabIndex = -1; return b; }));
+    input.placeholder = pick('Say something to your team…', 'দলকে কিছু বলুন…');
+    renderChip();
+  }
+  function renderRoom(r) {
+    r.root.hidden = !room;
+    if (!room) return;
+    r.codeLbl.textContent = pick('Room code', 'রুম কোড'); r.code.textContent = room.code || '·····'; r.copy.textContent = pick('Copy', 'কপি');
+    const items = room.players.map(p => {
+      const dot = el('span', { class: 'dot' + (p.speaking ? ' on' : ''), 'aria-hidden': 'true' });
+      const li = el('li', {}, [dot, el('span', { class: 'nm', text: p.name })]);
+      if (p.host) li.append(el('span', { class: 'tag h', text: pick('host', 'হোস্ট') }));
+      if (p.me) li.append(el('span', { class: 'tag', text: pick('you', 'আপনি') }));
+      if (!p.me && r.vBtn) { const m = btn(p.muted ? pick('Unmute', 'শব্দ চালু') : pick('Mute', 'চুপ করান'), () => cb.onMute?.(p.id)); m.setAttribute('aria-pressed', String(!!p.muted)); m.setAttribute('aria-label', (p.muted ? pick('Unmute', 'শব্দ চালু') : pick('Mute', 'চুপ করান')) + ' ' + p.name); li.append(m); }
+      li.dataset.id = p.id; return li;
+    });
+    r.list.replaceChildren(...items);
+    if (r.vBtn) {
+      const v = room.voice || {};
+      r.vBtn.textContent = v.enabled ? pick('Voice chat: on', 'ভয়েস চ্যাট: চালু') : pick('Voice chat: off', 'ভয়েস চ্যাট: বন্ধ'); r.vBtn.setAttribute('aria-pressed', String(!!v.enabled));
+      r.oBtn.textContent = v.openMic ? pick('Open mic: on', 'খোলা মাইক: চালু') : pick('Open mic: off (hold B to talk)', 'খোলা মাইক: বন্ধ (কথা বলতে B চেপে ধরুন)'); r.oBtn.setAttribute('aria-pressed', String(!!v.openMic)); r.oBtn.disabled = !v.enabled;
+      r.hint.textContent = pick('Enter: text chat · B: push to talk', 'Enter: লেখা চ্যাট · B: চেপে কথা বলুন');
+      r.leave.textContent = pick('Leave the room', 'রুম ছেড়ে দিন');
+    }
+  }
+  // cheap per-frame update of the speaking dots (no re-render)
+  function speaking(map) { for (const r of roomEls) for (const li of r.list.children) { const on = !!map.get(li.dataset.id) || !!map.get(+li.dataset.id); li.firstChild.classList.toggle('on', on); } }
+  let chipText = '', chipTalk = false;
+  function renderChip() { chip.style.display = room ? 'block' : 'none'; chip.firstChild.textContent = chipText; chip.lastChild.classList.toggle('on', chipTalk); chip.lastChild.title = pick('Your microphone is live', 'আপনার মাইক চালু'); }
+  function openChat() {
+    if (chatOpen) return; chatOpen = true; chat.classList.add('open'); input.value = ''; cb.onChatOpen?.(true);
+    setTimeout(() => input.focus(), 0);
+  }
+  function closeChat(sent) { if (!chatOpen) return; chatOpen = false; chat.classList.remove('open'); input.blur(); cb.onChatOpen?.(false, sent); }
+  function addChat(name, text, sys = false) {
+    const d = el('div', { class: sys ? 'sys' : '' });
+    if (name) { d.append(el('b', { text: name + ': ' })); }
+    d.append(document.createTextNode(text));
+    log.append(d); setTimeout(() => d.remove(), 20500);
+    while (log.children.length > 12) log.firstChild.remove();
+  }
+  render();
+  return {
+    get mode() { return mode; }, setMode,
+    get name() { return nameIn.value.trim(); }, set name(v) { nameIn.value = v; },
+    get code() { return codeIn.value.trim().toUpperCase(); }, focusCode() { codeIn.focus(); },
+    status(text, kind = '') { status = { text, kind }; for (const s of statusEls) { s.textContent = text; s.className = 'mp-status ' + kind; } },
+    setRoom(r) { room = r; render(); },
+    chip(text, talk) { if (text === chipText && talk === chipTalk) return; chipText = text; chipTalk = talk; renderChip(); },
+    speaking,
+    get chatOpen() { return chatOpen; }, openChat, closeChat, addChat,
+    downed(text, sub) { down.style.display = text ? 'block' : 'none'; if (text) { down.firstChild.textContent = text; down.lastChild.textContent = sub || ''; } },
+    hostLeft(show) { gone.style.display = show ? 'grid' : 'none'; rehost.disabled = false; },
+    refreshLang: render,
+  };
+}

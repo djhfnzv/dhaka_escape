@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nishi: Dhaka After Dark</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Baloo+Da+2:wght@600;800&family=Hind+Siliguri:wght@400;600&display=swap">
+<style>
+/* VOICE: a tense, atmospheric survival game, warm by day and hostile by night.
+   IDEA: rickshaw art, the hand-painted panels of Dhaka's rickshaws, framing a real city map.
+   PICTURE: the live 3D city itself; menus are painted panels over it.
+   COLOUR and TYPE: deep indigo night, rickshaw pink, marigold, teal; Baloo Da 2 titles, Hind Siliguri body.
+   LAYOUT: full-bleed canvas; HUD in the corners; centred poster panel for start, pause and death. */
+:root{--night:#141634;--pink:#e8317a;--gold:#f6b93b;--teal:#19a7a0;--ink:#fdf6e9;color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;overflow:hidden;background:var(--night);color:var(--ink);font:16px/1.5 "Hind Siliguri",system-ui,sans-serif}
+canvas#c{position:fixed;inset:0;width:100%;height:100%;display:block}
+.hud{position:fixed;pointer-events:none;text-shadow:0 1px 3px #000a}
+#loc{top:14px;left:16px;font:600 20px/1.2 "Baloo Da 2",sans-serif;max-width:calc(100vw - 470px)}
+#loc small{display:block;font:400 14px "Hind Siliguri",sans-serif;opacity:.85}
+#obj{top:72px;left:16px;max-width:min(460px,calc(100vw - 260px));background:#141634c8;border-left:4px solid var(--gold);border-radius:8px;padding:5px 12px;font-size:14px;line-height:1.45}
+#obj:empty{display:none}#obj b{color:var(--gold)}
+#veh{left:50%;bottom:34px;transform:translateX(-50%);background:#141634d8;border:2px solid var(--gold);border-radius:12px;padding:6px 16px;text-align:center;display:none;font-size:15px;white-space:nowrap}
+#veh small{opacity:.8;font-size:13px}
+#talk{left:50%;bottom:30%;transform:translateX(-50%);width:min(560px,92vw);background:#141634ee;border:3px solid var(--gold);box-shadow:0 0 0 4px var(--pink);border-radius:16px;padding:12px 18px;display:none;pointer-events:none}
+#talk b{display:block;font:800 20px "Baloo Da 2",sans-serif;color:var(--gold)}
+#talk p{margin:4px 0 0;font-size:16px}
+#clock{top:14px;right:226px;text-align:right;font:600 20px/1.2 "Baloo Da 2",sans-serif}
+#clock small{display:block;font:400 14px "Hind Siliguri",sans-serif;opacity:.85}
+#mini{top:12px;right:12px;width:200px;height:200px;border-radius:50%;border:3px solid var(--gold);box-shadow:0 0 0 3px var(--pink),0 6px 20px #0008;background:#e9e1cf}
+#bars{left:16px;bottom:16px;width:250px;display:grid;gap:6px}
+.bar{display:grid;grid-template-columns:64px 1fr;align-items:center;gap:8px;font-size:13px}
+.bar i{display:block;height:12px;border-radius:6px;background:#0007;overflow:hidden;border:1px solid #fff3}
+.bar b{display:block;height:100%;width:100%;transition:width .2s}
+#inv{left:16px;bottom:120px;display:flex;gap:6px;flex-wrap:wrap;max-width:330px}
+.slot{background:#141634d0;border:2px solid var(--gold);border-radius:10px;padding:3px 9px;font-size:14px;white-space:nowrap}
+.slot kbd{color:var(--gold);font:600 12px "Baloo Da 2";margin-right:4px}
+#prompt{left:50%;bottom:22%;transform:translateX(-50%);background:#141634d8;border:2px solid var(--teal);border-radius:12px;padding:6px 16px;font-size:16px;display:none;white-space:nowrap}
+#log{right:16px;bottom:16px;z-index:1;width:340px;display:flex;flex-direction:column;align-items:flex-end;gap:4px;font-size:14px}
+#log div{background:#141634c8;border-left:4px solid var(--pink);padding:3px 10px;border-radius:6px;animation:fade 6s forwards}
+@keyframes fade{0%,80%{opacity:1}100%{opacity:0}}
+#cross{left:50%;top:50%;width:6px;height:6px;margin:-3px;border-radius:50%;background:#fff;box-shadow:0 0 0 2px #0006}
+#hurt{inset:0;background:radial-gradient(ellipse at center,transparent 50%,#c0102a 140%);opacity:0;transition:opacity .25s}
+#osm{left:50%;bottom:4px;transform:translateX(-50%);font-size:12px;opacity:.75;pointer-events:auto}
+#osm a{color:var(--ink)}
+.screen{position:fixed;inset:0;display:grid;place-items:center;background:radial-gradient(ellipse at 50% 30%,#2a1f5ccc,#0b0c20f2);z-index:5;padding:16px;overflow:auto}
+.panel{width:min(640px,100%);background:var(--night);border-radius:22px;padding:clamp(20px,4vw,36px);position:relative;
+  border:4px solid var(--gold);box-shadow:0 0 0 6px var(--pink),0 0 0 10px var(--teal),0 30px 80px #000c}
+.panel h1{font:800 clamp(44px,8vw,72px)/1 "Baloo Da 2",sans-serif;margin:0;color:var(--gold);text-wrap:balance}
+.panel h1 span{display:block;font-size:.38em;color:var(--ink);font-weight:600;margin-top:6px}
+.panel h2{font:800 40px/1.05 "Baloo Da 2",sans-serif;margin:0 0 8px;color:var(--gold)}
+.panel p{margin:12px 0;max-width:62ch}
+.keys{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:4px 18px;margin:16px 0;font-size:15px}
+.keys kbd{display:inline-block;min-width:26px;text-align:center;background:#fff1;border:1px solid #fff4;border-radius:6px;padding:0 6px;margin-right:6px;font:600 13px/22px "Baloo Da 2"}
+button{font:800 22px "Baloo Da 2",sans-serif;background:var(--pink);color:#fff;border:0;border-radius:14px;padding:10px 30px;min-height:48px;cursor:pointer;box-shadow:0 4px 0 #9c1450}
+button:hover{background:#f04a8c}button:focus-visible{outline:3px solid var(--gold);outline-offset:3px}
+button:disabled{background:#555;box-shadow:none;cursor:wait}
+#prog{height:8px;border-radius:4px;background:#fff2;margin:14px 0 6px;overflow:hidden}#prog b{display:block;height:100%;width:0;background:var(--teal);transition:width .2s}
+#progt{font-size:13px;opacity:.8}
+.motif{position:absolute;top:-18px;right:24px;display:flex;gap:6px}
+.motif i{width:22px;height:22px;transform:rotate(45deg);border:3px solid var(--night)}
+.langBtn{position:absolute;top:18px;right:22px;font-size:16px;padding:4px 14px;min-height:40px;background:var(--teal);box-shadow:0 3px 0 #0d6e69}
+.panel.wide{width:min(1000px,100%)}
+.cgrid{display:grid;grid-template-columns:minmax(0,340px) minmax(0,1fr);gap:22px;margin:10px 0 16px}
+.cprev{background:radial-gradient(ellipse at 50% 70%,#3a2f6e,#141634);border-radius:16px;border:2px solid #fff2;display:flex;flex-direction:column}
+#cprev{width:100%;height:380px;display:block}
+#cperk{margin:0;padding:10px 14px 14px;font-size:14px;color:#f6c96b}
+.cform{display:grid;gap:6px;align-content:start}
+.cl{font:600 15px "Baloo Da 2",sans-serif;color:var(--gold);margin-top:6px}
+#cName{font:16px "Hind Siliguri",sans-serif;padding:10px 12px;border-radius:10px;border:2px solid #fff4;background:#fff1;color:var(--ink);min-height:44px}
+#cName:focus-visible{outline:3px solid var(--gold)}
+.chips,.sw,.bgs{display:flex;flex-wrap:wrap;gap:6px}
+.chips button{font:600 15px "Hind Siliguri",sans-serif;min-height:40px;padding:4px 14px;background:#fff1;box-shadow:none;border:2px solid #fff3}
+.chips button[aria-pressed=true]{background:var(--pink);border-color:var(--gold)}
+.sw button{width:40px;height:40px;min-height:40px;padding:0;border-radius:50%;box-shadow:none;border:3px solid #fff3}
+.sw button[aria-pressed=true]{border-color:var(--gold);box-shadow:0 0 0 3px var(--pink)}
+.bgs{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr))}
+.bgs button{text-align:left;font:600 15px "Baloo Da 2",sans-serif;background:#fff1;box-shadow:none;border:2px solid #fff3;padding:8px 12px;min-height:44px}
+.bgs button small{display:block;font:400 13px/1.35 "Hind Siliguri",sans-serif;opacity:.85}
+.bgs button[aria-pressed=true]{background:#e8317a40;border-color:var(--gold)}
+button.ghost{background:transparent;border:2px solid #fff5;box-shadow:none}
+@media(max-width:700px){.cgrid{grid-template-columns:1fr}#cprev{height:260px}}
+@media(max-width:600px){#clock{right:16px;top:220px}#log{width:70vw}}
+</style>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+"three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}
+</script>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div class="hud" id="loc"><span id="locN">ঢাকা</span><small id="locS"></small></div>
+<div class="hud" id="obj"></div>
+<div class="hud" id="veh"></div>
+<div class="hud" id="talk"><b id="talkN"></b><p id="talkT"></p></div>
+<div class="hud" id="clock">08:00<small></small></div>
+<canvas class="hud" id="mini" width="200" height="200"></canvas>
+<div class="hud" id="inv"></div>
+<div class="hud" id="bars">
+  <div class="bar"><span data-bn="স্বাস্থ্য">Health</span><i><b id="bH" style="background:#e8317a"></b></i></div>
+  <div class="bar"><span data-bn="খাবার">Food</span><i><b id="bF" style="background:#f6b93b"></b></i></div>
+  <div class="bar"><span data-bn="পানি">Water</span><i><b id="bW" style="background:#3fa9e0"></b></i></div>
+  <div class="bar"><span data-bn="দম">Stamina</span><i><b id="bS" style="background:#19a7a0"></b></i></div>
+</div>
+<div class="hud" id="prompt"></div>
+<div class="hud" id="log"></div>
+<div class="hud" id="cross"></div>
+<div class="hud" id="hurt"></div>
+<div class="hud" id="osm"><span data-bn="ম্যাপের তথ্য">Map data</span> © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a></div>
+
+<div class="screen" id="start">
+  <div class="panel">
+    <div class="motif"><i style="background:#f6b93b"></i><i style="background:#e8317a"></i><i style="background:#19a7a0"></i></div>
+    <button class="langBtn" type="button">English</button>
+    <h1 data-bn="নিশি<span>অন্ধকারের ঢাকা</span>">Nishi<span>Dhaka after dark</span></h1>
+    <p data-bn="এক সকালে ঢাকা ফাঁকা। দুই কোটি মানুষ উধাও, রাস্তার জ্যাম যেখানে থেমেছিল সেখানেই জমে আছে। প্রতিটা রাস্তা আসল: পুরান ঢাকা আর সদরঘাট থেকে ধানমন্ডি, তেজগাঁও আর গুলশান। দিনে দোকান খুঁজুন, পড়ে থাকা গাড়ি চালান, রিকশায় চড়ুন, আর বেঁচে থাকা অল্প কয়েকজনকে খুঁজে বের করুন। সূর্য ডুবলেই হাঁটে <b>নিশি</b>।">One morning, Dhaka is empty. Twenty million people have vanished, and the traffic jams stand frozen where they stopped. Every street is real, from Old Dhaka and Sadarghat to Dhanmondi, Tejgaon and Gulshan. Scavenge by day, drive the abandoned cars, ride the rickshaws, and find the few who are left. After sunset the <b>Nishi</b> walk.</p>
+    <div class="keys">
+      <div><kbd>WASD</kbd><span data-bn="চলাফেরা">Move</span></div><div><kbd>Shift</kbd><span data-bn="দৌড়">Sprint</span></div>
+      <div><kbd>Space</kbd><span data-bn="লাফ">Jump</span></div><div><kbd>Mouse</kbd><span data-bn="দেখা, ক্লিকে ব্যাট">Look, click to swing</span></div>
+      <div><kbd>E</kbd><span data-bn="খোঁজা, কথা বলা">Search or talk</span></div><div><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd><span data-bn="খাওয়া, পান, চিকিৎসা">Eat, drink, heal</span></div>
+      <div><kbd>F</kbd><span data-bn="গাড়িতে ওঠা বা নামা">Enter or leave vehicle</span></div><div><kbd>H</kbd><span data-bn="হর্ন বা বেল">Horn or bell</span></div>
+      <div><kbd>R</kbd><span data-bn="জ্বালানির ক্যান">Use fuel can</span></div><div><kbd>T</kbd><span data-bn="টর্চ বা হেডলাইট">Torch or headlights</span></div>
+      <div><kbd>C</kbd><span data-bn="আগুনের ড্রাম">Build fire barrel</span></div><div><kbd>V</kbd><span data-bn="ব্যাট উন্নত করা">Upgrade bat</span></div>
+      <div><kbd>M</kbd><span data-bn="শহরের ম্যাপ ও পিন">City map and pins</span></div><div><kbd>K</kbd><span data-bn="হেড ট্র্যাকিং: ওয়েবক্যামে মাথা ঘুরিয়ে দেখা (J মাঝখানে আনা)">Head tracking: look around with your head via webcam (J recentre)</span></div><div><kbd>N</kbd><span data-bn="সংগীত চালু / বন্ধ">Music on / off</span></div><div><kbd>🎮</kbd><span data-bn="কন্ট্রোলার: স্টিকে হাঁটা ও দেখা, RT আঘাত/গতি, LT ব্রেক, A লাফ, B ব্যবহার, X গাড়ি, Y টর্চ, LB ক্যামেরা, D-প্যাড জিনিস">Controller: sticks walk and look, RT attack/throttle, LT brake, A jump, B use, X vehicle, Y torch, LB camera, D-pad items</span></div><div><kbd>Tab</kbd><span data-bn="ক্যামেরা: ফার্স্ট / থার্ড পারসন">Camera: 1st / 3rd person</span></div>
+    </div>
+    <div id="prog"><b></b></div><div id="progt">…</div>
+    <p style="margin-top:16px;display:flex;gap:12px;flex-wrap:wrap"><button id="cont" style="display:none">Continue</button><button id="go" disabled data-bn="নতুন খেলা">New game</button></p>
+    <p style="font-size:13px;opacity:.8;margin-bottom:0" data-bn="আপনার খেলা এই ব্রাউজারে প্রতি ২০ সেকেন্ডে আর বিরতি দিলেই নিজে থেকে সেভ হয়।">Your game saves automatically in this browser every 20 seconds and whenever you pause.</p>
+  </div>
+</div>
+
+<div class="screen" id="create" style="display:none">
+  <div class="panel wide">
+    <h2 data-bn="আপনার চরিত্র বানান">Build your character</h2>
+    <div class="cgrid">
+      <div class="cprev"><canvas id="cprev"></canvas><p id="cperk"></p></div>
+      <div class="cform">
+        <label class="cl" for="cName" data-bn="নাম">Name</label>
+        <input id="cName" maxlength="18" autocomplete="off">
+        <div class="cl" data-bn="শরীর">Body</div><div class="chips" id="cBody"></div>
+        <div class="cl" data-bn="গায়ের রং">Skin tone</div><div class="sw" id="cSkin"></div>
+        <div class="cl" data-bn="জামা">Shirt or kameez</div><div class="sw" id="cShirt"></div>
+        <div class="cl" data-bn="নিচের পোশাক">Lower wear</div><div class="chips" id="cLowerT"></div><div class="sw" id="cLower"></div>
+        <div class="cl" data-bn="মাথায়">Headwear</div><div class="chips" id="cHat"></div>
+        <div class="cl" data-bn="পরিচয় (বিশেষ দক্ষতা)">Background (perk)</div><div class="bgs" id="cBg"></div>
+      </div>
+    </div>
+    <p style="display:flex;gap:12px;flex-wrap:wrap;margin-bottom:0"><button id="cStart" data-bn="ঢাকায় নামুন">Enter Dhaka</button><button id="cRand" class="ghost" data-bn="এলোমেলো">Randomise</button><button id="cBack" class="ghost" data-bn="পেছনে">Back</button></p>
+  </div>
+</div>
+
+<div class="screen" id="pause" style="display:none">
+  <div class="panel"><button class="langBtn" type="button">English</button><h2 data-bn="বিরতি">Paused</h2><p data-bn="শহর অপেক্ষা করছে। আপনার মাউস এখন মুক্ত।">The city waits. Your mouse is free.</p>
+  <p style="display:flex;gap:12px;flex-wrap:wrap"><button id="resume" data-bn="আবার শুরু">Resume</button><button id="headBtn" class="ghost" type="button" data-bn="হেড ট্র্যাকিং (ওয়েবক্যাম): বন্ধ">Head tracking (webcam): off</button></p></div>
+</div>
+
+<div class="screen" id="dead" style="display:none">
+  <div class="panel"><h2 id="deadT"></h2><p id="deadS"></p>
+  <p><button id="again" data-bn="আবার চেষ্টা করুন">Try again</button></p></div>
+</div>
+
+<script type="module" src="main.js"></script>
+</body>
+</html>

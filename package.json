@@ -1,0 +1,10 @@
+{
+  "name": "dhaka_escape",
+  "private": true,
+  "type": "module",
+  "description": "Dhaka Escape - open-world co-op survival on real Dhaka streets (three.js + WebAssembly). Static game in game/, multiplayer signalling in api/.",
+  "scripts": {
+    "serve": "python tools/serve.py",
+    "mp": "node server/server.mjs 8766"
+  }
+}

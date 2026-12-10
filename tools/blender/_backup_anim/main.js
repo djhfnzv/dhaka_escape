@@ -1,0 +1,2128 @@
+// Nishi: Dhaka After Dark — open-world survival on real Dhaka streets, Old Dhaka to Gulshan.
+// Map data (c) OpenStreetMap contributors, ODbL.
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
+import { buildSedan, buildCNG, buildRickshaw, buildBus, buildPerson, animatePerson, plateTexture, drawLabel } from './models.js';
+import { loadCharacterAssets, makeCharacter, makeNishi, makeDog, dogReady } from './characters.js';
+import { t, pick, lang, setLang, applyStatic, digits, fmtN } from './i18n.js';
+import { createCityMap } from './citymap.js';
+import { createGamepad } from './gamepad.js';
+import { createVoices } from './voices.js';
+import { createSoundscape } from './soundscape.js';
+import { LINES, VOICES } from './survivor_lines.js';
+import { ROAD_MATS, createRoadsAsync } from './roads.js';
+import { createMetroAsync } from './metro.js';
+import { createStreetProps } from './streetprops.js';
+import { createWorldStream } from './engine/worldstream.js';
+import { createPhysics, loadRapier } from './physics.js';
+import { createAI, loadRecast, insideSafe, NISHI_TYPES } from './ai.js';
+applyStatic();
+loadRapier().catch(() => {}); // start the Rapier WASM download now; createPhysics (vehicles section) awaits the same promise
+loadRecast().catch(() => {}); // same for recast-navigation (Nishi, survivors, dogs); createAI (physics section) awaits it
+
+const $ = id => document.getElementById(id);
+const rand = (a, b) => a + Math.random() * (b - a);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+let seed = 20140; // seeded world generation so saved games find the same vehicles
+const wr = () => { seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+const wrr = (a, b) => a + wr() * (b - a);
+const tick = () => new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)));
+const T0 = performance.now(); let TL = T0;
+async function stage(txt, pct) { const now = performance.now(); console.log('[load]', Math.round(now - TL), 'ms before:', txt); TL = now; $('progt').textContent = t(txt); $('prog').firstChild.style.width = pct + '%'; await tick(); }
+const fmtD = m => m >= 1000 ? digits((m / 1000).toFixed(1)) + ' ' + t('km') : digits(Math.round(m)) + ' ' + t('m');
+
+// ================================================================ load
+// The city comes in two parts (docs/ENGINE.md): world/base.json (roads, water, parks, rail, metro, labels, shops, story
+// spots) loads once, and the buildings stream in as 500 m tiles around the player (engine/worldstream.js, set up in the
+// buildings section). world/manifest.json lists the building tiles.
+const WORLD = 'world/';
+async function loadMap(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error('map file missing (' + res.status + ')');
+  const total = +res.headers.get('Content-Length') || 0, reader = res.body.getReader(), chunks = []; let got = 0;
+  for (;;) {
+    const { done, value } = await reader.read(); if (done) break;
+    chunks.push(value); got += value.length;
+    $('prog').firstChild.style.width = (total ? got / total * 35 : Math.min(35, got / 350000)) + '%';
+    $('progt').textContent = t('Downloading the city… {n} MB', { n: digits((got / 1048576).toFixed(1) + (total ? ' / ' + (total / 1048576).toFixed(1) : '')) });
+  }
+  const buf = new Uint8Array(got); let o = 0; for (const c of chunks) { buf.set(c, o); o += c.length; }
+  return JSON.parse(new TextDecoder().decode(buf));
+}
+let M, MAN;
+try {
+  const r = await fetch(WORLD + 'manifest.json'); if (!r.ok) throw new Error('world/manifest.json missing (' + r.status + ')');
+  MAN = await r.json();
+  M = await loadMap(WORLD + (MAN.base || 'base.json'));
+} catch (e) { $('progt').textContent = t('Could not load the map: {e}', { e: e.message }); throw e; }
+const [HX, HZ] = M.half;
+const BUILDING_COUNT = MAN.tiles.reduce((s, tl) => s + tl[2], 0); // for the ready text
+// roads at ground level (no flyover decks, ramps or tunnels): where cars park, lamps stand and people spawn
+const GROUND_ROADS = M.roads.filter((r, i) => !(M.roadH && M.roadH[i]) && !((M.roadInfo && M.roadInfo[i] ? M.roadInfo[i][1] : 0) & 10));
+try { await Promise.all([document.fonts.load('700 30px "Hind Siliguri"'), document.fonts.load('800 30px "Baloo Da 2"')]); await document.fonts.ready; } catch { /* fonts optional */ }
+
+// ================================================================ renderer, sky, lights
+const renderer = new THREE.WebGLRenderer({ canvas: $('c'), antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.12;
+const scene = new THREE.Scene();
+scene.fog = new THREE.Fog(0xb8c4c4, 60, 650);
+const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.25, 1500);
+camera.rotation.order = 'YXZ'; scene.add(camera);
+
+const skyU = { top: { value: new THREE.Color() }, bot: { value: new THREE.Color() }, sunDir: { value: new THREE.Vector3(0, 1, 0) }, sunCol: { value: new THREE.Color(0, 0, 0) } };
+const sky = new THREE.Mesh(new THREE.SphereGeometry(1200, 24, 12), new THREE.ShaderMaterial({
+  uniforms: skyU, side: THREE.BackSide, depthWrite: false, fog: false,
+  vertexShader: 'varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+  fragmentShader: 'uniform vec3 top; uniform vec3 bot; uniform vec3 sunDir; uniform vec3 sunCol; varying vec3 vP; void main(){ vec3 d = normalize(vP); float h = clamp(d.y * 2.4, 0.0, 1.0); vec3 c = mix(bot, top, pow(h, 0.8)); float s = max(dot(d, sunDir), 0.0); c += sunCol * (pow(s, 1200.0) * 14.0 + pow(s, 40.0) * 0.5 + pow(s, 6.0) * 0.18); gl_FragColor = vec4(c, 1.0);\n#include <tonemapping_fragment>\n#include <colorspace_fragment>\n}',
+}));
+sky.frustumCulled = false; sky.renderOrder = -10; scene.add(sky);
+
+const hemi = new THREE.HemisphereLight(0xdfe8ff, 0x6b5a45, 1.2); scene.add(hemi);
+// bloom makes lit windows, fires, headlights and Nishi eyes glow at night
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.6, 0.55, 0.78);
+composer.addPass(bloom); composer.addPass(new OutputPass());
+// a soft hazy sky as the reflection environment for glass and car paint
+const envTex = (() => {
+  const pm = new THREE.PMREMGenerator(renderer), es = new THREE.Scene();
+  es.add(new THREE.Mesh(new THREE.SphereGeometry(10, 32, 16), new THREE.ShaderMaterial({ side: THREE.BackSide,
+    vertexShader: 'varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+    fragmentShader: 'varying vec3 vP; void main(){ float h = normalize(vP).y; vec3 c = h > 0.0 ? mix(vec3(.86,.83,.74), vec3(.42,.58,.75), pow(h, .55)) : mix(vec3(.55,.5,.44), vec3(.22,.2,.18), -h); gl_FragColor = vec4(c, 1.0); }' })));
+  const t = pm.fromScene(es, 0.03).texture; pm.dispose(); return t;
+})();
+scene.environment = envTex;
+// reflections: a misty-morning sky by day, a city rooftop at night (both CC0 Poly Haven); swapped in the lighting update
+const envSky = { day: envTex, night: null };
+const loadEnv = (file, key) => new RGBELoader().loadAsync(`assets/sky/${file}`).then(hdr => {
+  hdr.mapping = THREE.EquirectangularReflectionMapping;
+  const pm = new THREE.PMREMGenerator(renderer); envSky[key] = pm.fromEquirectangular(hdr).texture; hdr.dispose(); pm.dispose();
+}).catch(e => console.warn(`HDRI ${file} unavailable, keeping the procedural sky reflections`, e));
+loadEnv('kloofendal_misty_morning_puresky_2k.hdr', 'day'); loadEnv('rooftop_night_2k.hdr', 'night');
+// CC0 PBR texture sets (Poly Haven), tiling in world metres
+const texLoader = new THREE.TextureLoader();
+function pbrSet(name, repeat) {
+  const load = (f, srgb) => { const t = texLoader.load(`assets/textures/${name}/${f}.jpg`); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 8; if (srgb) t.colorSpace = THREE.SRGBColorSpace; if (repeat) t.repeat.set(repeat, repeat); return t; };
+  return { map: load('color', true), normalMap: load('normal'), roughnessMap: load('rough') };
+}
+const pbrMetal = (name, repeat) => ({ ...pbrSet(name, repeat), metalnessMap: (() => { const t = texLoader.load(`assets/textures/${name}/metal.jpg`); t.wrapS = t.wrapT = THREE.RepeatWrapping; return t; })(), metalness: 1 });
+const sun = new THREE.DirectionalLight(0xfff1dc, 2.4);
+sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -90, right: 90, top: 90, bottom: -90, near: 1, far: 500 });
+sun.shadow.bias = -0.0008; scene.add(sun, sun.target);
+const torch = new THREE.SpotLight(0xfff2d0, 0, 45, 0.45, 0.5, 1);
+torch.position.set(0.3, -0.2, 0); camera.add(torch, torch.target); torch.target.position.set(0, -0.3, -5);
+const campLight = new THREE.PointLight(0xff9a3c, 0, 22, 1); scene.add(campLight);
+
+// ================================================================ helpers
+const col = new THREE.Color();
+const rgbOf = hex => { col.setHex(hex); return [col.r, col.g, col.b]; };
+const ringOf = f => { const r = []; for (let i = 0; i < f.length; i += 2) r.push([f[i], f[i + 1]]); return r; };
+function pushTriUp(P, C, a, b, c, y, rgb) {
+  if ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]) > 0) { const t = b; b = c; c = t; }
+  P.push(a[0], y, a[1], b[0], y, b[1], c[0], y, c[1]);
+  for (let i = 0; i < 3; i++) C.push(rgb[0], rgb[1], rgb[2]);
+}
+function flatMesh(P, C, mat, uvS = 0) {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(C, 3));
+  if (uvS) { const uv = new Float32Array(P.length / 3 * 2); for (let i = 0, j = 0; i < P.length; i += 3, j += 2) { uv[j] = P[i] / uvS; uv[j + 1] = P[i + 2] / uvS; } g.setAttribute('uv', new THREE.BufferAttribute(uv, 2)); }
+  g.computeVertexNormals();
+  const m = new THREE.Mesh(g, mat); m.receiveShadow = true; return m;
+}
+// procedural surface textures
+function canvasTex(size, draw, rep = true) {
+  const c = document.createElement('canvas'); c.width = c.height = size; draw(c.getContext('2d'), size);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+  if (rep) t.wrapS = t.wrapT = THREE.RepeatWrapping; return t;
+}
+const speckle = (g, S, n, a, b, alpha) => { for (let i = 0; i < n; i++) { const v = a + Math.random() * (b - a) | 0; g.fillStyle = `rgba(${v},${v},${v},${alpha})`; g.fillRect(Math.random() * S, Math.random() * S, 1 + Math.random() * 2, 1 + Math.random() * 2); } };
+const asphaltTex = canvasTex(256, (g, S) => {
+  g.fillStyle = '#e4e4e4'; g.fillRect(0, 0, S, S); speckle(g, S, 9000, 150, 255, 0.55);
+  g.strokeStyle = 'rgba(70,70,70,.35)'; g.lineWidth = 1;
+  for (let k = 0; k < 4; k++) { g.beginPath(); let x = Math.random() * S, y = Math.random() * S; g.moveTo(x, y); for (let j = 0; j < 7; j++) { x += (Math.random() - .5) * 40; y += (Math.random() - .5) * 40; g.lineTo(x, y); } g.stroke(); }
+  for (let k = 0; k < 5; k++) { g.fillStyle = 'rgba(90,90,90,.18)'; g.beginPath(); g.ellipse(Math.random() * S, Math.random() * S, 10 + Math.random() * 30, 6 + Math.random() * 18, Math.random() * 3, 0, 7); g.fill(); } // patches
+});
+const pavingTex = canvasTex(256, (g, S) => {
+  const c = S / 4;
+  for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) { const v = 218 + Math.random() * 30 | 0; g.fillStyle = `rgb(${v},${v - 4},${v - 10})`; g.fillRect(x * c, y * c, c, c); }
+  speckle(g, S, 3000, 150, 240, 0.35);
+  g.strokeStyle = '#8f8a80'; g.lineWidth = 3; for (let i = 0; i <= 4; i++) { g.beginPath(); g.moveTo(i * c, 0); g.lineTo(i * c, S); g.moveTo(0, i * c); g.lineTo(S, i * c); g.stroke(); }
+});
+const groundTex = canvasTex(512, (g, S) => {
+  g.fillStyle = '#b8a98a'; g.fillRect(0, 0, S, S);
+  for (let i = 0; i < 160; i++) { const r = 6 + Math.random() * 40; g.fillStyle = Math.random() < 0.5 ? 'rgba(120,104,78,.18)' : 'rgba(214,202,176,.22)'; g.beginPath(); g.ellipse(Math.random() * S, Math.random() * S, r, r * (0.4 + Math.random() * 0.6), Math.random() * 3, 0, 7); g.fill(); }
+  for (let i = 0; i < 90; i++) { const r = 4 + Math.random() * 16; g.fillStyle = 'rgba(104,126,62,.22)'; g.beginPath(); g.arc(Math.random() * S, Math.random() * S, r, 0, 7); g.fill(); } // weeds
+  speckle(g, S, 14000, 90, 230, 0.35);
+});
+const layerMat = n => new THREE.MeshLambertMaterial({ vertexColors: true, polygonOffset: true, polygonOffsetFactor: -n, polygonOffsetUnits: -n });
+function inPoly(x, z, pts) {
+  let ins = false;
+  for (let i = 0, j = pts.length - 2; i < pts.length; j = i, i += 2) {
+    const xi = pts[i], zi = pts[i + 1], xj = pts[j], zj = pts[j + 1];
+    if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) ins = !ins;
+  }
+  return ins;
+}
+const k2 = (ix, iz) => (ix + 3000) * 8000 + (iz + 3000);
+function makeGrid(cell) { return { cell, m: new Map() }; }
+function gAdd(G, i, x, z) { const k = k2(Math.floor(x / G.cell), Math.floor(z / G.cell)); let a = G.m.get(k); if (!a) G.m.set(k, a = []); a.push(i); }
+function gDel(G, i, x, z) { const a = G.m.get(k2(Math.floor(x / G.cell), Math.floor(z / G.cell))); if (a) { const j = a.indexOf(i); if (j >= 0) a.splice(j, 1); } }
+function gQuery(G, x, z, R, cb) {
+  const c = G.cell, r = Math.ceil(R / c), cx = Math.floor(x / c), cz = Math.floor(z / c);
+  for (let a = -r; a <= r; a++) for (let b = -r; b <= r; b++) { const l = G.m.get(k2(cx + a, cz + b)); if (l) for (const i of l) cb(i); }
+}
+// Buildings live in the streaming engine, created in the buildings section. These wrappers keep today's names for
+// freeSpot, collideAll, nearestRoadPoint, metro, streetprops and the rest. They only know about LOADED tiles (within
+// about 900 m of the player): anywhere else insideBuilding is false and collide does nothing, so load-time placement
+// that must avoid buildings goes through afterBuildings() (buildings section).
+let world = null;
+const insideBuilding = (x, z) => world !== null && world.insideBuilding(x, z);
+const collide = (p, r) => { if (world) world.collide(p, r); };
+
+// ================================================================ ground and flat layers (tiled)
+await stage('Laying roads and lakes…', 38);
+{
+  const W = HX * 2 + 1600, H = HZ * 2 + 1600, g = new THREE.PlaneGeometry(W, H); g.rotateX(-Math.PI / 2);
+  groundTex.repeat.set(W / 30, H / 30);
+  const dirt = pbrSet('dirt', W / 12); // bare packed earth between buildings and roads
+  for (const t of [dirt.map, dirt.normalMap, dirt.roughnessMap]) t.repeat.set(W / 12, H / 12);
+  const ground = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: 0xd8cbb0, ...dirt, roughness: 1, metalness: 0 })); ground.receiveShadow = true; scene.add(ground);
+}
+const FT = 600, flatTiles = new Map();
+function layerAt(x, z, name) {
+  const ix = Math.floor(x / FT), iz = Math.floor(z / FT), k = k2(ix, iz);
+  let t = flatTiles.get(k); if (!t) flatTiles.set(k, t = { cx: (ix + .5) * FT, cz: (iz + .5) * FT, L: {}, meshes: [] });
+  return t.L[name] || (t.L[name] = { P: [], C: [] });
+}
+const texMat = (map, n) => new THREE.MeshLambertMaterial({ vertexColors: true, map, polygonOffset: true, polygonOffsetFactor: -n, polygonOffsetUnits: -n });
+const LMAT = {
+  green: new THREE.MeshStandardMaterial({ vertexColors: true, ...pbrSet('grass'), roughness: 1, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }), side: texMat(pavingTex, 2), road: texMat(asphaltTex, 3), foot: texMat(pavingTex, 4), paint: layerMat(5), rail: layerMat(3),
+  water: new THREE.MeshPhongMaterial({ vertexColors: true, shininess: 90, specular: 0x88aacc, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
+};
+const LUV = { green: 5, side: 2.4, road: 9, foot: 2.4 }; // metres per texture repeat
+const LY = { green: 0.04, water: 0.08, side: 0.1, road: 0.12, rail: 0.14, foot: 0.16, paint: 0.18 };
+function fillPoly(f, name, hex) {
+  const ring = ringOf(f), rgb = rgbOf(hex), L = layerAt(ring[0][0], ring[0][1], name);
+  const tris = THREE.ShapeUtils.triangulateShape(ring.map(p => new THREE.Vector2(p[0], p[1])), []);
+  for (const t of tris) pushTriUp(L.P, L.C, ring[t[0]], ring[t[1]], ring[t[2]], LY[name], rgb);
+}
+M.green.forEach(f => fillPoly(f, 'green', 0xd8e6c8));
+M.water.forEach(f => fillPoly(f, 'water', 0x3d6f86));
+for (const t of flatTiles.values()) for (const [name, L] of Object.entries(t.L)) if (L.P.length) { const m = flatMesh(L.P, L.C, LMAT[name], LUV[name] || 0); t.meshes.push(m); scene.add(m); delete t.L[name]; }
+// roads, pavements, medians, flyovers, the elevated expressway, footbridges and rail (roads.js)
+const roads = await createRoadsAsync({ THREE, scene, M, lazy: true }); // tile meshes are built on demand: setVisibleAround() every frame
+// Dhaka Metro Rail MRT Line 6: viaduct, stations with walkable stairs, running trains you can ride (metro.js)
+const metro = await createMetroAsync({ THREE, scene, M, roads, insideBuilding });
+const groundAt = (x, z, y = 0) => Math.max(roads.heightAt (x, z, y), metro.heightAt(x, z, y));
+
+// ================================================================ buildings: streamed tiles (engine/worldstream.js)
+// Building geometry is built off the main thread from world/b/{ix}_{iz}.bin tiles (WASM kernel in Web Workers), uploaded a
+// couple of meshes per frame, and dropped beyond ~1150 m together with its collision data. Look and colours match the
+// old buildTile(); about 6% of 3+ storey buildings are unfinished concrete skeletons and 2.5% are collapsed ruins
+// (b.variant 1 / 2 on the records). The materials below stay here because the day/night loop drives their glow.
+await stage(pick('Raising the city around you…', 'আপনার চারপাশের শহর গড়ে উঠছে…'), 45);
+const CELL = 25; // loot lookup grid cell (m)
+function windowTextures(style) {
+  const S = 256, a = document.createElement('canvas'), e = document.createElement('canvas');
+  a.width = e.width = a.height = e.height = S;
+  const g = a.getContext('2d'), h = e.getContext('2d'), c = S / 4;
+  g.fillStyle = '#fff'; g.fillRect(0, 0, S, S); h.fillStyle = '#000'; h.fillRect(0, 0, S, S);
+  speckle(g, S, 2500, 200, 255, 0.3); // weathered plaster
+  for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) {
+    const X = x * c, Y = y * c;
+    g.fillStyle = '#d9d4cc'; g.fillRect(X, Y + c - 6, c, 6); // floor slab line
+    if (style === 0) { // grilled windows
+      g.fillStyle = '#4a5560'; g.fillRect(X + 14, Y + 14, c - 28, c - 30);
+      for (let k = 0; k < 4; k++) { g.fillStyle = '#6d757c'; g.fillRect(X + 16 + k * 9, Y + 14, 2, c - 30); }
+      g.fillStyle = '#8b939b'; g.fillRect(X + 12, Y + c - 18, c - 24, 4);
+      if (Math.random() < 0.38) { h.fillStyle = Math.random() < 0.7 ? '#ffcc77' : '#bfe0ff'; h.fillRect(X + 14, Y + 14, c - 28, c - 30); }
+    } else { // balcony with railing and a sliding door
+      g.fillStyle = '#3c4650'; g.fillRect(X + 8, Y + 10, c - 16, c - 22);
+      g.fillStyle = '#9aa7b0'; g.fillRect(X + c / 2 - 1, Y + 10, 2, c - 22);
+      g.fillStyle = '#c9c3b8'; g.fillRect(X + 4, Y + c - 24, c - 8, 4);
+      for (let k = 0; k < 7; k++) { g.fillStyle = '#5b6168'; g.fillRect(X + 6 + k * 8.5, Y + c - 22, 2, 14); }
+      g.fillStyle = '#c9c3b8'; g.fillRect(X + 4, Y + c - 10, c - 8, 4);
+      if (Math.random() < 0.3) { g.fillStyle = ['#e8317a', '#19a7a0', '#f6b93b', '#3b6ea5'][Math.random() * 4 | 0]; g.fillRect(X + 10, Y + c - 30, c - 24, 6); } // washing on the line
+      if (Math.random() < 0.38) { h.fillStyle = Math.random() < 0.7 ? '#ffcc77' : '#bfe0ff'; h.fillRect(X + 8, Y + 10, c - 16, c - 34); }
+    }
+  }
+  const r = document.createElement('canvas'); r.width = r.height = S; const rg = r.getContext('2d'), id = g.getImageData(0, 0, S, S), od = rg.createImageData(S, S);
+  for (let i = 0; i < id.data.length; i += 4) { const lum = id.data[i] * 0.3 + id.data[i + 1] * 0.59 + id.data[i + 2] * 0.11, v = lum < 105 ? 38 : 245; od.data[i] = od.data[i + 1] = od.data[i + 2] = v; od.data[i + 3] = 255; }
+  rg.putImageData(od, 0, 0);
+  const t1 = new THREE.CanvasTexture(a), t2 = new THREE.CanvasTexture(e), t3 = new THREE.CanvasTexture(r);
+  for (const t of [t1, t2, t3]) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 4; }
+  t1.colorSpace = t2.colorSpace = THREE.SRGBColorSpace;
+  return [t1, t2, t3];
+}
+const WTEX = [0, 1].map(st => windowTextures(st));
+const wallStd = WTEX.map(([m, em, ro]) => new THREE.MeshStandardMaterial({ vertexColors: true, map: m, emissiveMap: em, emissive: 0xffffff, emissiveIntensity: 0, roughnessMap: ro, roughness: 1, metalness: 0.05, envMapIntensity: 0.7 }));
+const wallLam = WTEX.map(([m, em]) => new THREE.MeshLambertMaterial({ vertexColors: true, map: m, emissiveMap: em, emissive: 0xffffff, emissiveIntensity: 0 }));
+let wallMats = wallStd;
+const wallMat = wallMats[0];
+// ground-floor shopfronts: Bangla signboards over rolling shutters
+const SHOPS = ['মায়ের দোয়া স্টোর', 'বিসমিল্লাহ হোটেল', 'ভাই ভাই টেলিকম', 'নিউ ঢাকা ফার্মেসি', 'আল্লাহর দান ভ্যারাইটিজ', 'ঢাকা টেইলার্স', 'সততা ইলেকট্রনিক্স', 'জননী মেডিসিন কর্নার'];
+const shopTex = (() => {
+  const c = document.createElement('canvas'); c.width = 2048; c.height = 256; const g = c.getContext('2d');
+  const boards = ['#1e7d3a', '#c0392b', '#f6b93b', '#2a5aa8', '#e8317a', '#19a7a0', '#6c3483', '#d35400'];
+  SHOPS.forEach((name, i) => {
+    const X = i * 256;
+    g.fillStyle = '#e9e4da'; g.fillRect(X, 0, 256, 256);
+    g.fillStyle = boards[i]; g.fillRect(X + 4, 6, 248, 66);
+    g.fillStyle = i === 2 ? '#141634' : '#ffffff'; g.font = '700 30px "Hind Siliguri", sans-serif'; g.textAlign = 'center'; g.fillText(name, X + 128, 50, 236);
+    if (i % 3 === 1) { // open shop: dark interior with shelves of goods
+      g.fillStyle = '#2a2420'; g.fillRect(X + 10, 80, 236, 170);
+      for (let r = 0; r < 4; r++) for (let k = 0; k < 9; k++) { g.fillStyle = ['#c0392b', '#f6b93b', '#2e7d32', '#3b6ea5', '#e9e4d8'][(r * 9 + k + i) % 5]; g.fillRect(X + 18 + k * 25, 92 + r * 40, 18, 26); }
+    } else { // rolling shutter
+      g.fillStyle = '#8f969c'; g.fillRect(X + 10, 80, 236, 170);
+      for (let y = 84; y < 250; y += 7) { g.fillStyle = '#6f767c'; g.fillRect(X + 10, y, 236, 2); }
+      g.fillStyle = '#4b5156'; g.fillRect(X + 118, 236, 20, 8);
+    }
+    g.fillStyle = '#7d766b'; g.fillRect(X, 248, 256, 8);
+  });
+  const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; return t;
+})();
+const shopMat = new THREE.MeshLambertMaterial({ map: shopTex, vertexColors: true });
+// rooftop billboards (fictional brands) and mosque parts
+const adTex = (() => {
+  const c = document.createElement('canvas'); c.width = 512; c.height = 896; const g = c.getContext('2d');
+  [['#c0392b', 'সোনালী সিমেন্ট', 'মজবুত বাড়ির ভরসা', '#fff', '#f6d365'], ['#19a7a0', 'রূপসী শাড়ি ঘর', 'নতুন ঈদ কালেকশন', '#fff', '#fff3c4'],
+   ['#1d4f9c', 'নিউ ঢাকা হাউজিং', 'রেডি ফ্ল্যাট বিক্রি চলছে', '#fff', '#9fd3ff'], ['#f6b93b', 'মিষ্টিমুখ দই-মিষ্টি', 'বগুড়ার আসল স্বাদ', '#141634', '#7a1f2b']]
+    .forEach(([bgc, a, b, c1, c2], k) => {
+      const Y = k * 224; g.fillStyle = '#f4f1ea'; g.fillRect(0, Y, 512, 224); g.fillStyle = bgc; g.fillRect(8, Y + 8, 496, 208);
+      g.textAlign = 'center'; g.fillStyle = c1; g.font = '800 62px "Baloo Da 2", "Hind Siliguri", sans-serif'; g.fillText(a, 256, Y + 112, 470);
+      g.fillStyle = c2; g.font = '600 34px "Hind Siliguri", sans-serif'; g.fillText(b, 256, Y + 172, 470);
+    });
+  speckle(g, 512, 6000, 120, 255, 0.12);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; return t;
+})();
+const adMat = new THREE.MeshLambertMaterial({ map: adTex, vertexColors: true });
+const roofMat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+world = createWorldStream({
+  THREE, scene, baseUrl: WORLD, manifest: MAN,
+  materials: { wall: wallMats, shop: shopMat, roof: roofMat, ad: adMat },
+  skipBuilding: (ring, h) => metro.skipRing(ring, h), // metro stations and buildings the viaduct cuts through: not drawn, no collision
+});
+let streamBusy = true; // tiles still loading near the player (keeps the frame-rate auto-tuner from judging a loading spike)
+
+// Lazy placement. Crates, trees, lamps, poles and parked vehicles are generated for the whole city at load, but buildings
+// exist only near the player. afterBuildings(x, z, fn) runs fn once every building tile within ~150 m of (x, z) is
+// loaded (buildings overhang their tile), right away if they already are. Pending items wait in per-tile buckets that
+// onTileLoaded re-checks. Results are kept: buildings never move, so a crate placed or a tree hidden stays that way
+// when the tiles unload again.
+const BT = world.tileSize, lazyBuckets = new Map(); // tile key -> [{ x, z, fn }] still waiting
+const tileDone = (ix, iz) => world.covered((ix + 0.5) * BT, (iz + 0.5) * BT, BT / 2); // 3x3 tiles around (ix, iz) built
+function afterBuildings(x, z, fn) {
+  if (world.covered(x, z)) { fn(); return; } // every tile within ~150 m of (x, z) is built (or has no buildings)
+  const k = k2(Math.floor(x / BT), Math.floor(z / BT)); let list = lazyBuckets.get(k); if (!list) lazyBuckets.set(k, list = []); list.push({ x, z, fn });
+}
+world.onTileLoaded(tile => {
+  for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) {
+    const k = k2(tile.ix + a, tile.iz + b), list = lazyBuckets.get(k);
+    if (!list) continue;
+    if (tileDone(tile.ix + a, tile.iz + b)) { lazyBuckets.delete(k); for (const it of list) it.fn(); continue; } // whole 3x3: all at once
+    let n = 0; for (const it of list) { if (world.covered(it.x, it.z)) it.fn(); else list[n++] = it; } // near the load edge: one by one
+    list.length = n; if (!n) lazyBuckets.delete(k);
+  }
+});
+/** Buildings and roads around (x, z) before the player appears there (new game, continue, respawn). */
+async function prepareArea(x, z) {
+  const t0 = performance.now();
+  world.update(x, z);
+  await world.ready(x, z);
+  while (roads.setVisibleAround(x, z, 1500, 50) > 0) await tick();
+  refreshVehicles(x, z); refreshFurniture(x, z); refreshTrees(x, z);
+  // physics: static colliders around (x, z) now (the first call also builds the road index), parked bodies, one step
+  phys.setRoadArea(x, z); phys.flush(); syncParked(x, z); phys.step(1 / 60);
+  if (!player.veh && !metro.riding()) pc.teleport(player.x, player.y, player.z);
+  syncAiVehicles(x, z);
+  const navMs = ai.prebuild(x, z, 150); // navmesh within 150 m now; the rest of the 300 m window streams in during play
+  console.log('[load] navmesh around the player in', Math.round(navMs), 'ms,', ai.stats().tilesBuilt, 'tiles');
+  console.log('[load] area ready in', Math.round(performance.now() - t0), 'ms', world.stats());
+}
+
+// ================================================================ collision helpers: water, free spots, road points
+const waterPolys = M.water.map(f => { let a = 1e9, b = -1e9, c = 1e9, d = -1e9; for (let i = 0; i < f.length; i += 2) { a = Math.min(a, f[i]); b = Math.max(b, f[i]); c = Math.min(c, f[i + 1]); d = Math.max(d, f[i + 1]); } return { pts: f, minx: a, maxx: b, minz: c, maxz: d }; });
+const inWater = (x, z) => waterPolys.some(w => x > w.minx && x < w.maxx && z > w.minz && z < w.maxz && inPoly(x, z, w.pts));
+function freeSpot(x, z, r) { const p = { x, z }; for (let i = 0; i < 4; i++) collide(p, r); return insideBuilding(p.x, p.z) ? null : p; }
+function nearestRoadPoint(x, z, minW = 4, maxD = 400) {
+  let best = null, bd = maxD * maxD;
+  for (const r of GROUND_ROADS) if (r[0] >= minW) for (let i = 1; i < r.length; i += 2) {
+    const d = (r[i] - x) ** 2 + (r[i + 1] - z) ** 2;
+    if (d < bd && !insideBuilding(r[i], r[i + 1]) && !inWater(r[i], r[i + 1])) { bd = d; best = { x: r[i], z: r[i + 1] }; }
+  }
+  return best || { x, z };
+}
+
+// ================================================================ trees
+await stage('Planting trees…', 55);
+let refreshTrees = () => {};
+{
+  const trees = [];
+  for (const f of M.green) {
+    let a = 1e9, b = -1e9, c = 1e9, d = -1e9;
+    for (let i = 0; i < f.length; i += 2) { a = Math.min(a, f[i]); b = Math.max(b, f[i]); c = Math.min(c, f[i + 1]); d = Math.max(d, f[i + 1]); }
+    const n = Math.min(300, Math.floor((b - a) * (d - c) / 230));
+    for (let k = 0; k < n && trees.length < 22000; k++) {
+      const x = wrr(a, b), z = wrr(c, d);
+      if (inPoly(x, z, f) && !inWater(x, z)) trees.push([x, z, wrr(0.8, 1.4), wr()]); // buildings: checked lazily below
+    }
+  }
+  // Trees are drawn from a pool: only trees within TREE_R of the player, refreshed every 0.3 s.
+  // (Drawing every tree in the city each frame cost about 4 million triangles.)
+  const mtx = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), v = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
+  const SPECIES = [['tree_rain', 0.3, 0.75, 1.05], ['tree_mango', 0.28, 0.8, 1.1], ['palm', 0.22, 0.85, 1.15], ['tree_banyan', 0.1, 0.7, 1.0], ['bush', 0.1, 0.8, 1.4]];
+  let models = null;
+  try {
+    const gl = new GLTFLoader();
+    models = await Promise.all(SPECIES.map(([n]) => gl.loadAsync(`assets/nature/${n}.glb`).then(g => { // merge trunk and leaves into one geometry with a material per group
+      g.scene.updateMatrixWorld(true); const geos = [], mats = [];
+      g.scene.traverse(o => { if (!o.isMesh) return; const list = Array.isArray(o.material) ? o.material : [o.material];
+        const geo = o.geometry.clone().applyMatrix4(o.matrixWorld);
+        if (list.length === 1) { geo.clearGroups(); geo.addGroup(0, geo.index ? geo.index.count : geo.attributes.position.count, mats.length); mats.push(list[0]); }
+        else { for (const gr of geo.groups) gr.materialIndex += mats.length; mats.push(...list); }
+        geos.push(geo); });
+      const flat = geos.map(x => x.index ? x.toNonIndexed() : x), keep = ['position', 'normal', 'uv'];
+      if (flat.every(x => x.attributes.color)) keep.push('color'); // flat-coloured models keep their vertex colours
+      for (const x of flat) { for (const k of Object.keys(x.attributes)) if (!keep.includes(k)) x.deleteAttribute(k); if (!x.attributes.uv) x.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(x.attributes.position.count * 2), 2)); }
+      const merged = mergeGeometries(flat, true);
+      return merged ? { geometry: merged, material: mats } : null; })));
+  } catch (e) { console.warn('tree models unavailable, using simple trees', e); }
+  const useModels = !!(models && models.every(Boolean)), TREE_CAP = 900, TREE_R = 500;
+  // per species: the instanced meshes that share one matrix per tree (a model, or trunk + crown for the fallback)
+  const kinds = useModels ? models.map(m => [new THREE.InstancedMesh(m.geometry, m.material, TREE_CAP)]) : [[
+    new THREE.InstancedMesh(new THREE.CylinderGeometry(0.18, 0.28, 3, 6).translate(0, 1.5, 0), new THREE.MeshLambertMaterial({ color: 0x5b4030 }), TREE_CAP),
+    new THREE.InstancedMesh(new THREE.IcosahedronGeometry(2.4, 0).translate(0, 4.4, 0), new THREE.MeshLambertMaterial({ color: 0x5f8a3c, flatShading: true }), TREE_CAP)]];
+  for (const ims of kinds) for (const im of ims) { im.count = 0; im.frustumCulled = false; im.castShadow = true; im.receiveShadow = true; scene.add(im); }
+  // each tree: x, z, species, scale x/z, scale y, rotation, hidden
+  const tk = new Uint8Array(trees.length), ts = new Float32Array(trees.length), th = new Float32Array(trees.length), tr = new Float32Array(trees.length), tHidden = new Uint8Array(trees.length);
+  const treeGrid = makeGrid(100);
+  trees.forEach(([x, z, k0, r], i) => {
+    if (useModels) { let rr = r, k = 0; while (k < SPECIES.length - 1 && rr > SPECIES[k][1]) { rr -= SPECIES[k][1]; k++; } const [, , lo, hi] = SPECIES[k]; tk[i] = k; ts[i] = lo + (hi - lo) * ((r * 7919) % 1); th[i] = ts[i] * (0.9 + ((r * 104729) % 1) * 0.2); tr[i] = r * 40; }
+    else { tk[i] = 0; ts[i] = th[i] = k0; tr[i] = r * 6; }
+    gAdd(treeGrid, i, x, z);
+    afterBuildings(x, z, () => { if (insideBuilding(x, z)) tHidden[i] = 1; }); // a tree standing inside a building is dropped once its tile loads
+  });
+  const cnt = new Int32Array(kinds.length);
+  refreshTrees = (px, pz) => {
+    cnt.fill(0);
+    gQuery(treeGrid, px, pz, TREE_R, i => {
+      const k = tk[i]; if (tHidden[i] || cnt[k] >= TREE_CAP) return;
+      const x = trees[i][0], z = trees[i][1]; if ((x - px) ** 2 + (z - pz) ** 2 > TREE_R * TREE_R) return;
+      q.setFromAxisAngle(up, tr[i]); mtx.compose(v.set(x, 0, z), q, s.set(ts[i], th[i], ts[i]));
+      for (const im of kinds[k]) im.setMatrixAt(cnt[k], mtx);
+      cnt[k]++;
+    });
+    kinds.forEach((ims, k) => { for (const im of ims) { im.count = cnt[k]; im.instanceMatrix.needsUpdate = true; } });
+  };
+}
+// ================================================================ street furniture: lamps, power poles, tangled wires
+const lamps = [], poles = [];
+for (const r of GROUND_ROADS) {
+  const w = r[0]; if (w < 4) continue;
+  const pts = ringOf(r.slice(1)), main = w >= 8, step = main ? 42 : 32; let acc = wrr(0, step), side = 1, last = -1;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i], b = pts[i + 1], l = Math.hypot(b[0] - a[0], b[1] - a[1]); if (l < 0.1) continue;
+    const ux = (b[0] - a[0]) / l, uz = (b[1] - a[1]) / l;
+    for (; acc < l; acc += step) {
+      if (main) side = -side;
+      const o = w / 2 + 0.6, x = a[0] + ux * acc + uz * o * side, z = a[1] + uz * acc - ux * o * side;
+      if (Math.abs(x) > HX || Math.abs(z) > HZ || inWater(x, z)) { last = -1; continue; }
+      const ang = Math.atan2(-uz, ux);
+      // ok: undefined until the buildings around are loaded, then false if it stands inside one (not drawn, no wire to it)
+      if (main) { const l = { x, z, a: ang + (side > 0 ? -Math.PI / 2 : Math.PI / 2), ok: undefined }; lamps.push(l); afterBuildings(x, z, () => { l.ok = !insideBuilding(x, z); }); }
+      else { const o = { x, z, a: ang, prev: last, tr: wr() < 0.15, sag: wrr(0.6, 1.6), ok: undefined }; poles.push(o); last = poles.length - 1; afterBuildings(x, z, () => { o.ok = !insideBuilding(x, z); }); }
+    }
+    acc -= l;
+  }
+}
+const lampGrid = makeGrid(60), poleGrid = makeGrid(60);
+lamps.forEach((l, i) => gAdd(lampGrid, i, l.x, l.z)); poles.forEach((p, i) => gAdd(poleGrid, i, p.x, p.z));
+const lampBodyGeo = (() => { const a = new THREE.CylinderGeometry(0.07, 0.1, 7, 6).translate(0, 3.5, 0), b = new THREE.BoxGeometry(0.08, 0.08, 1.6).translate(0, 6.9, 0.75); return mergeG([a, b]); })();
+function mergeG(list) { // tiny merge for plain geometries (position+normal only)
+  const P = [], N = [];
+  for (let g of list) { g = g.index ? g.toNonIndexed() : g; P.push(...g.attributes.position.array); N.push(...g.attributes.normal.array); }
+  const out = new THREE.BufferGeometry(); out.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); out.setAttribute('normal', new THREE.Float32BufferAttribute(N, 3)); return out;
+}
+const lampHeadGeo = new THREE.BoxGeometry(0.28, 0.12, 0.5).translate(0, 6.84, 1.45);
+const glowTex = canvasTex(128, (g, S) => { const gr = g.createRadialGradient(S / 2, S / 2, 0, S / 2, S / 2, S / 2); gr.addColorStop(0, 'rgba(255,214,150,1)'); gr.addColorStop(0.45, 'rgba(255,190,110,.45)'); gr.addColorStop(1, 'rgba(255,170,90,0)'); g.fillStyle = gr; g.fillRect(0, 0, S, S); }, false);
+const glowMat = new THREE.MeshBasicMaterial({ map: glowTex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0, polygonOffset: true, polygonOffsetFactor: -9, polygonOffsetUnits: -9 });
+const lampGlowIM = new THREE.InstancedMesh(new THREE.PlaneGeometry(13, 13).rotateX(-Math.PI / 2).translate(0, 0.27, 1.6), glowMat, 260);
+const posterTex = (() => {
+  const c = document.createElement('canvas'); c.width = 512; c.height = 192; const g = c.getContext('2d');
+  [['#fff', '#c0392b', 'টু-লেট', 'বাসা ভাড়া দেওয়া হবে'], ['#f4f1ea', '#141414', 'নিখোঁজ', 'সন্ধান চাই'], ['#fff8e0', '#1d4f9c', 'টিউশনি', 'বাসায় গিয়ে পড়ানো হয়'], ['#e9f6ee', '#1e7d3a', 'জরুরি', 'রক্ত চাই: ও+']].forEach(([bgc, fg, a, b], k) => {
+    const X = k * 128; g.fillStyle = bgc; g.fillRect(X + 2, 2, 124, 188); g.textAlign = 'center';
+    if (k === 1) { g.fillStyle = '#9a9a9a'; g.beginPath(); g.arc(X + 64, 92, 26, 0, 7); g.fill(); g.fillRect(X + 34, 116, 60, 30); }
+    g.fillStyle = fg; g.font = '800 34px "Baloo Da 2", "Hind Siliguri", sans-serif'; g.fillText(a, X + 64, 48, 118);
+    g.font = '600 15px "Hind Siliguri", sans-serif'; g.fillText(b, X + 64, k === 1 ? 172 : 110, 118);
+  });
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+})();
+const posterMat = new THREE.MeshLambertMaterial({ map: posterTex, side: THREE.DoubleSide });
+const posterIMs = [0, 1, 2, 3].map(k => { const g = new THREE.PlaneGeometry(0.5, 0.75); const uv = g.attributes.uv; for (let i = 0; i < uv.count; i++) uv.setX(i, (k + uv.getX(i)) / 4); g.translate(0, 2.6, 0.13); return new THREE.InstancedMesh(g, posterMat, 120); });
+const poleGeo = mergeG([new THREE.CylinderGeometry(0.1, 0.16, 9, 6).translate(0, 4.5, 0), new THREE.BoxGeometry(0.1, 0.1, 1.8).translate(0, 8.4, 0), new THREE.BoxGeometry(0.1, 0.1, 1.2).translate(0, 7.6, 0)]);
+const trGeo = new THREE.BoxGeometry(0.7, 0.9, 0.6).translate(0, 6.2, 0.45);
+const headMat = new THREE.MeshLambertMaterial({ color: 0xfff3d0, emissive: 0xffd9a0, emissiveIntensity: 0 });
+const LAMP_CAP = 260, POLE_CAP = 420;
+const lampIM = new THREE.InstancedMesh(lampBodyGeo, new THREE.MeshLambertMaterial({ color: 0x8a8f94 }), LAMP_CAP);
+const headIM = new THREE.InstancedMesh(lampHeadGeo, headMat, LAMP_CAP);
+const poleIM = new THREE.InstancedMesh(poleGeo, new THREE.MeshLambertMaterial({ color: 0xa8a49a }), POLE_CAP);
+const trIM = new THREE.InstancedMesh(trGeo, new THREE.MeshLambertMaterial({ color: 0x5d6166 }), POLE_CAP);
+for (const im of [lampIM, headIM, poleIM, trIM, lampGlowIM, ...posterIMs]) { im.count = 0; im.frustumCulled = false; im.castShadow = im !== lampGlowIM; scene.add(im); }
+const WIRE_SEG = 6, wireCap = POLE_CAP * 5 * WIRE_SEG * 2;
+const wireGeo = new THREE.BufferGeometry(); wireGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(wireCap * 3), 3));
+const wires = new THREE.LineSegments(wireGeo, new THREE.LineBasicMaterial({ color: 0x151515 })); wires.frustumCulled = false; scene.add(wires);
+const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _v = new THREE.Vector3(), _s = new THREE.Vector3(1, 1, 1), UP = new THREE.Vector3(0, 1, 0);
+const props = createStreetProps({ THREE, scene, M, insideBuilding }), PS = { x: 0, z: 0, y: 0, day: 1, time: 8 };
+
+// ================================================================ physics (physics.js: Rapier WASM)
+// Static colliders (building walls, road decks, parapets, pillars, medians, pavements, speed breakers, metro columns,
+// street furniture) stream in 125 m cells within 300 m of the player; building tiles join as the world stream loads
+// them. The driven vehicle is a ray-cast vehicle, the player on foot a kinematic character controller, and parked
+// vehicles near the player are fixed bodies that turn dynamic when hit hard. Cones and water barriers stay in
+// streetprops.js (pushed via props.pushFrom from the vehicle pose; props.collide blocks the walker).
+await stage(pick('Loading physics…', 'ফিজিক্স লোড হচ্ছে…'), 60);
+const phys = await createPhysics({ THREE, roads, metro, streetProps: props, M, gravity: -14, buildBudgetMs: 1.5 })
+  .catch(e => { $('progt').textContent = t('Could not load the map: {e}', { e: 'physics (Rapier WASM from jsDelivr): ' + e.message }); throw e; });
+const physKey = tl => tl.ix + '_' + tl.iz;
+world.onTileLoaded(tl => phys.addBuildingTile(physKey(tl), tl.buildings));
+world.onTileUnloaded(tl => phys.removeBuildingTile(physKey(tl)));
+for (const tl of world.loadedTiles()) phys.addBuildingTile(physKey(tl), tl.buildings); // tiles built before physics existed
+
+// ================================================================ AI navigation (ai.js: recast-navigation WASM)
+// A tiled navmesh (ground level, buildings, medians and pillars carved out) kept within 300 m of the player and rebuilt
+// in small slices (buildBudgetMs per frame, nearest tiles first); a Detour crowd moves the Nishi, the survivors and the
+// stray dogs. Fires and camps (safeList, Nishi section) are no-go circles for the Nishi.
+await stage(pick('Teaching the Nishi the streets…', 'নিশিরা রাস্তা চিনে নিচ্ছে…'), 66);
+const aiT0 = performance.now();
+const ai = await createAI({ THREE, roads, metro, attackDy: 2.5, talkRange: 7, buildBudgetMs: 2 })
+  .catch(e => { $('progt').textContent = t('Could not load the map: {e}', { e: 'navigation (recast-navigation WASM from jsDelivr): ' + e.message }); throw e; });
+world.onTileLoaded(tl => ai.addBuildingTile(physKey(tl), tl.buildings)); // the stream has already dropped metro.skipRing buildings
+world.onTileUnloaded(tl => ai.removeBuildingTile(physKey(tl)));
+for (const tl of world.loadedTiles()) ai.addBuildingTile(physKey(tl), tl.buildings);
+console.log('[load] ai (recast-navigation', ai.stats().recast + ') ready in', Math.round(performance.now() - aiT0), 'ms,', ai.stats().statics);
+function refreshFurniture(x, z) {
+  let n = 0;
+  gQuery(lampGrid, x, z, 330, i => { if (n >= LAMP_CAP) return; const l = lamps[i]; if (!l.ok || (l.x - x) ** 2 + (l.z - z) ** 2 > 330 * 330) return; _q.setFromAxisAngle(UP, l.a); _m.compose(_v.set(l.x, 0, l.z), _q, _s); lampIM.setMatrixAt(n, _m); headIM.setMatrixAt(n, _m); lampGlowIM.setMatrixAt(n, _m); n++; });
+  lampIM.count = headIM.count = lampGlowIM.count = n; lampIM.instanceMatrix.needsUpdate = headIM.instanceMatrix.needsUpdate = lampGlowIM.instanceMatrix.needsUpdate = true;
+  const pc = [0, 0, 0, 0];
+  let p = 0, t = 0, wv = 0; const wa = wireGeo.attributes.position.array;
+  gQuery(poleGrid, x, z, 230, i => {
+    if (p >= POLE_CAP) return; const o = poles[i]; if (!o.ok || (o.x - x) ** 2 + (o.z - z) ** 2 > 230 * 230) return;
+    _q.setFromAxisAngle(UP, o.a); _m.compose(_v.set(o.x, 0, o.z), _q, _s); poleIM.setMatrixAt(p++, _m);
+    if (i % 2 === 0) { const k = (i >> 1) % 4; if (pc[k] < 120) posterIMs[k].setMatrixAt(pc[k]++, _m); }
+    if (o.tr) trIM.setMatrixAt(t++, _m);
+    if (o.prev >= 0 && poles[o.prev].ok) {
+      const q = poles[o.prev], sx = Math.sin(o.a), cz = Math.cos(o.a);
+      for (let k = 0; k < 5; k++) {
+        const off = [-0.8, -0.3, 0.3, 0.8, 0][k], hgt = k < 4 ? 8.45 : 7.6, sag = o.sag * (k === 4 ? 1.8 : 1 + k * 0.12);
+        for (let s = 0; s < WIRE_SEG; s++) for (const ss of [s, s + 1]) {
+          const f = ss / WIRE_SEG, px = lerp(o.x, q.x, f) + sx * off, pz = lerp(o.z, q.z, f) + cz * off, py = hgt - sag * 4 * f * (1 - f);
+          wa[wv++] = px; wa[wv++] = py; wa[wv++] = pz;
+        }
+      }
+    }
+  });
+  posterIMs.forEach((im, k) => { im.count = pc[k]; im.instanceMatrix.needsUpdate = true; });
+  poleIM.count = p; trIM.count = t; poleIM.instanceMatrix.needsUpdate = trIM.instanceMatrix.needsUpdate = true;
+  wireGeo.setDrawRange(0, wv / 3); wireGeo.attributes.position.needsUpdate = true;
+}
+
+// ================================================================ vehicles
+await stage('Parking cars, CNGs and rickshaws…', 64);
+const VT = {
+  sedan: { hl: 2.2, hw: 0.86, max: 24, acc: 6, brake: 12, wb: 2.6, steer: 0.55, fuelUse: 0.22, flood: 0.42, protect: 0.3, cam: [7, 2.6], R: 320, cap: 260, name: 'Sedan', r: 0.31 },
+  cng: { hl: 1.32, hw: 0.66, max: 15, acc: 4.5, brake: 9, wb: 1.9, steer: 0.6, fuelUse: 0.15, flood: 0.58, protect: 0.6, cam: [5.5, 2.4], R: 280, cap: 140, name: 'CNG auto-rickshaw', r: 0.25 },
+  rick: { hl: 1.22, hw: 0.62, max: 6.5, acc: 2.2, brake: 6, wb: 1.6, steer: 0.6, fuelUse: 0, flood: 0.95, protect: 1, cam: [4.8, 2.2], R: 260, cap: 240, name: 'Rickshaw', r: 0.36 },
+  bus: { hl: 5.3, hw: 1.27, static: true, R: 360, cap: 50, name: 'Bus' },
+};
+const MOD = { sedan: buildSedan(), cng: buildCNG(), rick: buildRickshaw(), bus: buildBus() };
+const SEDAN_COLS = [[0xf2f2ef, 52], [0xe8e4da, 8], [0xb9bdc3, 14], [0x17191c, 9], [0x6b7076, 7], [0x5c1621, 4], [0x223f72, 3], [0x9e1d1d, 3]];
+const pickW = L => { let r = wr() * L.reduce((s, x) => s + x[1], 0); for (const [c, w] of L) if ((r -= w) <= 0) return c; return L[0][0]; };
+const CNG_COLS = [0x2f8f3a, 0x3a9a44, 0x2b7d36, 0x2f8f3a, 0x7c8288];
+const ART = [0xe8317a, 0x19a7a0, 0xf6b93b, 0x2f6fd6, 0xd93a2b, 0x46b04a, 0x8e44ad];
+const BUS_COLS = [0xb8322a, 0x2a5aa8, 0x2f8a55, 0xd9a21b, 0x8c8f93, 0xe0e0d8, 0x7a2e8c];
+const colorFor = t => t === 'sedan' ? pickW(SEDAN_COLS) : t === 'cng' ? CNG_COLS[Math.floor(wr() * CNG_COLS.length)] : t === 'rick' ? ART[Math.floor(wr() * ART.length)] : BUS_COLS[Math.floor(wr() * BUS_COLS.length)];
+const veh = [], vehGrid = makeGrid(20);
+// does a vehicle of type t at (x, z), heading a, overlap a building? (loaded tiles only)
+function vehInBuilding(x, z, a, t) {
+  const T = VT[t], fx = Math.cos(a), fz = -Math.sin(a);
+  for (const s of [-0.8, 0, 0.8]) if (insideBuilding(x + fx * T.hl * s, z + fz * T.hl * s)) return true;
+  return false;
+}
+// withBuildings: also test buildings, for the hand-placed vehicles (starter car, peacock rickshaw) whose area is loaded.
+// The city-wide parking pass leaves it off and checks buildings lazily (parkCheck), so the seeded generation does not
+// depend on which tiles happen to be loaded.
+function vehOK(x, z, a, t, withBuildings = false) {
+  const T = VT[t], fx = Math.cos(a), fz = -Math.sin(a);
+  if (Math.abs(x) > HX - 5 || Math.abs(z) > HZ - 5) return false;
+  if (withBuildings && vehInBuilding(x, z, a, t)) return false;
+  for (const s of [-0.8, 0, 0.8]) { const px = x + fx * T.hl * s, pz = z + fz * T.hl * s; if (inWater(px, pz)) return false; }
+  let clash = false; gQuery(vehGrid, x, z, 12, i => { const v = veh[i]; if (Math.hypot(v.x - x, v.z - z) < (VT[v.t].hl + T.hl) * 0.55) clash = true; });
+  return !clash;
+}
+function addVeh(t, x, z, a, extra = {}) {
+  const v = { id: veh.length, t, x, z, a, color: colorFor(t), fuel: t === 'rick' || t === 'bus' ? 0 : Math.round(wrr(5, 70)), driven: false, moved: false, ...extra };
+  veh.push(v); gAdd(vehGrid, v.id, x, z); return v;
+}
+// a parked vehicle found inside a building once its tile loads is blocked: taken out of vehGrid, so it is neither drawn,
+// nor solid, nor enterable (unless a save moved it there: loadGame puts moved vehicles back)
+const parkCheck = v => { v.checked = false; afterBuildings(v.x, v.z, () => { v.checked = true; if (!v.moved && !v.driven && vehInBuilding(v.x, v.z, v.a, v.t)) { v.blocked = true; gDel(vehGrid, v.id, v.x, v.z); } }); };
+for (const r of GROUND_ROADS) {
+  const w = r[0]; if (w < 4) continue;
+  const pts = ringOf(r.slice(1));
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i], b = pts[i + 1], l = Math.hypot(b[0] - a[0], b[1] - a[1]); if (l < 8) continue;
+    const ux = (b[0] - a[0]) / l, uz = (b[1] - a[1]) / l;
+    if (w >= 8) {
+      if (wr() > 0.16) continue; // an abandoned jam on this stretch
+      for (const dir of [1, -1]) for (const lane of (w >= 12 ? [0.14, 0.36] : [0.25])) {
+        if (wr() < 0.25) continue;
+        const gx = ux * dir, gz = uz * dir, nx = gz, nz = -gx, off = w * lane, ang = Math.atan2(-gz, gx);
+        let s = wrr(1, 5);
+        while (s < l - 2) {
+          const r2 = wr(), t = r2 < 0.5 ? 'sedan' : r2 < 0.72 ? 'cng' : r2 < 0.9 ? 'rick' : 'bus', T = VT[t];
+          const along = dir > 0 ? s + T.hl : l - s - T.hl;
+          const x = a[0] + ux * along + nx * off, z = a[1] + uz * along + nz * off, an = ang + wrr(-0.08, 0.08);
+          if (vehOK(x, z, an, t)) parkCheck(addVeh(t, x, z, an));
+          s += T.hl * 2 + wrr(0.8, 2.6);
+        }
+      }
+    } else if (wr() < 0.13) {
+      const r2 = wr(), t = r2 < 0.55 ? 'sedan' : r2 < 0.85 ? 'rick' : 'cng', dir = wr() < 0.5 ? 1 : -1;
+      const gx = ux * dir, gz = uz * dir, nx = gz, nz = -gx, off = w / 2 - VT[t].hw - 0.15, f = wrr(0.2, 0.8);
+      const x = a[0] + ux * l * f + nx * off, z = a[1] + uz * l * f + nz * off, an = Math.atan2(-gz, gx) + wrr(-0.1, 0.1);
+      if (vehOK(x, z, an, t)) parkCheck(addVeh(t, x, z, an));
+    }
+  }
+}
+// instanced pools: only vehicles near the player are drawn
+const pools = {};
+const paintMat = (k, color = 0xffffff) => new THREE.MeshStandardMaterial({ vertexColors: true, color, roughness: k === 'sedan' ? 0.22 : k === 'bus' ? 0.7 : 0.5, metalness: k === 'sedan' ? 0.35 : 0.1, envMapIntensity: 1 });
+const blobTex = canvasTex(128, (g, S) => { const gr = g.createRadialGradient(S / 2, S / 2, S * 0.1, S / 2, S / 2, S / 2); gr.addColorStop(0, 'rgba(0,0,0,.75)'); gr.addColorStop(0.6, 'rgba(0,0,0,.45)'); gr.addColorStop(1, 'rgba(0,0,0,0)'); g.fillStyle = gr; g.fillRect(0, 0, S, S); }, false);
+const blobMat = new THREE.MeshBasicMaterial({ map: blobTex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -7, polygonOffsetUnits: -7 });
+for (const k of Object.keys(VT)) {
+  const m = MOD[k], T = VT[k];
+  const paint = new THREE.InstancedMesh(m.paint, paintMat(k), T.cap);
+  const shade = new THREE.InstancedMesh(new THREE.PlaneGeometry(T.hl * 2 + 0.6, T.hw * 2 + 0.7).rotateX(-Math.PI / 2).translate(0, 0.21, 0), blobMat, T.cap);
+  const trim = new THREE.InstancedMesh(m.trimStatic, new THREE.MeshPhongMaterial({ vertexColors: true, shininess: 70, specular: 0x555555 }), T.cap);
+  const plate = m.plates ? new THREE.InstancedMesh(m.plates, new THREE.MeshLambertMaterial({ map: plateTexture() }), T.cap) : null;
+  paint.setColorAt(0, col.setHex(0xffffff));
+  for (const im of [paint, trim, plate]) if (im) { im.count = 0; im.frustumCulled = false; im.castShadow = true; im.receiveShadow = true; scene.add(im); }
+  shade.count = 0; shade.frustumCulled = false; scene.add(shade);
+  pools[k] = { paint, trim, plate, shade };
+}
+// parked vehicles within PARK_IN m are fixed physics bodies (dynamic for a while when hit hard); id = index in veh
+const PARK_IN = 120, PARK_OUT = 170, physParked = new Set(), _eu = new THREE.Euler();
+let vehDirty = false; // a knocked parked vehicle moved this frame: redraw the pools
+const parkedOK = v => !v.driven && !v.blocked && !(v.checked === false && !v.moved);
+function syncParked(x, z) {
+  gQuery(vehGrid, x, z, PARK_IN, i => {
+    if (physParked.has(i)) return; const v = veh[i];
+    if (!parkedOK(v) || (v.x - x) ** 2 + (v.z - z) ** 2 > PARK_IN * PARK_IN) return;
+    phys.addParked(i, v.t, v.x, v.y || 0, v.z, v.a); physParked.add(i);
+  });
+  for (const i of physParked) { const v = veh[i]; if (!parkedOK(v) || (v.x - x) ** 2 + (v.z - z) ** 2 > PARK_OUT * PARK_OUT) { phys.removeParked(i); physParked.delete(i); } }
+}
+// parked vehicles near the player are carved into the AI navmesh (one obstacle key per vehicle, so only a car that moves
+// or comes into range rebuilds the one or two navmesh tiles under it); the driven vehicle is not an obstacle
+const AI_VEH_R = 320, aiVeh = new Map(); // veh id -> pose signature; just past the 300 m navmesh window, so tiles are built with their cars
+function syncAiVehicles(x, z) {
+  const seen = new Set();
+  gQuery(vehGrid, x, z, AI_VEH_R, i => {
+    const v = veh[i]; if (!parkedOK(v) || (v.y || 0) > 1 || (v.x - x) ** 2 + (v.z - z) ** 2 > AI_VEH_R * AI_VEH_R) return;
+    seen.add(i);
+    const sig = Math.round(v.x * 4) + ',' + Math.round(v.z * 4) + ',' + Math.round(v.a * 30);
+    if (aiVeh.get(i) === sig) return;
+    aiVeh.set(i, sig);
+    const T = VT[v.t], c = Math.cos(v.a), s = Math.sin(v.a), fx = c * T.hl, fz = -s * T.hl, sx = s * T.hw, sz = c * T.hw;
+    ai.addBuildingTile('veh' + i, [{ ring: new Float32Array([v.x + fx + sx, v.z + fz + sz, v.x + fx - sx, v.z + fz - sz, v.x - fx - sx, v.z - fz - sz, v.x - fx + sx, v.z - fz + sz]), h: 1.6 }]);
+  });
+  for (const i of aiVeh.keys()) if (!seen.has(i)) { aiVeh.delete(i); ai.removeBuildingTile('veh' + i); }
+}
+phys.onParkedMoved((id, q) => {
+  const v = veh[id]; if (!v || v.driven) return;
+  gDel(vehGrid, id, v.x, v.z); v.x = q.x; v.y = q.y; v.z = q.z; v.a = q.a; v.pitch = q.pitch; v.roll = q.roll; v.moved = true; gAdd(vehGrid, id, v.x, v.z);
+  vehDirty = true;
+});
+function refreshVehicles(x, z) {
+  const cnt = { sedan: 0, cng: 0, rick: 0, bus: 0 };
+  gQuery(vehGrid, x, z, 360, i => {
+    const v = veh[i], T = VT[v.t], P = pools[v.t], n = cnt[v.t];
+    if (v.driven || (v.checked === false && !v.moved) || n >= T.cap || (v.x - x) ** 2 + (v.z - z) ** 2 > T.R * T.R) return; // checked === false: buildings around not loaded yet
+    if (v.pitch || v.roll) _q.setFromEuler(_eu.set(v.roll || 0, v.a, v.pitch || 0, 'YZX')); else _q.setFromAxisAngle(UP, v.a); // knocked over: full pose
+    _m.compose(_v.set(v.x, v.y || 0, v.z), _q, _s);
+    P.paint.setMatrixAt(n, _m); P.trim.setMatrixAt(n, _m); P.shade.setMatrixAt(n, _m); if (P.plate) P.plate.setMatrixAt(n, _m);
+    P.paint.setColorAt(n, col.setHex(v.color)); cnt[v.t]++;
+  });
+  for (const k in pools) {
+    const P = pools[k]; P.paint.count = P.trim.count = P.shade.count = cnt[k]; if (P.plate) P.plate.count = cnt[k];
+    for (const im of [P.paint, P.trim, P.plate, P.shade]) if (im) im.instanceMatrix.needsUpdate = true;
+    P.paint.instanceColor.needsUpdate = true;
+  }
+}
+function obbPush(p, r, v) { // push circle p out of vehicle v's footprint
+  const T = VT[v.t], c = Math.cos(v.a), s = Math.sin(v.a), dx = p.x - v.x, dz = p.z - v.z;
+  const lx = dx * c - dz * s, lz = dx * s + dz * c, hl = T.hl, hw = T.hw;
+  if (Math.abs(lx) > hl + r || Math.abs(lz) > hw + r) return false;
+  let nx, nz;
+  if (Math.abs(lx) <= hl && Math.abs(lz) <= hw) { // inside: exit through nearest face
+    const ex = hl - Math.abs(lx), ez = hw - Math.abs(lz);
+    if (ex < ez) { nx = Math.sign(lx || 1) * (hl + r); nz = lz; } else { nx = lx; nz = Math.sign(lz || 1) * (hw + r); }
+  } else {
+    const qx = clamp(lx, -hl, hl), qz = clamp(lz, -hw, hw), d = Math.hypot(lx - qx, lz - qz);
+    if (d >= r) return false;
+    nx = qx + (lx - qx) / d * r; nz = qz + (lz - qz) / d * r;
+  }
+  p.x = v.x + nx * c + nz * s; p.z = v.z - nx * s + nz * c; return true;
+}
+// collideAll / obbPush: only the exit spot still uses these 2D pushes (the Nishi walk on the ai.js navmesh); the player and the driven
+// vehicle collide through physics.js
+function collideAll(p, r) {
+  const y = p.y || 0;
+  if (y < 4) collide(p, r);
+  roads.collide(p, r, y); metro.collide(p, r, y); props.collide(p, r, y);
+  if (y > 3) return false; // up on a deck: parked cars are below
+  let hit = false; gQuery(vehGrid, p.x, p.z, 8, i => { if (obbPush(p, r, veh[i])) hit = true; });
+  return hit;
+}
+
+// ================================================================ loot from real shops
+await stage('Stocking 13,000 shops…', 74);
+const KIND = {
+  f: { c: 0xf39c2b, name: 'food stall' }, w: { c: 0x3fa9e0, name: 'water point' }, m: { c: 0xe8317a, name: 'pharmacy' },
+  s: { c: 0x8a8f96, name: 'hardware shop' }, g: { c: 0x46b04a, name: 'shop' }, p: { c: 0xffd400, name: 'fuel station' },
+};
+// Every shop on dry land gets a crate. It stays hidden (placed: false) until the buildings around it have loaded; then
+// freeSpot() nudges it out of any footprint, or drops it (gone) if there is no room, as the old load-time pass did.
+const loot = [];
+for (const [x0, z0, k, name, bn] of M.pois) if (!inWater(x0, z0)) loot.push({ x: x0, z: z0, x0, z0, k, name, bn, empty: 0, placed: false, gone: false });
+const lootLive = l => l.placed && !l.gone;
+const shopName = l => pick(l.name, l.bn) || t(KIND[l.k].name);
+const vehName = v => t(v.t === 'sedan' ? (v.color === 0xf2f2ef ? 'White sedan' : 'Sedan') : VT[v.t].name);
+const lootGrid = makeGrid(CELL); loot.forEach((l, i) => gAdd(lootGrid, i, l.x, l.z));
+const crateGeo = mergeGeometries([new THREE.BoxGeometry(0.9, 0.7, 0.9).translate(0, 0.35, 0), new THREE.BoxGeometry(1.1, 0.12, 1.1).translate(0, 0.76, 0)]);
+const crates = new THREE.InstancedMesh(crateGeo, new THREE.MeshStandardMaterial({ ...pbrMetal('tin_rust'), metalness: 0.55, color: 0xffffff, emissive: 0x262626 }), loot.length); // painted tin trunks (CC0 ambientCG)
+function setCrate(i) { const l = loot[i], sc = !lootLive(l) || l.empty > 0 ? 0.0001 : 1; _q.setFromAxisAngle(UP, i * 1.7); _m.compose(_v.set(l.x, 0, l.z), _q, _s.set(sc, sc, sc)); crates.setMatrixAt(i, _m); _s.set(1, 1, 1); }
+function placeLoot(i) {
+  const l = loot[i]; if (l.placed) return;
+  const p = freeSpot(l.x0, l.z0, 1.0);
+  l.placed = true;
+  if (!p || inWater(p.x, p.z)) l.gone = true;
+  else if (p.x !== l.x || p.z !== l.z) { gDel(lootGrid, i, l.x, l.z); l.x = p.x; l.z = p.z; gAdd(lootGrid, i, l.x, l.z); }
+  setCrate(i); crates.instanceMatrix.needsUpdate = true;
+}
+loot.forEach((l, i) => { setCrate(i); crates.setColorAt(i, col.setHex(KIND[l.k].c)); });
+crates.castShadow = true; scene.add(crates);
+loot.forEach((l, i) => afterBuildings(l.x0, l.z0, () => placeLoot(i)));
+
+// ================================================================ survivors & story
+const NPCS = {
+  rahim: { name: 'Rahim Chacha', role: 'tea stall, Dhanmondi Lake', nameBn: 'রহিম চাচা', roleBn: 'চায়ের দোকান, ধানমন্ডি লেক', look: { shirt: 0xe9e4d8, lower: 0x3f5b8c, cap: 0xf4f4f0, beard: 0xdedede } },
+  nusrat: { name: 'Nusrat', role: 'medical student, Shahbag', nameBn: 'নুসরাত', roleBn: 'মেডিকেলের ছাত্রী, শাহবাগ', look: { female: true, shirt: 0xf0f0f4, lower: 0x19a7a0, skin: 0x9a6648 } },
+  babul: { name: 'Babul', role: 'rickshaw-wala, Kawran Bazar', nameBn: 'বাবুল', roleBn: 'রিকশাওয়ালা, কারওয়ান বাজার', look: { shirt: 0xc0392b, lower: 0x2e5e3a } },
+  sumon: { name: 'Sumon Mistri', role: 'mechanic, Tejgaon', nameBn: 'সুমন মিস্ত্রি', roleBn: 'মেকানিক, তেজগাঁও', look: { shirt: 0x34495e, lower: 0x34495e, cap: 0x1a1a1a } },
+  imran: { name: 'Imran', role: 'radio operator, Gulshan 2', nameBn: 'ইমরান', roleBn: 'রেডিও অপারেটর, গুলশান ২', look: { shirt: 0x6c3483, lower: 0x2c2c2c, skin: 0x9c6b4e } },
+  ayesha: { name: 'Ayesha Apa', role: 'baker, Lalbagh (Old Dhaka)', nameBn: 'আয়েশা আপা', roleBn: 'বেকারি, লালবাগ (পুরান ঢাকা)', look: { female: true, shirt: 0xb03a5b, lower: 0xf6b93b } },
+};
+const QUESTS = [
+  { npc: 'rahim', need: { food: 2 }, reward: { med: 1 }, goal: 'Bring 2 food to Rahim Chacha', goalBn: 'রহিম চাচাকে ২টি খাবার এনে দিন',
+    introBn: 'তুমি বেঁচে আছ! অভ্যাসে চায়ের দোকানটা খোলা রেখেছি। দুই দিন কিছু খাইনি। আমাকে ২টা খাবার এনে দাও (কমলা বাক্স), তাহলে বলব রেডিও বন্ধ হওয়ার আগে কী বলেছিল।',
+    doneBn: 'আল্লাহ তোমার ভালো করুক। রেডিওতে বলেছিল, বেঁচে থাকা মানুষেরা শাহবাগে হাসপাতালের কাছে জড়ো হচ্ছে। নুসরাত নামে এক মেডিকেলের ছাত্রী সবার চিকিৎসা করছে। এই মেডকিটটা নাও, ওকে খুঁজে বের করো।',
+    intro: "You're alive! I kept my tea stall open out of habit. I haven't eaten in two days. Bring me 2 food (orange crates) and I'll tell you what the radio said before it died.",
+    done: 'Allah bless you. The radio said survivors gather at Shahbag, near the hospital. A medical student, Nusrat, is treating people. Take this medkit and find her.' },
+  { npc: 'nusrat', need: { med: 2 }, reward: { scrap: 4 }, goal: 'Bring 2 medkits to Nusrat', goalBn: 'নুসরাতকে ২টি মেডকিট এনে দিন',
+    introBn: 'তিনজন আহত, কোনো ওষুধ নেই। গোলাপি বাক্সগুলো ফার্মেসি। আমাকে ২টা মেডকিট এনে দিন। তাড়াতাড়ি, অন্ধকার হলে অবস্থা খারাপ হয়।',
+    doneBn: 'ধন্যবাদ। এই স্ক্র্যাপগুলো নিন। কারওয়ান বাজারের রিকশাওয়ালা বাবুল এই শহরের প্রতিটা রাস্তা চেনে। ওর সাহায্য দরকার।',
+    intro: 'Three wounded, no supplies. Pharmacies are the pink crates. Bring me 2 medkits. Hurry, it gets bad after dark.',
+    done: 'Thank you. Take this scrap. Babul, a rickshaw-wala at Kawran Bazar, knows every road in this city. He needs help.' },
+  { npc: 'babul', need: { bring: 'peacock' }, reward: { fuel: 1, food: 1 }, goal: "Ride Babul's peacock rickshaw back to him", goalBn: 'বাবুলের ময়ূর রিকশাটা চালিয়ে তার কাছে ফিরিয়ে দিন',
+    introBn: 'ভাই, আমার রিকশাটা হারায় গেছে। নীল-সবুজটা, পেছনে ময়ূর আঁকা। কাছেই আছে, আপনার জন্য দাগ দিয়া রাখছি। F চাইপা উইঠা প্যাডেল মাইরা আমার কাছে নিয়া আসেন।',
+    doneBn: 'আমার ময়ূর! আপনি তো আসল ঢাকাইয়া চালক। এই জ্বালানির ক্যানটা নেন: বেশির ভাগ গাড়িতে চাবি লাগানোই আছে। তেজগাঁওয়ের মেকানিক সুমন একটা রেডিও ঠিক করতেছে।',
+    intro: "Bhai, my rickshaw is gone. The teal one, with the peacock on the back. It's near here, I marked it for you. Press F to climb on and pedal it back to me.",
+    done: 'My peacock! You ride like a real Dhaka-wala. Take this fuel can: most cars still have keys in them. Sumon the mechanic in Tejgaon is fixing a radio.' },
+  { npc: 'sumon', need: { scrap: 6 }, reward: { fuel: 1, water: 1 }, goal: 'Bring 6 scrap to Sumon Mistri', goalBn: 'সুমন মিস্ত্রিকে ৬টি স্ক্র্যাপ এনে দিন',
+    introBn: 'পুরান এই পুলিশের রেডিওটা ঠিক করতে পারব, কিন্তু যন্ত্রাংশ লাগবে। হার্ডওয়্যারের দোকান থেকে ৬টা স্ক্র্যাপ আনেন (ধূসর বাক্স)। চাইলে একটা গাড়ি নিয়া যান; সাদা গাড়ি তো সবখানে। পেট্রোল পাম্প হলুদ।',
+    doneBn: 'শোনেন... একটা গলা! গুলশান থেকে কেউ সম্প্রচার করতেছে। ইমরান। অনেক উত্তরে, গাড়ি চালায়ে যান। আর রাতে জানালা তুলে রাখবেন।',
+    intro: 'I can fix this old police radio, but I need parts. Bring me 6 scrap from hardware shops (grey crates). Take a car if you like; the white ones are everywhere. Fuel stations are yellow.',
+    done: "Listen... a voice! Someone in Gulshan is broadcasting. Imran. It's far north, so drive. And keep the windows up at night." },
+  { npc: 'imran', need: { water: 3 }, reward: { med: 1 }, goal: 'Bring 3 water to Imran', goalBn: 'ইমরানকে ৩ বোতল পানি এনে দিন',
+    introBn: 'আপনি আমার সম্প্রচার শুনেছেন! বুড়িগঙ্গার সদরঘাটে একটা লঞ্চ অপেক্ষা করছে। ভোরে ছাড়বে। যাত্রার জন্য ৩ বোতল পানি আনুন, তারপর পথ বলে দেব।',
+    doneBn: 'এবার পুরো শহর পেরিয়ে দক্ষিণে সদরঘাট যান। পুরান ঢাকার গলি সরু; সেখানে গাড়ির চেয়ে রিকশা ভালো চলতে পারে। ভোর ৫টা থেকে ৭টার মধ্যে ঘাটে থাকবেন।',
+    intro: 'You heard my broadcast! A launch is waiting at Sadarghat on the Buriganga. It leaves at dawn. Bring 3 water for the journey and I will tell you the way.',
+    done: "Go south through the whole city to Sadarghat. Old Dhaka's lanes are narrow; a rickshaw may beat a car there. Be at the ghat between 5 and 7 in the morning." },
+];
+const npcObjs = {};
+await stage('Finding survivors…', 80);
+let charOK = false;
+try { await loadCharacterAssets(THREE); charOK = true; } catch (e) { console.warn('character models unavailable, using simple people', e); }
+const lookOf = l => ({ ...l, hat: l.hat || (l.cap ? 'tupi' : (l.female ? 'orna' : 'none')), lowerType: l.lowerType || (l.female ? 'salwar' : 'lungi') });
+function makePerson(look, name, role) { // a rigged character with the floating name tag and quest marks
+  const proc = buildPerson({ ...look, name, role });
+  if (!charOK) return { root: proc, ch: null };
+  const ch = makeCharacter(lookOf(look)), ud = proc.userData;
+  ch.root.add(ud.tag, ud.bang, ud.ask); ch.root.userData = { tag: ud.tag, bang: ud.bang, ask: ud.ask };
+  ch.play('Idle', 0); return { root: ch.root, ch };
+}
+// Story places need real buildings: survivors stand on a road clear of buildings, their fires and vehicles need free
+// spots. Each area is loaded with world.ready() on the loading screen, one at a time (moving on drops the previous
+// area's tiles, so memory stays low), and everything there is placed while its buildings are present.
+let peacock = null, starter = null, spawnPt = null, GHAT = null;
+function placePeacock(b) { // Babul's peacock rickshaw, about 200 m from him
+  let best = null, bd = 1e18;
+  for (const r of GROUND_ROADS) if (r[0] >= 4 && r[0] < 8) for (let i = 1; i < r.length; i += 2) {
+    const d = Math.abs(Math.hypot(r[i] - b.x, r[i + 1] - b.z) - 200);
+    if (d < bd && !insideBuilding(r[i], r[i + 1])) { bd = d; best = [r[i], r[i + 1]]; }
+  }
+  const p = freeSpot(best[0], best[1], 1.2) || { x: best[0], z: best[1] };
+  return addVeh('rick', p.x, p.z, 0.4, { color: 0x19a7a0, quest: 'peacock' });
+}
+function placeStarter(r) { // the player's own white sedan, parked on a road near the spawn point
+  let best = null, bd = 1e18;
+  for (const rd of GROUND_ROADS) if (rd[0] >= 5 && rd[0] < 12) for (let i = 1; i < rd.length - 2; i += 2) {
+    const x = rd[i], z = rd[i + 1], d = (x - r.x) ** 2 + (z - r.z) ** 2; if (d >= bd || d < 64) continue;
+    const ax = rd[i + 2] - x, az = rd[i + 3] - z, l = Math.hypot(ax, az); if (l < 7) continue;
+    const ux = ax / l, uz = az / l, off = rd[0] / 2 - 1.0, px = x + ux * 3.5 + uz * off, pz = z + uz * 3.5 - ux * off, an = Math.atan2(-uz, ux);
+    if (vehOK(px, pz, an, 'sedan', true)) { bd = d; best = [px, pz, an]; }
+  }
+  return best ? addVeh('sedan', best[0], best[1], best[2], { color: 0xf2f2ef, fuel: 75, starter: true }) : null;
+}
+const storyT0 = performance.now();
+for (const [id, d] of Object.entries(NPCS)) {
+  const s = M.spots[id];
+  await world.ready(s[0], s[1]);
+  const p = nearestRoadPoint(s[0], s[1], 4, 250);
+  const made = makePerson(d.look, pick(d.name, d.nameBn), pick(d.role, d.roleBn)), g = made.root;
+  g.position.set(p.x, 0, p.z); scene.add(g);
+  const fire = new THREE.Group();
+  fire.add(new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.35, 0.9, 10).translate(0, 0.45, 0), new THREE.MeshLambertMaterial({ color: 0x5b3b2a })));
+  const flame = new THREE.Mesh(new THREE.ConeGeometry(0.3, 0.7, 7).translate(0, 1.2, 0), new THREE.MeshBasicMaterial({ color: 0xffa23a })); fire.add(flame);
+  const fp = freeSpot(p.x + 1.6, p.z + 1.2, 0.5) || { x: p.x + 1.6, z: p.z }; fire.position.set(fp.x, 0, fp.z); scene.add(fire);
+  npcObjs[id] = { id, ...d, x: p.x, z: p.z, hx: p.x, hz: p.z, g, ch: made.ch, flame, fx: fp.x, fz: fp.z };
+  // an AI agent: wanders within ~8 m of the fire by day, stands at it by night, talks when the player is near. Until the
+  // navmesh reaches it (300 m around the player) it waits at its spot (state 'wait'), as before.
+  npcObjs[id].aid = ai.addAgent('survivor', { x: p.x, y: 0, z: p.z }, { camp: { x: fp.x, z: fp.z }, home: { x: p.x, z: p.z } });
+  if (id === 'babul') peacock = placePeacock(npcObjs.babul);
+  if (id === 'rahim') { // the new-game spawn is beside Rahim's tea stall, and the starter car on a road near it
+    const r = npcObjs.rahim;
+    spawnPt = freeSpot(r.x + 6, r.z + 4, 0.5) || { x: r.x + 3, z: r.z };
+    starter = placeStarter(r);
+  }
+}
+{ const s = M.spots.ghat; await world.ready(s[0], s[1]); const p = nearestRoadPoint(s[0], s[1], 2, 300); GHAT = { x: p.x, z: p.z }; }
+console.log('[load] story areas (6 survivors + Sadarghat) placed in', Math.round(performance.now() - storyT0), 'ms');
+const beam = new THREE.Mesh(new THREE.CylinderGeometry(1.2, 1.2, 260, 12, 1, true).translate(0, 130, 0), new THREE.MeshBasicMaterial({ color: 0xf6b93b, transparent: true, opacity: 0.28, depthWrite: false, fog: false, side: THREE.DoubleSide }));
+const pinBeam = new THREE.Mesh(beam.geometry, new THREE.MeshBasicMaterial({ color: 0xe8317a, transparent: true, opacity: 0.3, depthWrite: false, fog: false, side: THREE.DoubleSide }));
+scene.add(beam);
+pinBeam.visible = false;
+// road graph for GPS routes (OSM ways share node coordinates exactly at junctions)
+const RG = (() => {
+  const id = new Map(), X = [], Z = [], adj = [];
+  const node = (x, z) => { const k = x + ',' + z; let i = id.get(k); if (i === undefined) { i = X.length; id.set(k, i); X.push(x); Z.push(z); adj.push([]); } return i; };
+  for (const r of M.roads) { let prev = -1; for (let i = 1; i < r.length; i += 2) { const n = node(r[i], r[i + 1]); if (prev >= 0 && prev !== n) { const d = Math.hypot(X[n] - X[prev], Z[n] - Z[prev]) * (r[0] < 3 ? 1.3 : 1); adj[prev].push(n, d); adj[n].push(prev, d); } prev = n; } }
+  const G = makeGrid(40); for (let i = 0; i < X.length; i++) gAdd(G, i, X[i], Z[i]);
+  return { X, Z, adj, G };
+})();
+function nearestNode(x, z) {
+  let best = -1, bd = Infinity;
+  for (const R of [40, 160, 600]) { gQuery(RG.G, x, z, R, i => { const d = (RG.X[i] - x) ** 2 + (RG.Z[i] - z) ** 2; if (d < bd) { bd = d; best = i; } }); if (best >= 0) break; }
+  return best;
+}
+function findRoute(sx, sz, tx, tz) {
+  const s0 = nearestNode(sx, sz), t0 = nearestNode(tx, tz); if (s0 < 0 || t0 < 0) return null;
+  const N = RG.X.length, g = new Float64Array(N).fill(Infinity), from = new Int32Array(N).fill(-1), closed = new Uint8Array(N), heap = [];
+  const push = (f, i) => { heap.push([f, i]); let c = heap.length - 1; while (c > 0) { const q = (c - 1) >> 1; if (heap[q][0] <= heap[c][0]) break; [heap[q], heap[c]] = [heap[c], heap[q]]; c = q; } };
+  const pop = () => { const top = heap[0], last = heap.pop(); if (heap.length) { heap[0] = last; let c = 0; for (;;) { const l = 2 * c + 1, r = l + 1; let m = c; if (l < heap.length && heap[l][0] < heap[m][0]) m = l; if (r < heap.length && heap[r][0] < heap[m][0]) m = r; if (m === c) break; [heap[m], heap[c]] = [heap[c], heap[m]]; c = m; } } return top; };
+  const h = i => Math.hypot(RG.X[i] - RG.X[t0], RG.Z[i] - RG.Z[t0]);
+  g[s0] = 0; push(h(s0), s0);
+  while (heap.length) {
+    const [, i] = pop(); if (closed[i]) continue; if (i === t0) break; closed[i] = 1;
+    const a = RG.adj[i]; for (let k = 0; k < a.length; k += 2) { const j = a[k], ng = g[i] + a[k + 1]; if (ng < g[j]) { g[j] = ng; from[j] = i; push(ng + h(j), j); } }
+  }
+  if (s0 !== t0 && from[t0] < 0) return null;
+  const pts = [[tx, tz]]; for (let i = t0; i >= 0; i = from[i]) pts.push([RG.X[i], RG.Z[i]]); pts.push([sx, sz]); pts.reverse();
+  let len = 0; for (let i = 1; i < pts.length; i++) len += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+  return { pts, len };
+}
+let route = null, routeKey = '', routeFrom = { x: 1e9, z: 1e9 }, cityMap = null;
+const gpsMat = new THREE.MeshBasicMaterial({ color: 0xe8317a, transparent: true, opacity: 0.6, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -8, polygonOffsetUnits: -8 });
+const gpsMesh = new THREE.Mesh(new THREE.BufferGeometry(), gpsMat); gpsMesh.frustumCulled = false; scene.add(gpsMesh);
+function buildGpsStrip() { // a glowing strip on the road along the first 1.5 km of the route
+  const P = [];
+  if (route) {
+    let acc = 0;
+    for (let i = 0; i < route.pts.length - 1 && acc < 1500; i++) {
+      const a = route.pts[i], b = route.pts[i + 1], l = Math.hypot(b[0] - a[0], b[1] - a[1]); if (l < 0.01) continue; acc += l;
+      const nx = -(b[1] - a[1]) / l * 0.45, nz = (b[0] - a[0]) / l * 0.45, y = 0.24;
+      P.push(a[0] + nx, y, a[1] + nz, b[0] + nx, y, b[1] + nz, b[0] - nx, y, b[1] - nz, a[0] + nx, y, a[1] + nz, b[0] - nx, y, b[1] - nz, a[0] - nx, y, a[1] - nz);
+    }
+  }
+  gpsMat.color.setHex(route && !route.pin ? 0xf6b93b : 0xe8317a);
+  gpsMesh.geometry.dispose(); const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); gpsMesh.geometry = g;
+}
+const activePin = () => game.pins.find(p => p.n === game.pin) || game.pins[game.pins.length - 1] || null;
+function navTarget() { const p = activePin(); if (p) return { x: p.x, z: p.z, pin: p }; const o = objective(); return o ? { x: o.x, z: o.z, pin: null } : null; }
+function updateRoute(force) {
+  const tg = navTarget(), key = tg ? Math.round(tg.x) + ',' + Math.round(tg.z) : '';
+  if (!tg) { if (route) { route = null; routeKey = ''; buildGpsStrip(); } return; }
+  if (!force && key === routeKey && Math.hypot(player.x - routeFrom.x, player.z - routeFrom.z) < 35) return;
+  route = findRoute(player.x, player.z, tg.x, tg.z) || { pts: [[player.x, player.z], [tg.x, tg.z]], len: Math.hypot(tg.x - player.x, tg.z - player.z) };
+  route.pin = !!tg.pin; routeKey = key; routeFrom = { x: player.x, z: player.z }; buildGpsStrip(); cityMap?.markDirty();
+}
+// in-world pin markers: a pink light with the pin's number floating on top
+const pinMarks = [];
+for (let k = 0; k < 9; k++) {
+  const g = new THREE.Group(), b = new THREE.Mesh(beam.geometry, new THREE.MeshBasicMaterial({ color: 0xe8317a, transparent: true, opacity: 0.3, depthWrite: false, fog: false, side: THREE.DoubleSide }));
+  const c = document.createElement('canvas'); c.width = c.height = 128; const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, fog: false })); sp.renderOrder = 12;
+  g.add(b, sp); g.visible = false; scene.add(g); pinMarks.push({ g, b, sp, c, tex, n: -1, act: null });
+}
+function updatePins() {
+  const act = activePin();
+  pinMarks.forEach((m, k) => {
+    const p = game.pins[k]; if (!p) { m.g.visible = false; return; }
+    const d = Math.hypot(p.x - player.x, p.z - player.z), isAct = p === act;
+    m.g.visible = d > 8; m.g.position.set(p.x, 0, p.z);
+    m.b.material.opacity = isAct ? 0.42 : 0.16; m.b.scale.set(isAct ? 1 : 0.6, 1, isAct ? 1 : 0.6);
+    const sc = clamp(d / 18, 1.2, 14); m.sp.scale.set(sc, sc, 1); m.sp.position.y = Math.min(40, 3 + d * 0.08);
+    if (m.n !== p.n || m.act !== isAct) {
+      const g = m.c.getContext('2d'); g.clearRect(0, 0, 128, 128);
+      g.fillStyle = isAct ? '#e8317a' : '#c26a8f'; g.strokeStyle = '#fff'; g.lineWidth = 8; g.beginPath(); g.arc(64, 64, 52, 0, 7); g.fill(); g.stroke();
+      g.fillStyle = '#fff'; g.font = '800 70px "Baloo Da 2", sans-serif'; g.textAlign = 'center'; g.fillText(digits(p.n), 64, 88);
+      m.tex.needsUpdate = true; m.n = p.n; m.act = isAct;
+    }
+  });
+  if (act && !act.reached && Math.hypot(act.x - player.x, act.z - player.z) < 15) { act.reached = true; say(t('You reached pin {n}.', { n: act.n })); }
+}
+
+// ================================================================ player, stats, inventory
+const S = {}, inv = {};
+const player = { x: 0, z: 0, y: 0, vy: 0, yaw: 0, pitch: 0, r: 0.4, veh: null };
+// the walker: a kinematic capsule (autostep 0.35 m, 40 deg slopes). Metro stations and street furniture (cones and
+// barriers included) have no physics colliders for the walker, so their 2D lookups run after each physics move.
+const pc = phys.createCharacter({ x: 0, y: 0, z: 0, r: player.r, h: 1.75, extra: {
+  heightAt: (x, z, y) => metro.heightAt(x, z, y),
+  collide: (p, r, y) => { const a = metro.collide(p, r, y), b = props.collide(p, r, y); return a || b; },
+} });
+/** Put the player somewhere directly (spawn, load, metro, getting out): keeps the physics character in step. */
+function placePlayer(x, y, z) { player.x = x; player.y = y; player.z = z; player.vy = 0; pc.teleport(x, y, z); }
+const spawn = spawnPt; // chosen beside Rahim while his area was loaded (story section)
+const DAY_SECONDS = 600; // one in-game day = 10 real minutes
+let game = { t: 8, day: 1, kills: 0, dead: false, paused: true, bat: 1, q: 0, qa: false, ayeshaT: 0, pins: [], won: false, char: null, tp: false };
+const perk = k => !!game.char && game.char.bg === k;
+const weather = { rain: 0, target: 0, left: 0, flood: 0, did1: false, flash: 0 };
+
+const batMesh = new THREE.Group();
+{
+  const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.03, 0.3, 8), new THREE.MeshLambertMaterial({ color: 0x222222 }));
+  const blade = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.42, 0.03), new THREE.MeshLambertMaterial({ color: 0xc8a06a }));
+  handle.position.y = -0.15; blade.position.y = 0.21; batMesh.add(handle, blade);
+  batMesh.position.set(0.34, -0.42, -0.8); batMesh.scale.setScalar(0.85); camera.add(batMesh);
+}
+let swingT = 0;
+
+const barrels = [], lightPool = [];
+for (let i = 0; i < 4; i++) { const l = new THREE.PointLight(0xff9a3c, 0, 26, 1); scene.add(l); lightPool.push(l); }
+const barrelGeo = new THREE.CylinderGeometry(0.35, 0.35, 0.9, 14).translate(0, 0.45, 0);
+const barrelMat = new THREE.MeshStandardMaterial({ ...pbrSet('rust'), color: 0xc8b0a0, roughness: 1 }); // a rusted oil drum (CC0 ambientCG Rust009)
+function placeBarrel(x, z) {
+  const g = new THREE.Group();
+  g.add(new THREE.Mesh(barrelGeo, barrelMat));
+  const fire = new THREE.Mesh(new THREE.ConeGeometry(0.3, 0.7, 7).translate(0, 1.2, 0), new THREE.MeshBasicMaterial({ color: 0xffa23a, fog: false }));
+  g.add(fire); g.position.set(x, 0, z); scene.add(g);
+  const light = lightPool.find(l => !barrels.some(b => b.light === l)) || null;
+  if (light) light.position.set(x, 2, z);
+  barrels.push({ x, z, g, fire, light });
+  refreshSafe();
+}
+// fires the Nishi will not enter: the player's barrels and the survivors' camp fires (no-go circles for ai.js). Rebuilt
+// only when a barrel is lit, burns out or the world resets, so update() passes the same array every frame.
+const SAFE_R = 12, safeList = [];
+function refreshSafe() {
+  safeList.length = 0;
+  for (const b of barrels) safeList.push({ x: b.x, z: b.z, r: SAFE_R });
+  for (const n of Object.values(npcObjs)) safeList.push({ x: n.fx, z: n.fz, r: SAFE_R });
+}
+refreshSafe();
+function buildBarrel() {
+  if (player.veh) return say(t('Get out of the vehicle first.'));
+  const cost = perk('mechanic') ? 3 : 4;
+  if (inv.scrap < cost) return say(t('A fire barrel needs {c} scrap. You have {n}.', { c: cost, n: inv.scrap }));
+  if (barrels.length >= 4) { const old = barrels.shift(); scene.remove(old.g); if (old.light) old.light.intensity = 0; refreshSafe(); say(t('Your oldest fire burned out.')); }
+  const p = freeSpot(player.x - Math.sin(player.yaw) * 1.8, player.z - Math.cos(player.yaw) * 1.8, 0.6); if (!p) return say(t('No room here.'));
+  inv.scrap -= cost; renderInv(); placeBarrel(p.x, p.z);
+  say(t('Fire barrel lit. Nishi will not come near it.')); sfx('pick');
+}
+
+// ================================================================ Nishi
+const enemies = [];
+const eGeo = new THREE.ConeGeometry(0.45, 2.1, 7).translate(0, 1.05, 0);
+const eMat = new THREE.MeshLambertMaterial({ color: 0x0a0a14, transparent: true, opacity: 0.9 });
+const eyeGeo = new THREE.SphereGeometry(0.06, 6, 6), eyeMat = new THREE.MeshBasicMaterial({ color: 0xff5530, fog: false });
+// Four kinds (models: tools/blender/make_nishi_variants.py; behaviour: ai.js NISHI_TYPES):
+//   nishi   the hooded night-caller: balanced                          hp 3, hit 11
+//   chaya   a shadow: thin, fast, flanks wide, flickers; one bat hit   hp 1, hit 7
+//   petni   pale, long-haired, wailing: hangs back while the others hunt, her wail rouses and enrages them   hp 3, hit 9
+//   daanob  a hunched brute: slow, shrugs off the bat, a 0.8 s wind-up you can step away from, then a heavy blow   hp 7, hit 26
+const NISHI_KIND = {
+  nishi: { hp: 3, dmg: 11, killed: 'The Nishi breaks into smoke.', run: 'You run the Nishi down. It bursts into smoke.' },
+  chaya: { hp: 1, dmg: 7, killed: 'The Chaya flickers out.', run: 'You run the Chaya down. It scatters like smoke.', hint: 'A Chaya: a fast shadow. Fragile, but it comes from the side.' },
+  petni: { hp: 3, dmg: 9, killed: 'The Petni shrieks and dissolves.', run: 'You run the Petni down. Her wail cuts off.', hint: 'A Petni is wailing. Her cry calls the other Nishi. Find her first.' },
+  daanob: { hp: 7, dmg: 26, killed: 'The Daanob crumbles into ash.', run: 'You ram the Daanob. It bursts into ash.', hint: 'A Daanob. It is slow, but its blow is heavy. Step back when it raises its arms.' },
+};
+const nishiHinted = new Set(); // per session: each kind is introduced once (nothing about Nishi is saved)
+// the mix by night and hour: day 1 is mostly plain Nishi; later nights and the dead of night bring more Chaya and Daanob;
+// Petni are rare, at most 1 near the player (2 from night 3)
+function pickNishiVariant() {
+  const depth = Math.max(0, Math.sin(Math.PI * (((game.t - 19 + 24) % 24) / 10))), dd = game.day - 1; // 0 at dusk and dawn, 1 at midnight
+  let petniNear = 0; for (const e of enemies) if (e.v === 'petni' && e.hp > 0 && Math.hypot(e.x - player.x, e.z - player.z) < 150) petniNear++;
+  const w = { nishi: 1, chaya: Math.min(0.9, 0.06 + 0.14 * dd + 0.2 * depth), daanob: dd ? Math.min(0.6, 0.08 * dd + 0.15 * depth) : 0.04 * depth,
+    petni: petniNear < (game.day >= 3 ? 2 : 1) ? 0.03 + 0.03 * Math.min(game.day, 4) + 0.05 * depth : 0 };
+  let r = Math.random() * (w.nishi + w.chaya + w.daanob + w.petni);
+  for (const k of ['chaya', 'daanob', 'petni']) { if ((r -= w[k]) < 0) return k; }
+  return 'nishi';
+}
+// A Nishi appears 35-75 m away on walkable ground, out of sight behind buildings when possible, never within 16 m of a
+// fire (or at x, z from the console: __game.spawnNishi('daanob', x, z)). ai.js then drives it: prowling in loose groups,
+// flanking round blocks to the player, lurking at the edge of firelight, retreating and fading at dawn.
+// enemies[i] = { aid, v, g, ch, x, y, z, hp, ph, hitT } (x/y/z copied from the agent).
+function spawnNishi(variant, x, z) {
+  const v = NISHI_KIND[variant] ? variant : pickNishiVariant();
+  for (let k = 0; k < 6; k++) {
+    const p = x !== undefined ? { x, z } : ai.randomPointNear(player.x, player.z, 75, { min: 35, kind: 'nishi', hidden: k < 4 });
+    if (!p) continue;
+    if (x === undefined && (Math.abs(p.x) > HX || Math.abs(p.z) > HZ || inWater(p.x, p.z) || insideSafe(p.x, p.z, safeList, 4) >= 0)) continue;
+    const nc = charOK ? makeNishi(v) : null;
+    const g = nc ? nc.root : new THREE.Group();
+    if (nc) nc.play('Float', 0, rand(0.85, 1.15) * (v === 'chaya' ? 1.2 : 1));
+    else { const e1 = new THREE.Mesh(eyeGeo, eyeMat), e2 = new THREE.Mesh(eyeGeo, eyeMat); e1.position.set(-0.1, 1.75, 0.3); e2.position.set(0.1, 1.75, 0.3); g.add(new THREE.Mesh(eGeo, eMat), e1, e2); }
+    g.position.set(p.x, 0, p.z); scene.add(g);
+    const aid = ai.addAgent('nishi', { x: p.x, y: 0, z: p.z }, { variant: v, speed: rand(...NISHI_TYPES[v].speed) + game.day * 0.15 });
+    enemies.push({ aid, v, g, ch: nc, x: p.x, y: 0, z: p.z, hp: NISHI_KIND[v].hp, ph: Math.random() * 6, hitT: 0 });
+    if (NISHI_KIND[v].hint && !nishiHinted.has(v) && v !== 'petni') { nishiHinted.add(v); say(t(NISHI_KIND[v].hint)); } // the Petni's comes with her first wail
+    return aid;
+  }
+  return null;
+}
+function removeEnemy(i) { const e = enemies[i]; scene.remove(e.g); ai.removeAgent(e.aid); enemies.splice(i, 1); }
+// a Nishi broken by the bat or a vehicle: kill message, Death clip, a soft dissolving hiss
+function breakNishi(e, msg) {
+  e.hp = 0; ai.kill(e.aid); game.kills++; e.ch?.once('Death'); nishiSound(e, 'death'); say(t(msg));
+}
+// subtle synthesised cues per kind, quieter with distance
+function nishiSound(e, what) {
+  if (!AC) return;
+  const k = clamp(1 - Math.hypot(e.x - player.x, e.z - player.z) / 50, 0.1, 1), v = e.v;
+  if (what === 'start') {
+    if (v === 'daanob') { tone(70, 52, 0.75, 'sawtooth', 0.07 * k); noiseBurst(0.7, 180, 0.09 * k); } // a low growl: the wind-up
+    else if (v === 'chaya') { tone(1200, 1900, 0.08, 'sine', 0.025 * k); noiseBurst(0.06, 3000, 0.03 * k); }
+    else if (v === 'petni') tone(700, 420, 0.25, 'triangle', 0.035 * k);
+    else noiseBurst(0.16, 1500, 0.05 * k); // a hiss
+  } else if (what === 'slam') { noiseBurst(0.3, 260, 0.25 * k); tone(55, 32, 0.35, 'square', 0.12 * k); }
+  else if (what === 'wail') { tone(480, 760, 0.7, 'sine', 0.045 * k); tone(760, 380, 1.1, 'triangle', 0.035 * k, 0.6); tone(500, 520, 1.6, 'sine', 0.02 * k, 0.2); }
+  else if (what === 'death') { noiseBurst(0.6, 900, 0.05 * k); tone(220, 90, 0.5, 'sine', 0.03 * k); if (v === 'petni') tone(1200, 400, 0.4, 'sawtooth', 0.03 * k); }
+}
+const enemyOf = id => enemies.find(q => q.aid === id);
+// an attack begins (Attack clip; the Daanob's wind-up starts here), then lands in reach (1.4 m on foot, more for the
+// Daanob, beside the car when driving; similar height; per-kind cooldown; not while it shies from a fire): damage
+ai.onAttackStart(id => { const e = enemyOf(id); if (!e || e.hp <= 0) return; e.ch?.once('Attack'); nishiSound(e, 'start'); });
+ai.onAttack(id => {
+  const e = enemyOf(id); if (!e || e.hp <= 0) return;
+  const v = player.veh;
+  if (e.v === 'daanob') nishiSound(e, 'slam');
+  S.hp -= NISHI_KIND[e.v].dmg * (v ? VT[v.t].protect : 1); hurtT = e.v === 'daanob' ? 0.8 : 0.5; sfx('hurt');
+});
+ai.onAttackMiss(id => { const e = enemyOf(id); if (!e || e.hp <= 0) return; nishiSound(e, 'slam'); if (!nishiHinted.has('dodge')) { nishiHinted.add('dodge'); say(t("You dodged the Daanob's blow.")); } });
+ai.onWail(id => {
+  const e = enemyOf(id); if (!e) return;
+  if (e.ch?.hasClip('Wail')) e.ch.play('Wail', 0.25); // back to Float when the wail ends (enemies loop)
+  nishiSound(e, 'wail');
+  if (!nishiHinted.has('petni')) { nishiHinted.add('petni'); say(t(NISHI_KIND.petni.hint)); }
+});
+
+// ================================================================ stray dogs (ai.js agents, dog.glb)
+// 4-6 strays roam the streets within ~120 m by day; they bark at the player, run from Nishi and from vehicles coming at
+// them, and slip away at night. Harmless. dogs[i] = { aid, g, ch, pose, poseT, d }
+const dogs = [], DOG_COATS = [[0xb5793f], [0xd9b27c], [0x1c1a18], [0x5b3a26], [0xb5793f, 0xf2efe8], [0xd9b27c], [0xb5793f]];
+const dogBox = new THREE.BoxGeometry(0.28, 0.42, 0.85).translate(0, 0.42, 0), dogHeadBox = new THREE.BoxGeometry(0.2, 0.2, 0.26).translate(0, 0.68, 0.45);
+let dogT = 0, dogWant = 5;
+function spawnDog() {
+  const p = ai.randomPointNear(player.x, player.z, 120, { min: 25 });
+  if (!p || Math.abs(p.x) > HX || Math.abs(p.z) > HZ || inWater(p.x, p.z)) return;
+  const [coat, patch] = DOG_COATS[Math.random() * DOG_COATS.length | 0];
+  const ch = dogReady() ? makeDog(coat, patch) : null;
+  let g;
+  if (ch) { g = ch.root; ch.play('Idle', 0); }
+  else { const m = new THREE.MeshLambertMaterial({ color: coat }); g = new THREE.Group(); g.add(new THREE.Mesh(dogBox, m), new THREE.Mesh(dogHeadBox, m)); }
+  g.position.set(p.x, 0, p.z); scene.add(g);
+  dogs.push({ aid: ai.addAgent('dog', { x: p.x, y: 0, z: p.z }, { speed: rand(1.2, 1.7) }), g, ch, pose: 'Idle', poseT: rand(3, 8), leaveT: rand(2, 12), d: 0 });
+}
+function removeDog(i) { const dg = dogs[i]; scene.remove(dg.g); ai.removeAgent(dg.aid); dogs.splice(i, 1); }
+function dogPose(dg, a, sp, dt) { // animation from the AI state
+  if (a.state === 'flee') return 'Run';
+  if (a.state === 'bark') return 'Bark';
+  if (sp > 0.25) { dg.pose = 'Idle'; dg.poseT = rand(2, 6); return sp > 2.3 ? (sp > 4.5 ? 'Run' : 'Trot') : 'Walk'; }
+  dg.poseT -= dt; // standing about: now and then lie down a while or sniff the ground
+  if (dg.poseT <= 0) {
+    dg.pose = dg.pose !== 'Idle' ? 'Idle' : Math.random() < 0.45 ? 'Lie' : 'Sniff';
+    dg.poseT = dg.pose === 'Lie' ? rand(6, 14) : dg.pose === 'Sniff' ? rand(2, 4) : rand(3, 8);
+  }
+  return dg.pose;
+}
+// two quick low "wuf"s, quieter with distance
+ai.onBark(id => {
+  const dg = dogs.find(q => q.aid === id); if (!dg || !AC) return;
+  const k = clamp(1 - dg.d / 45, 0.12, 1), lo = rand(0.9, 1.15);
+  if (playSnd('dog_bark', 0.4 * k, lo)) return;
+  for (const dl of [0, 0.17]) { tone(190 * lo, 105 * lo, 0.09, 'square', 0.1 * k, dl); noiseBurst(0.07, 800, 0.22 * k, dl); }
+});
+function updateDogs(dt, night) {
+  dogT -= dt;
+  if (dogT <= 0) { dogT = 1.2; if (!night && dogs.length < dogWant && !metro.riding()) spawnDog(); }
+  const v = player.veh, D = drive, fast = v && D && Math.abs(D.speed) > 5;
+  for (let i = dogs.length - 1; i >= 0; i--) {
+    const dg = dogs[i], a = ai.agent(dg.aid);
+    if (!a) { removeDog(i); continue; }
+    const d = dg.d = Math.hypot(a.x - player.x, a.z - player.z);
+    if (d > 180) { removeDog(i); continue; }
+    if (night && a.state !== 'flee' && d > 35 && (dg.leaveT -= dt) <= 0) { removeDog(i); continue; } // slipped away for the night
+    if (fast && Math.hypot(a.x - v.x, a.z - v.z) < 6 && Math.abs((v.y || 0) - a.y) < 2) ai.scare(dg.aid, v.x, v.z, 3);
+    dg.g.position.set(a.x, a.y, a.z); dg.g.rotation.y = a.yaw;
+    if (dg.ch && d < 90) {
+      const sp = Math.hypot(a.vx, a.vz), pose = dogPose(dg, a, sp, dt);
+      dg.ch.play(pose, 0.3, pose === 'Walk' ? clamp(sp / 1.4, 0.6, 1.4) : pose === 'Trot' ? clamp(sp / 3, 0.7, 1.4) : pose === 'Run' ? clamp(sp / 6, 0.7, 1.3) : 1);
+      dg.ch.update(dt);
+    }
+  }
+}
+
+// ================================================================ driving
+let drive = null; // { v, g, wheels, speed, steer, heads, tails, horn }
+const camState = { yaw: 0, pitch: 0.18, pos: new THREE.Vector3() };
+function makeDriven(v) {
+  const m = MOD[v.t], g = new THREE.Group();
+  const paint = new THREE.Mesh(m.paint, paintMat(v.t, v.color));
+  g.add(new THREE.Mesh(new THREE.PlaneGeometry(VT[v.t].hl * 2 + 0.6, VT[v.t].hw * 2 + 0.7).rotateX(-Math.PI / 2).translate(0, 0.21, 0), blobMat));
+  const trim = new THREE.Mesh(m.trim, new THREE.MeshPhongMaterial({ vertexColors: true, shininess: 70, specular: 0x555555 }));
+  paint.castShadow = trim.castShadow = true; g.add(paint, trim);
+  if (m.plates) g.add(new THREE.Mesh(m.plates, new THREE.MeshLambertMaterial({ map: plateTexture() })));
+  const wmat = new THREE.MeshPhongMaterial({ vertexColors: true, shininess: 40 }), wheels = [];
+  m.wheelPos.forEach(([x, y, z], i) => {
+    const pivot = new THREE.Group(); pivot.position.set(x, y, z);
+    const w = new THREE.Mesh(m.wheel, wmat); w.castShadow = true; if (z < 0) w.rotation.y = Math.PI;
+    const spin = new THREE.Group(); spin.add(w); pivot.add(spin); g.add(pivot);
+    wheels.push({ pivot, spin, front: i < m.steerWheels, flip: z < 0 ? -1 : 1 });
+  });
+  const heads = m.lights.head.map(([x, y, z]) => { const l = new THREE.SpotLight(0xfff4dc, 0, 70, 0.5, 0.45, 1); l.position.set(x, y, z); l.target.position.set(x + 10, 0, z); g.add(l, l.target); return l; });
+  const tails = m.lights.tail.map(([x, y, z]) => { const b = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.12, 0.3), new THREE.MeshBasicMaterial({ color: 0x400000 })); b.position.set(x, y, z); g.add(b); return b; });
+  g.position.set(v.x, 0, v.z); g.rotation.y = v.a; scene.add(g);
+  const interior = new THREE.Group(); g.add(interior);
+  if (v.t === 'sedan') { // dashboard, steering wheel, pillars and seats for the driver's-seat view
+    const im = hex => new THREE.MeshLambertMaterial({ color: hex }), part = (geo, hex, x, y, z, rx = 0, ry = 0, rz = 0) => { const m = new THREE.Mesh(geo, im(hex)); m.position.set(x, y, z); m.rotation.set(rx, ry, rz); interior.add(m); return m; };
+    part(new THREE.BoxGeometry(0.45, 0.22, 1.5), 0x2a2a2e, 0.74, 0.9, 0);
+    part(new THREE.BoxGeometry(0.16, 0.09, 0.46), 0x1d1d20, 0.56, 1.04, 0.36);
+    part(new THREE.TorusGeometry(0.17, 0.022, 8, 26), 0x141416, 0.5, 0.97, 0.36, 0, Math.PI / 2, 0);
+    part(new THREE.CylinderGeometry(0.03, 0.03, 0.25, 8), 0x141416, 0.62, 0.94, 0.36, 0, 0, Math.PI / 2 - 0.4);
+    part(new THREE.BoxGeometry(1.3, 0.03, 1.25), 0xcfc8b8, -0.35, 1.43, 0);
+    for (const sd of [-1, 1]) {
+      part(new THREE.BoxGeometry(0.944, 0.07, 0.07), 0xe8e8e4, 0.535, 1.205, sd * 0.66, 0, 0, Math.atan2(0.45, -0.83));
+      part(new THREE.BoxGeometry(0.08, 0.5, 0.06), 0x1a1a1c, -0.28, 1.18, sd * 0.7);
+      part(new THREE.BoxGeometry(0.5, 0.12, 0.5), 0x3b3b40, -0.35, 0.72, sd * 0.36);
+      part(new THREE.BoxGeometry(0.1, 0.62, 0.5), 0x3b3b40, -0.62, 1.0, sd * 0.36, 0, 0, 0.15);
+    }
+    part(new THREE.BoxGeometry(0.04, 0.06, 0.22), 0x111111, 0.2, 1.36, 0);
+  }
+  interior.visible = !game.tp;
+  return { v, g, wheels, speed: 0, steer: 0, heads, tails, lightsOn: false, stallMsg: 0, interior };
+}
+function nearestVehicle(maxD) {
+  let best = null, bd = maxD;
+  gQuery(vehGrid, player.x, player.z, 10, i => {
+    const v = veh[i]; if (VT[v.t].static) return;
+    const p = { x: player.x, z: player.z }, T = VT[v.t], c = Math.cos(v.a), s = Math.sin(v.a), dx = p.x - v.x, dz = p.z - v.z;
+    const lx = dx * c - dz * s, lz = dx * s + dz * c, d = Math.hypot(Math.max(0, Math.abs(lx) - T.hl), Math.max(0, Math.abs(lz) - T.hw));
+    if (d < bd) { bd = d; best = v; }
+  });
+  return best;
+}
+function enterVehicle(v) {
+  gDel(vehGrid, v.id, v.x, v.z); v.driven = true; v.moved = true; player.veh = v;
+  if (physParked.delete(v.id)) phys.removeParked(v.id);
+  drive = makeDriven(v); batMesh.visible = false; camState.yaw = 0;
+  v.pitch = v.roll = 0; drive.pv = phys.createVehicle(v.t, { x: v.x, y: v.y || 0, z: v.z, a: v.a });
+  drive.dry = { x: v.x, y: v.y || 0, z: v.z, a: v.a };
+  camState.pos.set(v.x - Math.cos(v.a) * 6, 3, v.z + Math.sin(v.a) * 6);
+  const T = VT[v.t];
+  say(v.t === 'rick' ? t('You climb on the rickshaw. Pedalling uses stamina. H rings the bell.') : t('{name}: fuel {f}%. H for the horn, T for headlights, R uses a fuel can.', { name: vehName(v), f: Math.round(v.fuel) }));
+  refreshVehicles(player.x, player.z);
+}
+function exitVehicle() {
+  const v = player.veh, T = VT[v.t];
+  if (Math.abs(drive.speed) > 3) return say(t('Slow down before getting out.'));
+  { const q = drive.pv.pose(); v.x = q.x; v.y = q.y; v.z = q.z; v.a = q.a; v.pitch = q.pitch; v.roll = q.roll; } // where physics left it (decks too)
+  const c = Math.cos(v.a), s = Math.sin(v.a), sx = s, sz = c; // +side = right of travel: driver's side in a right-hand-drive car
+  let spot = null;
+  const vy = v.y || 0;
+  for (const [ox, oz] of [[sx, sz], [-sx, -sz]]) { const p = { x: v.x + ox * (T.hw + 0.8), z: v.z + oz * (T.hw + 0.8) }; if ((vy > 3 || !insideBuilding(p.x, p.z)) && Math.abs(groundAt(p.x, p.z, vy) - vy) < 0.8) { spot = p; break; } }
+  if (!spot) spot = { x: v.x - c * (T.hl + 1), z: v.z + s * (T.hl + 1) };
+  scene.remove(drive.g); drive.g.traverse(o => { if (o.isLight) o.dispose?.(); }); drive.pv.destroy();
+  v.driven = false; gAdd(vehGrid, v.id, v.x, v.z); player.veh = null; drive = null;
+  if (parkedOK(v)) { phys.addParked(v.id, v.t, v.x, v.y || 0, v.z, v.a); physParked.add(v.id); }
+  const p = { x: spot.x, z: spot.z, y: groundAt(spot.x, spot.z, vy) }; collideAll(p, player.r); // nudged clear of the car, walls and kerbs
+  placePlayer(p.x, groundAt(p.x, p.z, vy), p.z); player.yaw = v.a - Math.PI / 2; batMesh.visible = true;
+  refreshVehicles(player.x, player.z);
+}
+const _p1 = { x: 0, z: 0 }, _p2 = { x: 0, z: 0 }, DIN = { throttle: 0, brake: 0, steer: 0, handbrake: false, speedScale: 1 };
+// crashes and hard landings of the driven vehicle (dv = velocity change in m/s; same thresholds as the old model)
+let crashCD = 0;
+phys.onImpact(e => {
+  if (!drive || e.veh !== drive.pv) return;
+  const sedan = drive.v.t === 'sedan';
+  if (e.kind === 'land') { if (e.dv > 9) { sfx('crash'); S.hp -= (e.dv - 9) * (sedan ? 2 : 4); hurtT = 0.6; } return; }
+  if (e.kind === 'prop') return;
+  if (e.dv > 4 && crashCD <= 0) { sfx('crash'); crashCD = 0.3; }
+  if (e.dv > 10) { S.hp -= (e.dv - 10) * (sedan ? 0.8 : 2); hurtT = 0.4; }
+});
+// before phys.step: fuel, flood, stall and stamina decide what reaches the physics vehicle
+function driveInput(dt) {
+  const v = player.veh, T = VT[v.t], D = drive;
+  const thr = Math.max(keys.KeyW ? 1 : 0, GP.throttle), brk = Math.max(keys.KeyS ? 1 : 0, GP.brake), st = clamp((keys.KeyA ? 1 : 0) - (keys.KeyD ? 1 : 0) - GP.mx, -1, 1);
+  let power = thr, scale = (v.t === 'rick' && perk('rickshaw') ? 1.25 : 1) * (1 - Math.min(0.7, weather.flood * 1.1));
+  const flooded = weather.flood > T.flood && (v.y || 0) < 1, noFuel = T.fuelUse > 0 && v.fuel <= 0;
+  if (v.t === 'rick') { if (thr) S.stam = Math.max(0, S.stam - (perk('rickshaw') ? 3.5 : 7) * dt); if (S.stam <= 0) { power *= 0.35; scale *= 0.5; } }
+  if (flooded || noFuel) { power = 0; if (thr && D.stallMsg <= 0) { say(t(flooded ? 'The engine is flooded. Wait for the water to drop, or take a rickshaw.' : 'Out of fuel. Use a fuel can (R) or walk.')); D.stallMsg = 6; } }
+  D.stallMsg -= dt; D.power = power; D.brk = brk; D.thr = thr;
+  DIN.throttle = power; DIN.brake = brk && (D.speed > 0.3 || !(flooded || noFuel)) ? 1 : 0; // stalled: brakes, but no reverse
+  DIN.steer = st; DIN.handbrake = !!keys.Space; DIN.speedScale = scale;
+  D.pv.setInput(DIN);
+}
+// after phys.step: pose, lake check, fuel, visuals, camera
+function updateDriving(dt, day) {
+  const v = player.veh, T = VT[v.t], D = drive, q = D.pv.pose();
+  v.x = q.x; v.y = q.y; v.z = q.z; v.a = q.a; D.speed = q.speed; D.steer = q.wheels[0].steer;
+  const brk = D.brk, thr = D.thr, fx = Math.cos(v.a), fz = -Math.sin(v.a), off = T.hl - T.hw;
+  _p1.x = v.x + fx * off; _p1.z = v.z + fz * off; _p2.x = v.x - fx * off; _p2.z = v.z - fz * off;
+  if (v.y < 1 && (inWater(_p1.x, _p1.z) || inWater(_p2.x, _p2.z))) { // lakes: back to the last dry spot
+    const w = D.dry; D.pv.teleport(w.x, w.y, w.z, w.a); v.x = w.x; v.y = w.y; v.z = w.z; v.a = w.a;
+    if (Math.abs(D.speed) > 1) say(t('Too deep to drive into the lake.')); D.speed = 0;
+  } else if (q.grounded) { const w = D.dry; w.x = v.x; w.y = v.y; w.z = v.z; w.a = v.a; }
+  if (v.y < 1.5) { props.pushFrom(_p1.x, _p1.z, T.hw, fx * D.speed, fz * D.speed); props.pushFrom(_p2.x, _p2.z, T.hw, fx * D.speed, fz * D.speed); } // cones, barriers
+  if (T.fuelUse) v.fuel = Math.max(0, v.fuel - Math.abs(D.speed) / T.max * T.fuelUse * (perk('mechanic') ? 0.6 : 1) * dt * (D.power ? 1 : 0.25));
+  // visuals: the full physics pose (pitch and roll), wheels on their suspension
+  D.g.position.set(q.x, q.y, q.z); D.g.quaternion.set(q.q.x, q.q.y, q.q.z, q.q.w);
+  for (let i = 0; i < D.wheels.length; i++) { const w = D.wheels[i], W = q.wheels[i]; if (!W) continue; w.pivot.position.y = W.y; if (w.front) w.pivot.rotation.y = W.steer; w.spin.rotation.z = W.spin; }
+  const night = 1 - day;
+  for (const h of D.heads) h.intensity = D.lightsOn ? 6 : 0;
+  for (const t of D.tails) t.material.color.setHex(brk && D.speed > 0.3 ? 0xff2020 : (D.lightsOn || night > 0.5) ? 0x9a0a0a : 0x400000);
+  player.x = v.x; player.z = v.z; player.y = v.y;
+  // camera: driver's seat (first person) or chase (third person)
+  camState.yaw *= 1 - Math.min(1, (thr ? 1.5 : 0.3) * dt);
+  if (!game.tp) {
+    const [lx, ly, lz] = { sedan: [-0.15, 1.2, 0.36], cng: [0.35, 1.5, 0], rick: [0.1, 1.85, 0] }[v.t];
+    camera.position.copy(_v.set(lx, ly, lz).applyQuaternion(D.g.quaternion).add(D.g.position)); // the seat, tilted with the body
+    camera.rotation.set(clamp(camState.pitch - 0.18, -0.6, 0.5) + q.pitch, v.a - Math.PI / 2 + camState.yaw, 0);
+    camState.pos.copy(camera.position);
+    return;
+  }
+  const ca = v.a + Math.PI + camState.yaw, [dist, h] = T.cam;
+  let want = null;
+  for (let d = dist; d >= 2; d -= 1) { const cx = v.x + Math.cos(ca) * d, cz = v.z - Math.sin(ca) * d; if (!insideBuilding(cx, cz)) { want = _v.set(cx, h + camState.pitch * 4 + v.y, cz); break; } }
+  if (!want) want = _v.set(v.x, h + 2 + v.y, v.z);
+  camState.pos.lerp(want, 1 - Math.exp(-7 * dt));
+  camera.position.copy(camState.pos); camera.lookAt(v.x, 1.1 + v.y, v.z);
+}
+
+// ================================================================ audio (synthesised)
+let AC = null, drone = null, rainGain = null, rainBP = null, engine = null;
+function audioInit() {
+  try {
+    AC = AC || new AudioContext(); AC.resume();
+    if (drone) return;
+    const o = AC.createOscillator(), o2 = AC.createOscillator(), g = AC.createGain(), f = AC.createBiquadFilter();
+    o.frequency.value = 55; o2.frequency.value = 58.5; o.type = o2.type = 'sawtooth'; f.type = 'lowpass'; f.frequency.value = 180;
+    g.gain.value = 0; o.connect(f); o2.connect(f); f.connect(g); g.connect(AC.destination); o.start(); o2.start(); drone = g;
+    const buf = AC.createBuffer(1, AC.sampleRate * 2, AC.sampleRate), d = buf.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    noiseBuf = buf;
+    const src = AC.createBufferSource(); src.buffer = buf; src.loop = true;
+    const bp = rainBP = AC.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 1400; bp.Q.value = 0.4;
+    rainGain = AC.createGain(); rainGain.gain.value = 0; src.connect(bp); bp.connect(rainGain); rainGain.connect(AC.destination); src.start();
+    const eo = AC.createOscillator(), ef = AC.createBiquadFilter(), eg = AC.createGain();
+    eo.type = 'sawtooth'; eo.frequency.value = 40; ef.type = 'lowpass'; ef.frequency.value = 300; eg.gain.value = 0;
+    eo.connect(ef); ef.connect(eg); eg.connect(AC.destination); eo.start(); engine = { o: eo, g: eg };
+    loadSamples();
+  } catch { AC = null; }
+}
+// recorded sounds (CC0 Freesound previews, assets/sounds/); the synthesised versions play until they have loaded
+const SND = {}, SND_FILES = ['horn_car', 'horn_beep', 'horn_bus', 'bell_rickshaw', 'crows', 'rain_loop', 'dog_bark']; // traffic_ambience is not used: the city is empty now
+let trafficGain = null;
+function loadSamples() {
+  for (const n of SND_FILES) fetch(`assets/sounds/${n}.mp3`).then(r => r.ok ? r.arrayBuffer() : Promise.reject(r.status)).then(b => AC.decodeAudioData(b)).then(buf => {
+    SND[n] = buf;
+    if (n === 'rain_loop') { rainBP.disconnect(); loopInto(buf, rainGain, 1); } // swap the filtered noise for real rain
+    if (n === 'traffic_ambience') { trafficGain = AC.createGain(); trafficGain.gain.value = 0; trafficGain.connect(AC.destination); loopInto(buf, trafficGain, 1); }
+  }).catch(e => console.warn(`sound ${n} unavailable`, e));
+}
+function loopInto(buf, dest, rate) { const s = AC.createBufferSource(); s.buffer = buf; s.loop = true; s.playbackRate.value = rate; s.connect(dest); s.start(0, Math.random() * buf.duration); }
+function playSnd(n, gain, rate = 1, delay = 0) {
+  const buf = SND[n]; if (!AC || !buf) return false;
+  const s = AC.createBufferSource(), g = AC.createGain(); s.buffer = buf; s.playbackRate.value = rate; g.gain.value = gain;
+  s.connect(g); g.connect(AC.destination); s.start(AC.currentTime + delay); return true;
+}
+// the emptied city (soundscape.js): wind, the few survivors far off by day; howls, whispers and the Nishi calling your
+// name at night; the tanpura and bansuri tune (N toggles it)
+const scape = createSoundscape({ getAC: () => AC, playSnd, SND });
+const SCS = { day: 1, rain: 0, playerName: '', nishiDir: null, onCall: n => say(t('From the dark, someone calls your name: "{n}... {n}..." Do not answer.', { n })) }, _nd = { x: 0, z: 0 };
+function updateAmbience(dt, dayRaw) {
+  if (!AC) return;
+  SCS.day = dayRaw; SCS.rain = weather.rain; SCS.playerName = game.char ? game.char.name : '';
+  // the nearest Nishi still lurking out of reach, as a stereo position (-1 left .. 1 right of where you look)
+  let best = null, bd = 120;
+  for (const e of enemies) { const d = Math.hypot(e.x - player.x, e.z - player.z); if (d > 18 && d < bd) { bd = d; best = e; } }
+  if (best) { const yaw = player.veh ? (player.veh.a - Math.PI / 2 + camState.yaw) : player.yaw, rx = Math.cos(yaw), rz = -Math.sin(yaw); _nd.x = ((best.x - player.x) * rx + (best.z - player.z) * rz) / bd; SCS.nishiDir = _nd; } else SCS.nishiDir = null;
+  scape.update(dt, SCS);
+}
+let noiseBuf = null;
+function noiseBurst(dur, freq, gain, delay = 0) {
+  if (!AC || !noiseBuf) return;
+  const t = AC.currentTime + delay, s = AC.createBufferSource(), f = AC.createBiquadFilter(), g = AC.createGain();
+  s.buffer = noiseBuf; f.type = 'lowpass'; f.frequency.value = freq; g.gain.setValueAtTime(gain, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  s.connect(f); f.connect(g); g.connect(AC.destination); s.start(t); s.stop(t + dur + 0.05);
+}
+function tone(f0, f1, dur, type, gain, delay = 0) {
+  if (!AC) return;
+  const t = AC.currentTime + delay, g = AC.createGain(), o = AC.createOscillator();
+  o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + dur);
+  g.gain.setValueAtTime(gain, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  o.connect(g); g.connect(AC.destination); o.start(t); o.stop(t + dur + 0.02);
+}
+function sfx(type) {
+  try { if (type === 'hurt' || type === 'die') pad.rumble(0.8, 0.5, type === 'die' ? 600 : 220); else if (type === 'crash') pad.rumble(1, 0.7, 300); else if (type === 'hit') pad.rumble(0.3, 0.5, 90); } catch { /* controller not set up yet */ }
+  if (!AC) return;
+  if (type === 'swing') tone(320, 120, 0.12, 'triangle', 0.08);
+  else if (type === 'hit') tone(140, 50, 0.2, 'square', 0.18);
+  else if (type === 'pick') tone(600, 900, 0.12, 'sine', 0.12);
+  else if (type === 'hurt') tone(200, 70, 0.3, 'sawtooth', 0.15);
+  else if (type === 'die') tone(300, 40, 0.8, 'sawtooth', 0.2);
+  else if (type === 'crash') { noiseBurst(0.4, 900, 0.5); tone(90, 40, 0.3, 'square', 0.25); }
+  else if (type === 'thunder') noiseBurst(2.2, 160, 0.9, rand(0.3, 1.6));
+  else if (type === 'horn') { if (!playSnd(player.veh?.t === 'cng' ? 'horn_beep' : 'horn_car', 0.35)) { tone(415, 405, 0.45, 'square', 0.07); tone(523, 515, 0.45, 'square', 0.06); } }
+  else if (type === 'bell') { if (!playSnd('bell_rickshaw', 0.4)) { tone(2100, 2000, 0.18, 'sine', 0.12); tone(2100, 2000, 0.25, 'sine', 0.12, 0.2); } }
+}
+
+// ================================================================ HUD
+function say(msg) {
+  const d = document.createElement('div'); d.textContent = msg; $('log').append(d);
+  setTimeout(() => d.remove(), 7000); while ($('log').children.length > 5) $('log').firstChild.remove();
+}
+function talk(who, text) {
+  $('talkN').textContent = who; $('talkT').textContent = text; $('talk').style.display = 'block'; talkAt = { x: player.x, z: player.z };
+  const n = Object.values(npcObjs).find(q => npcName(q) === who); if (n) { voices.say(n.id, text); barkState(n).next = Math.max(barkState(n).next, playT + 25); }
+}
+// survivors talk (voices.js) and speak up on their own (survivor_lines.js): a greeting when you walk up, then a line
+// every 20-35 s while you stay close, picked by context: your health, your vehicle, rain, night, what you owe them
+const voices = createVoices({ getAC: () => AC, getLang: () => lang, VOICES });
+const barks = new Map();
+const barkState = n => { let b = barks.get(n.id); if (!b) barks.set(n.id, b = { near: false, greetAt: -1e9, next: 0, hurtAt: -1e9, last: '' }); return b; };
+function updateBarks() {
+  if (!AC || game.dead || metro.riding()) return;
+  let n = null, d = 12;
+  for (const q of Object.values(npcObjs)) { const dq = Math.hypot(q.x - player.x, q.z - player.z); if (dq < d) { d = dq; n = q; } }
+  for (const q of Object.values(npcObjs)) if (q !== n && Math.hypot(q.x - player.x, q.z - player.z) > 22) barkState(q).near = false;
+  if (!n || !LINES[n.id]) return;
+  const b = barkState(n), L = LINES[n.id], night = dayNow < 0.15;
+  const choose = cat => { const pool = L[cat].filter(x => x.en !== b.last); const x = pool[(Math.random() * pool.length) | 0] || L[cat][0]; b.last = x.en; return { x, key: cat + L[cat].indexOf(x) }; };
+  let cat = null;
+  if (!b.near && d < 9) { b.near = true; if (playT - b.greetAt > 90) { cat = night ? 'greetNight' : 'greet'; b.greetAt = playT; } b.next = playT + 6; }
+  else if (b.near && d < 10 && playT > b.next && !voices.speaking() && $('talk').style.display === 'none') {
+    const owes = game.qa && QUESTS[game.q] && QUESTS[game.q].npc === n.id;
+    if (S.hp < 35 && playT - b.hurtAt > 60) { cat = 'hurt'; b.hurtAt = playT; }
+    else { const opts = ['idle', 'idle']; if (player.veh) opts.push('vehicle'); if (weather.rain > 0.4) opts.push('rain', 'rain'); if (night) opts.push('night'); if (owes) opts.push('quest', 'quest'); cat = opts[(Math.random() * opts.length) | 0]; }
+    b.next = playT + 20 + Math.random() * 15;
+  }
+  if (!cat) return;
+  const { x, key } = choose(cat), line = pick(x.en, x.bn);
+  say(`${npcName(n)}: ${line}`);
+  voices.say(n.id, line, { key, gain: clamp(1 - d / 14, 0.3, 1) });
+}
+let talkAt = null;
+function renderInv() {
+  $('inv').innerHTML = [['1', 'Food', inv.food], ['2', 'Water', inv.water], ['3', 'Medkit', inv.med], ['R', 'Fuel can', inv.fuel], ['', 'Scrap', inv.scrap], ['', game.bat > 1 ? 'Nail bat' : 'Cricket bat', '']]
+    .map(([k, n, v]) => `<span class="slot">${k ? `<kbd>${k}</kbd>` : ''}${t(n)}${v !== '' ? ' ×' + digits(v) : ''}</span>`).join('');
+}
+const areaLabels = M.labels.filter(l => l[2] !== 'road');
+function placeName() {
+  let best = null, bd = 1e18;
+  for (const l of areaLabels) { const d = (l[0] - player.x) ** 2 + (l[1] - player.z) ** 2, w = l[2] === 'area' ? d : d * 2.2; if (w < bd) { bd = w; best = l; } }
+  return best ? pick(best[3], best[4]) : pick('Dhaka', 'ঢাকা');
+}
+function objective() {
+  if (game.won) return null;
+  if (game.q >= QUESTS.length) return { text: t('Reach Sadarghat launch terminal between 5 and 7 AM'), x: GHAT.x, z: GHAT.z };
+  const Q = QUESTS[game.q], n = npcObjs[Q.npc];
+  if (!game.qa) return { text: t('Find {name} ({role})', { name: npcName(n), role: pick(n.role, n.roleBn) }), x: n.x, z: n.z };
+  if (Q.need.bring === 'peacock') {
+    const near = Math.hypot(peacock.x - n.x, peacock.z - n.z) < 12;
+    return near ? { text: t('Talk to Babul: his rickshaw is back'), x: n.x, z: n.z } : { text: pick(Q.goal, Q.goalBn), x: peacock.x, z: peacock.z };
+  }
+  const [it, k] = Object.entries(Q.need)[0];
+  return { text: t('{goal} (have {have}/{need})', { goal: pick(Q.goal, Q.goalBn), have: inv[it], need: k }), x: n.x, z: n.z };
+}
+
+// city map (citymap.js): minimap, full-screen map with search, and the street-name chip; created in the start section
+const miniCtx = $('mini').getContext('2d'); let miniZ = 1;
+function hexCss(h) { return '#' + h.toString(16).padStart(6, '0'); }
+
+// ================================================================ input
+const keys = {}; let locked = false, dragLook = false, lockWorked = false;
+// controllers (gamepad.js): buttons arrive as the same key events, sticks and triggers as analogue values in pad.state
+const pad = createGamepad({
+  onConnect: () => say(t('Controller connected. Left stick walk, right stick look, RT attack or throttle, B use, X vehicle, Start pause.')),
+  onDisconnect: () => say(t('Controller disconnected.')),
+});
+const GP = pad.state;
+const padScreen = () => game.dead ? 'dead' : $('create').style.display !== 'none' ? 'create' : $('start').style.display !== 'none' ? 'start' : game.paused ? 'pause' : cityMap.isOpen() ? 'map' : 'game';
+const padCtx = {
+  screen: 'game', inVehicle: false,
+  swing: () => { if (!player.veh && !metro.riding()) swing(); },
+  pause: () => pause(true),
+  press: which => {
+    const click = id => { const el = $(id); if (el && !el.disabled && el.offsetParent !== null) { el.click(); return true; } return false; };
+    if (which === 'start') click('cont') || click('go');
+    else if (which === 'create') click('cStart');
+    else if (which === 'back') click('cBack');
+    else if (which === 'pause') click('resume');
+    else if (which === 'dead') click('again');
+  },
+};
+function pollPad(dt) {
+  padCtx.screen = padScreen(); padCtx.inVehicle = !!player.veh;
+  pad.poll(padCtx);
+  if (!GP.active || padCtx.screen !== 'game') return;
+  if (player.veh) { camState.yaw -= GP.lookX * 2.4 * dt; camState.pitch = clamp(camState.pitch - GP.lookY * 1.2 * dt, -0.3, 0.8); }
+  else { player.yaw -= GP.lookX * 2.8 * dt; player.pitch = clamp(player.pitch - GP.lookY * 2 * dt, -1.4, 1.4); }
+}
+addEventListener('keydown', e => {
+  if (e.code === 'Tab') e.preventDefault(); // Tab switches the camera, never moves focus in game
+  keys[e.code] = true;
+  if (game.dead || $('start').style.display !== 'none') return;
+  if (e.code === 'KeyM') { cityMap.toggle(); return; }
+  if (cityMap.isOpen()) return;
+  if (game.paused || e.repeat) return;
+  if (e.code === 'KeyE') interact();
+  if (e.code === 'KeyF' && metro.riding()) return;
+  if (e.code === 'KeyF') { if (player.veh) exitVehicle(); else { const v = nearestVehicle(1.8); if (v) enterVehicle(v); else say(t('No vehicle close enough. Walk right up to one.')); } }
+  if (e.code === 'Digit1') use('food'); if (e.code === 'Digit2') use('water'); if (e.code === 'Digit3') use('med');
+  if (e.code === 'KeyR') useFuel();
+  if (e.code === 'KeyC') buildBarrel();
+  if (e.code === 'KeyQ' || e.code === 'Tab') { game.tp = !game.tp; say(t(game.tp ? 'Third-person view.' : 'First-person view.')); if (drive) drive.interior.visible = !game.tp; }
+  if (e.code === 'KeyG') { setQuality((gfx + 2) % 3); fpsN = 0; fpsT = 0; tuned = true; say(t('Graphics: {q}.', { q: t(['low', 'medium', 'high'][gfx]) })); }
+  if (e.code === 'KeyN') { scape.setMusic(!scape.music); say(t(scape.music ? 'Music on.' : 'Music off.')); }
+  if (e.code === 'KeyZ') { miniZ = (miniZ + 1) % 3; say(t('Minimap zoom: {z}.', { z: t(['far', 'normal', 'close'][miniZ]) })); }
+  if (e.code === 'KeyH' && player.veh) sfx(player.veh.t === 'rick' ? 'bell' : 'horn');
+  if (e.code === 'KeyT') {
+    if (drive && drive.heads.length) { drive.lightsOn = !drive.lightsOn; say(t(drive.lightsOn ? 'Headlights on.' : 'Headlights off.')); }
+    else { torch.intensity = torch.intensity ? 0 : 3.2; say(t(torch.intensity ? 'Torch on.' : 'Torch off.')); }
+  }
+  if (e.code === 'KeyV') { if (game.bat > 1) say(t('Your bat is already studded with nails.')); else if (inv.scrap < (perk('mechanic') ? 3 : 5)) say(t('Upgrading the bat needs {c} scrap.', { c: perk('mechanic') ? 3 : 5 })); else { inv.scrap -= perk('mechanic') ? 3 : 5; game.bat = 2; batMesh.children[1].material.color.setHex(0x8f8f95); renderInv(); say(t('Nail bat ready: hits twice as hard.')); sfx('pick'); } }
+});
+addEventListener('keyup', e => { keys[e.code] = false; });
+addEventListener('mousemove', e => {
+  if (!(locked || dragLook) || game.paused || cityMap.isOpen()) return;
+  if (player.veh) { camState.yaw -= e.movementX * 0.003; camState.pitch = clamp(camState.pitch - e.movementY * 0.002, -0.3, 0.8); return; }
+  player.yaw -= e.movementX * 0.0022; player.pitch = clamp(player.pitch - e.movementY * 0.0022, -1.4, 1.4);
+});
+$('c').addEventListener('mousedown', e => {
+  if (game.paused || game.dead) return;
+  if (e.button === 2) { dragLook = true; return; }
+  if (e.button === 0) { if (!locked) tryLock(); if (!player.veh) swing(); }
+});
+addEventListener('mouseup', e => { if (e.button === 2) dragLook = false; });
+addEventListener('contextmenu', e => e.preventDefault());
+document.addEventListener('pointerlockchange', () => {
+  locked = document.pointerLockElement === $('c');
+  if (!locked && !game.dead && !game.paused && !cityMap.isOpen() && lockWorked) pause(true);
+});
+function tryLock() { try { const p = $('c').requestPointerLock(); lockWorked = true; if (p && p.catch) p.catch(() => { lockWorked = false; }); } catch { lockWorked = false; } }
+function pause(on) { game.paused = on; $('pause').style.display = on ? 'grid' : 'none'; if (on) saveGame(); }
+addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
+
+// ================================================================ actions
+function nearestLoot(maxD, kind) {
+  let best = -1, bd = maxD * maxD;
+  gQuery(lootGrid, player.x, player.z, maxD, i => { const l = loot[i]; if (!lootLive(l) || (l.empty > 0 && !kind) || (kind && l.k !== kind)) return; const d = (l.x - player.x) ** 2 + (l.z - player.z) ** 2; if (d < bd) { bd = d; best = i; } });
+  return best;
+}
+function nearestNpc(maxD) { let best = null, bd = maxD; for (const n of Object.values(npcObjs)) { const d = Math.hypot(n.x - player.x, n.z - player.z); if (d < bd) { bd = d; best = n; } } return best; }
+const TABLE = { f: ['food', 'food', 'water', 'food', null], w: ['water', 'water', 'water', 'food'], m: ['med', 'med', 'water', null], s: ['scrap', 'scrap', 'scrap', 'scrap', null], g: ['scrap', 'food', 'water', 'scrap', null, null], p: ['fuel', 'fuel', 'water', null] };
+const NICE = { food: 'food (muri, bread, bananas)', water: 'a water bottle', med: 'a medkit', scrap: 'scrap', fuel: 'a fuel can' };
+const listItems = o => Object.entries(o).map(([k, v]) => t('{n} ' + ({ food: 'food', water: 'water', med: 'medkit', scrap: 'scrap', fuel: 'fuel can' }[k] + (v > 1 && (k === 'med' || k === 'fuel') ? 's' : '')), { n: v })).join(', ');
+const npcName = n => pick(n.name, n.nameBn);
+function interact() {
+  const mp = !player.veh && metro.prompt(player.x, player.z, player.y);
+  if (mp) { const r = metro.interact(mp.id); if (r) { if (r.msg) say(r.msg); if (r.ride === false) placePlayer(r.x, r.y, r.z); if (r.ride === true) { const rp = metro.riderPose(); if (rp) { player.yaw = rp.yaw; player.pitch = 0; } } } return; }
+  const n = nearestNpc(player.veh ? 6 : 3.2);
+  if (n) return talkTo(n);
+  if (player.veh) {
+    const T = VT[player.veh.t];
+    if (T.fuelUse && nearestLoot(14, 'p') >= 0) { player.veh.fuel = 100; say(t('Filled the tank at the fuel station. 100%.')); sfx('pick'); return; }
+    return say(t('Get out (F) to search shops.'));
+  }
+  const i = nearestLoot(2.6); let sp;
+  if (i >= 0) {
+    const l = loot[i], tb = TABLE[l.k], got = {};
+    for (let k = 0; k < (l.k === 's' ? 3 : 2); k++) { const it = tb[Math.floor(Math.random() * tb.length)]; if (it) { inv[it]++; got[it] = (got[it] || 0) + 1; } }
+    const where = shopName(l);
+    say(Object.keys(got).length ? t('{where}: found {items}.', { where, items: Object.entries(got).map(([k, v]) => (v > 1 ? digits(v) + '× ' : '') + t(NICE[k])).join(', ') }) : t('{where}: already picked clean.', { where }));
+    l.empty = DAY_SECONDS * 1.5; setCrate(i); crates.instanceMatrix.needsUpdate = true; renderInv(); sfx('pick');
+  } else if ((sp = props.prompt(player.x, player.z))) {
+    const r = props.interact(sp.id);
+    if (r.stamina) { S.stam = Math.min(100, S.stam + r.stamina); game.teaT = 90; }
+    if (r.water) S.water = Math.min(100, S.water + r.water);
+    if (r.hp) S.hp = Math.min(100, S.hp + r.hp);
+    if (r.msg) say(r.msg); if (r.stamina) sfx('pick');
+  } else if (player.y < 1 && (inWater(player.x, player.z) || weather.flood > 0.3)) {
+    S.water = Math.min(100, S.water + 25); S.hp -= 8; say(t(weather.flood > 0.3 ? 'You drink the flood water. It tastes of the drains.' : 'You drink lake water. Thirst eases, but your stomach turns.')); sfx('hurt');
+  }
+}
+function talkTo(n) {
+  if (n.id === 'ayesha') {
+    if (game.ayeshaT > 0) return talk(npcName(n), t('The oven is still cooling. Come back later, and stay off the main roads at night.'));
+    if (inv.water >= 2) { inv.water -= 2; inv.food += 2; game.ayeshaT = DAY_SECONDS / 2; renderInv(); sfx('pick'); return talk(npcName(n), t('Bless you. Here, two bakarkhani from my oven, the best in Lalbagh. Come back after a while and I will bake more.')); }
+    return talk(npcName(n), t('Old Dhaka never sleeps, and now it never wakes. Bring me 2 water and I will bake you bakarkhani.'));
+  }
+  const qi = QUESTS.findIndex(q => q.npc === n.id);
+  if (qi < game.q) return talk(npcName(n), t(qi === 0 ? 'Chai is cold, but you are always welcome here.' : 'Stay safe out there. The Nishi hate fire.'));
+  if (qi > game.q) return talk(npcName(n), t('I do not know you. Stay near the fire, the Nishi come at dusk.'));
+  const Q = QUESTS[qi];
+  if (!game.qa) { game.qa = true; talk(npcName(n), pick(Q.intro, Q.introBn)); return; }
+  let ok;
+  if (Q.need.bring === 'peacock') ok = Math.hypot(peacock.x - n.x, peacock.z - n.z) < 12;
+  else ok = Object.entries(Q.need).every(([k, v]) => inv[k] >= v);
+  if (!ok) return talk(npcName(n), Q.need.bring ? t('My peacock rickshaw is still out there. Follow the gold light.') : t('I still need {need}. You have {have}.', { need: listItems(Q.need), have: Object.keys(Q.need).map(k => digits(inv[k])).join(', ') }));
+  if (!Q.need.bring) for (const [k, v] of Object.entries(Q.need)) inv[k] -= v;
+  for (const [k, v] of Object.entries(Q.reward)) inv[k] += v;
+  game.q++; game.qa = false; renderInv(); sfx('pick'); saveGame();
+  talk(npcName(n), t('{done}  (Reward: {r}.)', { done: pick(Q.done, Q.doneBn), r: listItems(Q.reward) }));
+  say(game.q < QUESTS.length ? t('New lead: {name}.', { name: npcName(NPCS[QUESTS[game.q].npc]) }) : t('Final goal: Sadarghat, at dawn.'));
+}
+function use(it) {
+  if (!inv[it]) return say(t({ food: 'No food left. Search food stalls (orange).', water: 'No water left. Check water points (blue), or stand in the rain.', med: 'No medkits. Pharmacies are pink.' }[it]));
+  inv[it]--;
+  if (it === 'food') S.food = Math.min(100, S.food + 35);
+  if (it === 'water') S.water = Math.min(100, S.water + 45);
+  if (it === 'med') S.hp = Math.min(100, S.hp + (perk('doctor') ? 80 : 50));
+  renderInv(); sfx('pick');
+}
+function useFuel() {
+  let v = player.veh || nearestVehicle(2.5);
+  if (!v || !VT[v.t].fuelUse) return say(t('Stand next to a car or CNG to use a fuel can.'));
+  if (!inv.fuel) return say(t('No fuel cans. Fuel stations (yellow) have them.'));
+  inv.fuel--; v.fuel = Math.min(100, v.fuel + 45); renderInv(); sfx('pick'); say(t('Poured in a fuel can: {f}%.', { f: Math.round(v.fuel) }));
+}
+function swing() {
+  if (swingT > 0) return; swingT = perk('cricketer') ? 0.32 : 0.45; sfx('swing'); playerChar?.once('Swing');
+  const fx = -Math.sin(player.yaw), fz = -Math.cos(player.yaw);
+  for (const e of enemies) {
+    const dx = e.x - player.x, dz = e.z - player.z, d = Math.hypot(dx, dz);
+    if (d < 2.7 && (dx * fx + dz * fz) / (d || 1) > 0.45 && e.hp > 0) {
+      e.hp -= game.bat + (perk('cricketer') ? 1 : 0); sfx('hit');
+      if (e.hp <= 0) { breakNishi(e, NISHI_KIND[e.v].killed); if (Math.random() < (e.v === 'daanob' ? 1 : .5)) { inv.scrap++; renderInv(); } }
+      else ai.nudge(e.aid, dx / (d || 1) * 2.2, dz / (d || 1) * 2.2); // knocked back along the navmesh, not through walls (a Daanob barely moves)
+    }
+  }
+}
+
+// ================================================================ rain
+const DROPS = 2600, dropOff = new Float32Array(DROPS * 3);
+for (let i = 0; i < DROPS; i++) { dropOff[i * 3] = rand(-28, 28); dropOff[i * 3 + 1] = rand(0, 22); dropOff[i * 3 + 2] = rand(-28, 28); }
+const rainGeo = new THREE.BufferGeometry(); rainGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(DROPS * 6), 3));
+const rainMat = new THREE.LineBasicMaterial({ color: 0xb8c8d8, transparent: true, opacity: 0 });
+const rainLines = new THREE.LineSegments(rainGeo, rainMat); rainLines.frustumCulled = false; scene.add(rainLines);
+const floodMesh = new THREE.Mesh(new THREE.PlaneGeometry(2400, 2400).rotateX(-Math.PI / 2), new THREE.MeshPhongMaterial({ color: 0x6d6a4c, transparent: true, opacity: 0.84, shininess: 120, specular: 0x9a9a80 }));
+floodMesh.visible = false; floodMesh.receiveShadow = true; scene.add(floodMesh);
+function updateWeather(dt, hours) {
+  const W = weather;
+  if (game.day === 1 && game.t >= 14 && !W.did1) { W.did1 = true; W.target = 0.95; W.left = 2.6; say(t('The sky turns black over Dhaka. Monsoon rain is coming.')); }
+  if (W.target === 0 && Math.random() < 0.07 * hours) { W.target = rand(0.45, 1); W.left = rand(1, 4); say(t(W.target > 0.7 ? 'Heavy monsoon rain. The streets will flood.' : 'It starts to rain.')); }
+  if (W.target > 0) { W.left -= hours; if (W.left <= 0) { W.target = 0; say(t('The rain stops. The water will drain slowly.')); } }
+  W.rain = lerp(W.rain, W.target, 1 - Math.exp(-0.4 * dt));
+  W.flood = clamp(W.flood + (W.rain > 0.45 ? 0.16 * W.rain : -0.09) * hours, 0, 0.85);
+  // drops
+  rainLines.visible = W.rain > 0.02; rainMat.opacity = W.rain * 0.45;
+  if (rainLines.visible) {
+    const a = rainGeo.attributes.position.array, cx = camera.position.x, cy = camera.position.y - 6, cz = camera.position.z;
+    for (let i = 0; i < DROPS; i++) {
+      let y = dropOff[i * 3 + 1] - 24 * dt; if (y < 0) y += 22; dropOff[i * 3 + 1] = y;
+      const x = cx + dropOff[i * 3], z = cz + dropOff[i * 3 + 2], yy = cy + y;
+      const o = i * 6; a[o] = x; a[o + 1] = yy; a[o + 2] = z; a[o + 3] = x + 0.08; a[o + 4] = yy + 0.7; a[o + 5] = z + 0.03;
+    }
+    rainGeo.attributes.position.needsUpdate = true;
+  }
+  floodMesh.visible = W.flood > 0.13;
+  floodMesh.position.set(Math.round(camera.position.x / 50) * 50, W.flood, Math.round(camera.position.z / 50) * 50);
+  if (W.rain > 0.7 && Math.random() < dt / 15) { W.flash = 0.25; sfx('thunder'); }
+  W.flash = Math.max(0, W.flash - dt);
+  if (rainGain) rainGain.gain.value = W.rain * (SND.rain_loop ? 0.5 : 0.12);
+}
+
+// ================================================================ save / load
+const SAVE_KEY = 'nishiDhakaSave1';
+// v2: the streamed world (world/) generates vehicles and crates differently, so their saved indices from v1 (dhaka.json)
+// would point at the wrong things. readSave() ignores other versions: the Continue button only shows for v2 saves.
+const SAVE_VERSION = 2;
+function saveGame() {
+  if (game.dead || game.won || $('start').style.display !== 'none') return;
+  try {
+    const data = {
+      v: SAVE_VERSION, player: { x: player.x, z: player.z, y: Math.round(player.y * 10) / 10, yaw: player.yaw }, S, inv,
+      game: { t: game.t, day: game.day, kills: game.kills, bat: game.bat, q: game.q, qa: game.qa, ayeshaT: game.ayeshaT, pins: game.pins, pin: game.pin, char: game.char, tp: game.tp },
+      weather: { rain: weather.rain, target: weather.target, left: weather.left, flood: weather.flood, did1: weather.did1 },
+      barrels: barrels.map(b => [Math.round(b.x * 10) / 10, Math.round(b.z * 10) / 10]),
+      veh: veh.filter(v => v.moved).map(v => [v.id, Math.round(v.x * 10) / 10, Math.round(v.z * 10) / 10, Math.round(v.a * 1000) / 1000, Math.round(v.fuel), Math.round((v.y || 0) * 10) / 10]),
+      loot: loot.map((l, i) => l.empty > 0 ? [i, Math.round(l.empty)] : null).filter(Boolean),
+      driving: player.veh ? player.veh.id : -1, saved: Date.now(),
+    };
+    localStorage.setItem(SAVE_KEY, JSON.stringify(data));
+  } catch { /* storage unavailable: play without saving */ }
+}
+function readSave() { try { const d = JSON.parse(localStorage.getItem(SAVE_KEY)); return d && d.v === SAVE_VERSION ? d : null; } catch { return null; } }
+function clearSave() { try { localStorage.removeItem(SAVE_KEY); } catch {} }
+function resetWorld() {
+  if (player.veh) { scene.remove(drive.g); drive.pv.destroy(); player.veh.driven = false; gAdd(vehGrid, player.veh.id, player.veh.x, player.veh.z); player.veh = null; drive = null; }
+  enemies.splice(0).forEach(e => { scene.remove(e.g); ai.removeAgent(e.aid); });
+  dogs.splice(0).forEach(dg => { scene.remove(dg.g); ai.removeAgent(dg.aid); });
+  barrels.splice(0).forEach(b => { scene.remove(b.g); if (b.light) b.light.intensity = 0; });
+  refreshSafe();
+  for (const n of Object.values(npcObjs)) { // survivors back at their stalls
+    ai.removeAgent(n.aid); n.x = n.hx; n.z = n.hz; n.g.position.set(n.hx, 0, n.hz);
+    n.aid = ai.addAgent('survivor', { x: n.hx, y: 0, z: n.hz }, { camp: { x: n.fx, z: n.fz }, home: { x: n.hx, z: n.hz } });
+  }
+  spawnT = 0; dogT = 0;
+  loot.forEach((l, i) => { l.empty = 0; setCrate(i); }); crates.instanceMatrix.needsUpdate = true;
+  batMesh.visible = true; batMesh.children[1].material.color.setHex(0xc8a06a);
+}
+function newGame(char) {
+  metro.cancelRide();
+  resetWorld();
+  Object.assign(S, { hp: 100, food: 85, water: 80, stam: 100 });
+  Object.assign(inv, { food: 1, water: 1, med: 0, scrap: 2, fuel: 0 });
+  Object.assign(player, { yaw: Math.atan2(-(npcObjs.rahim.x - spawn.x), -(npcObjs.rahim.z - spawn.z)), pitch: 0 }); placePlayer(spawn.x, 0, spawn.z);
+  game = { t: 8, day: 1, kills: 0, dead: false, paused: game.paused, bat: 1, q: 0, qa: false, ayeshaT: 0, pins: [], won: false, char: char || game.char || randomChar(), tp: game.tp };
+  rebuildPlayerModel();
+  Object.assign(weather, { rain: 0, target: 0, left: 0, flood: 0, did1: false, flash: 0 });
+  renderInv();
+}
+function loadGame(d) {
+  newGame(d.game.char);
+  Object.assign(S, d.S); Object.assign(inv, { fuel: 0, ...d.inv });
+  player.yaw = d.player.yaw; placePlayer(d.player.x, d.player.y || 0, d.player.z);
+  Object.assign(game, d.game, { dead: false, won: false, pins: d.game.pins || [] });
+  Object.assign(weather, d.weather);
+  for (const [id, x, z, a, fuel, y = 0] of d.veh || []) { const v = veh[id]; if (!v) continue; gDel(vehGrid, id, v.x, v.z); Object.assign(v, { x, y, z, a, fuel, pitch: 0, roll: 0, moved: true, blocked: false }); gAdd(vehGrid, id, x, z); if (physParked.delete(id)) phys.removeParked(id); } // re-added at their saved spots by syncParked
+  for (const [i, t] of d.loot || []) if (loot[i]) { loot[i].empty = t; setCrate(i); }
+  crates.instanceMatrix.needsUpdate = true;
+  for (const [x, z] of d.barrels || []) placeBarrel(x, z);
+  if (game.bat > 1) batMesh.children[1].material.color.setHex(0x8f8f95);
+  rebuildPlayerModel();
+  { const esc = metro.escapeTrack(player.x, player.z, player.y); if (esc) placePlayer(esc.x, esc.y, esc.z); }
+  if (d.driving >= 0 && veh[d.driving]) enterVehicle(veh[d.driving]);
+  renderInv();
+}
+
+// ================================================================ graphics quality: 2 high, 1 medium, 0 low
+let gfx = 2, roadWet = 0, roadWetShown = 0, dayNow = 1;
+try { const q = localStorage.getItem('nishiGfx'); if (q !== null) gfx = clamp(+q, 0, 2); } catch { /* default high */ }
+function setQuality(q, remember = true) {
+  gfx = q;
+  wallMats = q === 2 ? wallStd : wallLam;
+  world.setMaterials({ wall: wallMats }); // loaded tiles now, new tiles from here on
+  const pr = q === 2 ? Math.min(devicePixelRatio, 1.5) : q === 1 ? 0.9 : 0.75;
+  renderer.setPixelRatio(pr); composer.setPixelRatio(pr); renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight);
+  sun.castShadow = q > 0; sun.shadow.mapSize.set(q === 2 ? 2048 : 1024, q === 2 ? 2048 : 1024); sun.shadow.map?.dispose(); sun.shadow.map = null; renderer.shadowMap.needsUpdate = true;
+  if (remember) try { localStorage.setItem('nishiGfx', q); } catch { /* not saved */ }
+}
+
+// ================================================================ crows and city ambience
+const crows = [];
+{
+  const mat = new THREE.MeshLambertMaterial({ color: 0x18181a, side: THREE.DoubleSide });
+  const wing = new THREE.BufferGeometry(); wing.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, -0.1, 0, 0, 0.14, 0.6, 0, 0.02], 3)); wing.computeVertexNormals();
+  const body = new THREE.BoxGeometry(0.34, 0.1, 0.12);
+  for (let i = 0; i < 16; i++) {
+    const g = new THREE.Group(), l = new THREE.Mesh(wing, mat), r = new THREE.Mesh(wing, mat); r.scale.x = -1;
+    g.add(new THREE.Mesh(body, mat), l, r); g.scale.setScalar(1.5); g.visible = false; scene.add(g);
+    crows.push({ g, l, r, cx: 0, cz: 0, rad: rand(8, 30), y: rand(14, 40), a: rand(0, 7), sp: rand(0.25, 0.5) * (Math.random() < .5 ? 1 : -1), ph: rand(0, 7), home: false });
+  }
+}
+function updateCrows(dt, dayRaw) {
+  for (const c of crows) {
+    if (!c.home || Math.hypot(c.cx - player.x, c.cz - player.z) > 160) { c.cx = player.x + rand(-90, 90); c.cz = player.z + rand(-90, 90); c.home = true; }
+    c.g.visible = dayRaw > 0.3 && weather.rain < 0.5; if (!c.g.visible) continue;
+    c.a += c.sp * dt; c.ph += dt * 11;
+    c.g.position.set(c.cx + Math.cos(c.a) * c.rad, c.y + Math.sin(c.a * 2) * 2, c.cz + Math.sin(c.a) * c.rad);
+    c.g.rotation.y = -c.a + (c.sp > 0 ? 0 : Math.PI);
+    const f = Math.sin(c.ph) * 0.7; c.l.rotation.x = f; c.r.rotation.x = f;
+  }
+}
+let crowT = 5, crickT = 2;
+function ambience(dt, dayRaw) {
+  if (!AC) return;
+  crowT -= dt; crickT -= dt;
+  if (crowT <= 0) { crowT = SND.crows ? rand(25, 60) : rand(7, 18); if (dayRaw > 0.4 && weather.rain < 0.5 && !playSnd('crows', rand(0.08, 0.18), rand(0.95, 1.05))) { const n = 1 + (Math.random() * 3 | 0); for (let i = 0; i < n; i++) tone(820, 560, 0.22, 'sawtooth', 0.025, i * 0.32); } }
+  if (crickT <= 0) { crickT = rand(0.4, 1.4); if (dayRaw < 0.25 && weather.rain < 0.3) for (let i = 0; i < 3; i++) tone(4300, 4200, 0.04, 'sine', 0.012, i * 0.07); }
+}
+
+// ================================================================ frame update
+const skyDay = new THREE.Color(0x8fb2cc), hazeDay = new THREE.Color(0xd3cbb4), skyDusk = new THREE.Color(0xe39a66), skyNight = new THREE.Color(0x060a1c), hazeNight = new THREE.Color(0x141a33), storm = new THREE.Color(0x59636b), tA = new THREE.Color(), tB = new THREE.Color();
+let hurtT = 0, nightWarned = false, spawnT = 0, slowT = 0, ghatMsg = 0, rodeTrain = false;
+const AIP = { x: 0, y: 0, z: 0, reach: 1.4 }, AIS = { player: AIP, safeSpots: safeList, night: false }; // ai.update input, reused
+let aiMs = 0; // smoothed ms per frame of ai.update + dogs (window.__game.aiMs)
+function update(dt) {
+  const hours = dt * 24 / DAY_SECONDS;
+  game.t += hours;
+  if (game.t >= 24) { game.t -= 24; game.day++; dogWant = 4 + (Math.random() * 3 | 0); say(t('Day {d}. You made it through the night.', { d: game.day })); }
+  game.ayeshaT = Math.max(0, game.ayeshaT - dt);
+  updateWeather(dt, hours);
+  const W = weather, el = Math.sin((game.t - 6) / 12 * Math.PI), dayRaw = smooth(-0.12, 0.25, el), dusk = Math.max(0, 1 - Math.abs(el) * 5) * (el > -0.2 ? 1 : 0); dayNow = dayRaw;
+  const day = dayRaw * (1 - W.rain * 0.45);
+  tA.copy(skyNight).lerp(skyDay, dayRaw).lerp(storm, W.rain * 0.7 * dayRaw); tB.copy(hazeNight).lerp(hazeDay, dayRaw).lerp(skyDusk, dusk * 0.6).lerp(storm, W.rain * 0.6 * dayRaw);
+  if (W.flash > 0) { tA.lerp(new THREE.Color(0xdde6ff), W.flash * 3); tB.lerp(new THREE.Color(0xdde6ff), W.flash * 3); }
+  skyU.top.value.copy(tA); skyU.bot.value.copy(tB); scene.fog.color.copy(tB); sky.position.copy(camera.position);
+  scene.fog.near = lerp(8, 70, day) * (1 - W.rain * 0.5); scene.fog.far = lerp(160, 700, day) * (1 - W.rain * 0.5);
+  hemi.intensity = lerp(0.35, 1.3, day) + W.flash * 6; hemi.color.setHex(dayRaw > 0.5 ? 0xdfe8ff : 0x8090c0);
+  sun.intensity = 3.1 * day * (1 - W.rain * 0.6); sun.color.setRGB(1, 0.86 + 0.12 * dayRaw * dayRaw, 0.7 + 0.25 * dayRaw * dayRaw);
+  const az = (game.t - 6) / 12 * Math.PI;
+  sun.position.set(player.x + Math.cos(az) * 200, Math.max(20, el * 220), player.z + 90); sun.target.position.set(player.x, 0, player.z);
+  for (const m of [...wallStd, ...wallLam]) m.emissiveIntensity = (1 - dayRaw) * 1.1;
+  for (const m of wallStd) m.envMapIntensity = 0.08 + 0.62 * day;
+  headMat.emissiveIntensity = (1 - dayRaw) * 2.2; glowMat.opacity = (1 - dayRaw) * 0.55;
+  skyU.sunDir.value.copy(sun.position).sub(sun.target.position).normalize();
+  skyU.sunCol.value.setRGB(1.0, 0.82 + 0.15 * dayRaw, 0.55 + 0.35 * dayRaw).multiplyScalar(dayRaw * (1 - W.rain * 0.85));
+  bloom.enabled = gfx === 2 && (dayRaw < 0.6 || W.flash > 0); gpsMat.opacity = 0.3 + 0.3 * dayRaw; bloom.strength = 0.25 + (1 - dayRaw) * 0.55;
+  updateCrows(dt, dayRaw);
+  ambience(dt, dayRaw);
+  PS.x = player.x; PS.z = player.z; PS.y = player.y; PS.day = dayRaw; PS.time = game.t; props.update(dt, PS);
+  { const esc = metro.update(dt, PS); if (esc && !player.veh && !metro.riding()) placePlayer(esc.x, esc.y, esc.z); } // stranded on the metro track: back to a platform
+  // physics: stream colliders around the player, drive inputs, fixed 60 Hz substeps (vehicle, knocked cars, props)
+  phys.setRoadArea(player.x, player.z);
+  if (player.veh) driveInput(dt);
+  phys.step(dt); crashCD -= dt;
+  if (vehDirty) { vehDirty = false; refreshVehicles(player.x, player.z); }
+  const night = dayRaw < 0.15;
+  if (drone) drone.gain.value = (1 - dayRaw) * 0.03;
+  updateAmbience(dt, dayRaw);
+  { const env = dayRaw < 0.2 && envSky.night ? envSky.night : envSky.day; if (scene.environment !== env) scene.environment = env; }
+  roadWet = clamp(roadWet + (weather.rain > 0.15 ? 0.25 * weather.rain : -0.012) * dt, 0, 1); // soaks fast, dries slowly
+  if (Math.abs(roadWet - roadWetShown) > 0.01) { roadWetShown = roadWet; for (const m of ROAD_MATS) m.color.setScalar(1 - 0.38 * roadWet); }
+
+  if (night) {
+    if (!nightWarned) { nightWarned = true; say(t('Night falls. The Nishi are walking. Stay near fire, or keep moving.')); }
+    spawnT -= dt;
+    if (spawnT <= 0 && enemies.filter(e => e.hp > 0).length < Math.min(14, 3 + game.day * 2)) { spawnNishi(); spawnT = rand(3, 8) / Math.min(3, game.day); }
+  } else nightWarned = false;
+
+  // movement
+  let sprint = false, wet = false;
+  if (player.veh) updateDriving(dt, dayRaw);
+  else if (metro.riding()) { // riding the metro: the train carries you
+    const rp = metro.riderPose();
+    player.x = rp.x; player.y = rp.y; player.z = rp.z; player.vy = 0; player.yaw += rp.dHeading; rodeTrain = true; // no physics move: the train carries you
+    camera.position.set(rp.x, rp.y + 1.65, rp.z); camera.rotation.set(player.pitch, player.yaw, 0);
+    updatePlayerModel(dt, false, false);
+  } else {
+    let mx = 0, mz = 0;
+    if (keys.KeyW) mz -= 1; if (keys.KeyS) mz += 1; if (keys.KeyA) mx -= 1; if (keys.KeyD) mx += 1;
+    mx += GP.mx; mz += GP.mz; // gamepad left stick (0 when none)
+    if (keys.ArrowLeft) player.yaw += dt * 2.2; if (keys.ArrowRight) player.yaw -= dt * 2.2;
+    if (keys.ArrowUp) player.pitch = Math.min(1.4, player.pitch + dt * 1.5); if (keys.ArrowDown) player.pitch = Math.max(-1.4, player.pitch - dt * 1.5);
+    const moving = mx || mz; wet = player.y < 1 && inWater(player.x, player.z);
+    sprint = (keys.ShiftLeft || GP.sprint) && moving && S.stam > 1 && !wet;
+    const speed = (sprint ? (perk('cricketer') ? 8.4 : 7.5) : 4.4) * (wet ? 0.45 : 1) * (S.hp < 25 ? 0.75 : 1) * (W.flood > 0.2 ? 1 - W.flood * 0.6 : 1);
+    if (rodeTrain) { rodeTrain = false; pc.teleport(player.x, player.y, player.z); } // off the train (any way): the walker starts here
+    let dx = 0, dz = 0;
+    if (moving) {
+      const l = Math.hypot(mx, mz), sn = Math.sin(player.yaw), cs = Math.cos(player.yaw), mag = Math.min(1, l); mx /= l; mz /= l; // a half-tilted stick walks slower
+      dx = (mx * cs + mz * sn) * speed * mag * dt; dz = (-mx * sn + mz * cs) * speed * mag * dt;
+    }
+    const jump = keys.Space && S.stam > 8 && !wet && pc.position().grounded;
+    const s = pc.move(dx, dz, jump, dt); // physics: walls, kerbs (autostep), stairs, ramps, parked cars; gravity and jumps
+    if (jump) S.stam -= 8;
+    player.x = s.x; player.y = s.y; player.z = s.z; player.vy = s.vy;
+    if (Math.abs(player.x) > HX || Math.abs(player.z) > HZ) placePlayer(clamp(player.x, -HX, HX), player.y, clamp(player.z, -HZ, HZ));
+    if (s.fall > 11) { S.hp -= (s.fall - 11) * 6; hurtT = 0.6; sfx('hurt'); }
+    game.teaT = Math.max(0, (game.teaT || 0) - dt);
+    S.stam = clamp(S.stam + (sprint ? -22 * (game.teaT > 0 ? 0.5 : 1) : 14 * (perk('rickshaw') ? 1.4 : 1)) * dt, 0, 100);
+    const onGround = s.grounded;
+    const bob = moving && onGround ? Math.sin(performance.now() / (sprint ? 85 : 120)) * 0.05 : 0;
+    camera.position.set(player.x, 1.65 + player.y + bob - (wet ? 0.55 : 0), player.z);
+    camera.rotation.set(player.pitch, player.yaw, 0);
+    if (game.tp) { // third person: pull the camera back along the view, stopping before walls
+      const cp = Math.cos(player.pitch), fx = -Math.sin(player.yaw) * cp, fy = Math.sin(player.pitch), fz = -Math.cos(player.yaw) * cp;
+      let d = 3.4; while (d > 0.8 && insideBuilding(player.x - fx * d, player.z - fz * d)) d -= 0.4;
+      camera.position.set(player.x - fx * d + Math.cos(player.yaw) * 0.45, Math.max(0.4, 1.95 + player.y - fy * d), player.z - fz * d - Math.sin(player.yaw) * 0.45);
+    }
+    updatePlayerModel(dt, moving, sprint);
+  }
+  if (player.veh && player.veh.t === 'rick') S.stam = clamp(S.stam + (keys.KeyW ? 0 : 10) * dt, 0, 100);
+  if (engine) { const D = drive, motor = D && VT[D.v.t].fuelUse && D.v.fuel > 0 && W.flood <= VT[D.v.t].flood; engine.g.gain.value = motor ? 0.025 : 0; if (motor) engine.o.frequency.value = 38 + Math.abs(D.speed) * 4; }
+
+  // AI (ai.js): navmesh slices, Nishi / survivor / dog behaviour, the Detour crowd; attacks arrive through ai.onAttack
+  const aiT = performance.now();
+  { const v = player.veh; AIP.x = player.x; AIP.z = player.z; AIP.y = v ? (v.y || 0) : player.y; AIP.reach = v ? VT[v.t].hw + 1.1 : 1.4; AIS.night = night; }
+  ai.update(dt, AIS);
+  updateDogs(dt, night);
+  aiMs += (performance.now() - aiT - aiMs) * 0.05;
+
+  // survival
+  const sheltered = player.veh && player.veh.t !== 'rick';
+  S.food = Math.max(0, S.food - dt * 0.1 * (sprint ? 1.6 : 1));
+  S.water = Math.max(0, S.water - dt * 0.15 * (sprint ? 1.8 : 1));
+  if (W.rain > 0.3 && !sheltered) S.water = Math.min(100, S.water + W.rain * 0.35 * dt);
+  if (S.food <= 0) S.hp -= dt * 0.8; if (S.water <= 0) S.hp -= dt * 1.2;
+  let nearFire = false;
+  for (const b of barrels) {
+    if (Math.hypot(b.x - player.x, b.z - player.z) < 6) nearFire = true;
+    if (b.light) b.light.intensity = (2.6 + Math.sin(performance.now() / 70 + b.x) * 0.5) * lerp(1, 0.25, day) * (W.flood > 0.6 ? 0 : 1);
+    b.fire.scale.y = 1 + Math.sin(performance.now() / 90 + b.z) * 0.15;
+  }
+  // survivor camps: one shared light follows the nearest camp
+  let nc = null, ncd = 70;
+  for (const n of Object.values(npcObjs)) {
+    const d = Math.hypot(n.fx - player.x, n.fz - player.z); if (d < 6) nearFire = true; if (d < ncd) { ncd = d; nc = n; }
+    n.flame.scale.y = 1 + Math.sin(performance.now() / 90 + n.fx) * 0.15;
+    // position, facing and clip from the AI agent (quests use n.x / n.z); before the navmesh reaches it, as before
+    const a = ai.agent(n.aid), live = a && a.state !== 'wait';
+    if (live) { n.x = a.x; n.z = a.z; n.g.position.set(a.x, a.y, a.z); }
+    if (d < 120) {
+      const dp = Math.hypot(player.x - n.x, player.z - n.z);
+      n.g.rotation.y = live ? a.yaw : Math.atan2(player.x - n.x, player.z - n.z);
+      if (n.ch) {
+        const anim = live ? a.anim : dp < 7 ? 'Talk' : 'Idle';
+        n.ch.play(anim, 0.4, anim === 'Walk' ? clamp(Math.hypot(a.vx, a.vz) / 1.3, 0.6, 1.4) : 1); n.ch.update(dt);
+      }
+      const cur = game.q < QUESTS.length && QUESTS[game.q].npc === n.id, ready = cur && game.qa && (QUESTS[game.q].need.bring ? Math.hypot(peacock.x - n.x, peacock.z - n.z) < 12 : Object.entries(QUESTS[game.q].need).every(([k, v]) => inv[k] >= v));
+      n.g.userData.bang.visible = (cur && !ready) || (n.id === 'ayesha' && game.ayeshaT <= 0);
+      n.g.userData.ask.visible = ready;
+      n.g.userData.tag.visible = dp > 3.5;
+      n.g.userData.bang.position.y = n.g.userData.ask.position.y = 2.95 + Math.sin(performance.now() / 300) * 0.08;
+    }
+  }
+  if (nc) { campLight.position.set(nc.fx, 2, nc.fz); campLight.intensity = (2.4 + Math.sin(performance.now() / 70) * 0.4) * lerp(1, 0.2, day); } else campLight.intensity = 0;
+  if (S.food > 50 && S.water > 50) S.hp += dt * (nearFire ? 1.5 : 0.25) * (perk('doctor') ? 1.5 : 1);
+  if (player.veh) updatePlayerModel(dt, false, false);
+  batMesh.visible = !player.veh && !game.tp && !metro.riding();
+  S.hp = Math.min(100, S.hp);
+
+  // Nishi: ai.js moves them (navmesh paths round buildings, flanking, fire avoidance, dawn retreat) and lands their
+  // attacks (ai.onAttack, Nishi section); here: visuals, running them down, and clean-up ('gone' = faded out)
+  const v = player.veh, D = drive;
+  for (let i = enemies.length - 1; i >= 0; i--) {
+    const e = enemies[i], a = ai.agent(e.aid);
+    if (!a || a.state === 'gone') { removeEnemy(i); continue; }
+    if (e.hp <= 0 && a.state !== 'dead') ai.kill(e.aid);
+    e.x = a.x; e.y = a.y; e.z = a.z;
+    const d = Math.hypot(player.x - e.x, player.z - e.z);
+    if (d > 150) { removeEnemy(i); continue; }
+    e.g.scale.setScalar(Math.max(0.01, a.fade));
+    if (e.ch) {
+      if (a.anim === 'Float' && e.ch.current() === 'Wail') e.ch.play('Float', 0.4); // the wail is over
+      if (e.v === 'chaya') e.ch.setOpacity((0.45 + 0.2 * Math.sin(e.ph * 3.1) * Math.sin(e.ph * 7.3) + (Math.random() < 0.04 ? -0.3 : 0)) * a.fade); // a flickering shadow
+      if (d < 120) e.ch.update(dt);
+    }
+    e.ph += dt * (e.v === 'daanob' ? 1.6 : 3); e.g.position.set(e.x, e.y + Math.sin(e.ph) * (e.v === 'daanob' ? 0.04 : 0.12) + 0.1 + (e.y < 1 ? W.flood * 0.5 : 0), e.z); e.g.rotation.y = a.yaw;
+    // vehicles: one hit breaks a Nishi; a Daanob takes damage by speed (1 s between hits) and needs a fast ram
+    e.hitT -= dt;
+    if (e.hp > 0 && e.hitT <= 0 && v && D && Math.abs(D.speed) > 4 && d < VT[v.t].hl + 0.6 && Math.abs(e.y - (v.y || 0)) < 2) {
+      sfx('crash'); e.hitT = 1;
+      e.hp -= e.v === 'daanob' ? Math.floor(Math.abs(D.speed) / 2) : e.hp;
+      if (e.hp <= 0) breakNishi(e, NISHI_KIND[e.v].run); else ai.nudge(e.aid, (e.x - v.x) / (d || 1) * 3, (e.z - v.z) / (d || 1) * 3);
+    }
+  }
+  hurtT = Math.max(0, hurtT - dt); $('hurt').style.opacity = Math.max(hurtT * 1.6, S.hp < 25 ? 0.35 : 0);
+
+  for (let i = 0; i < loot.length; i++) if (loot[i].empty > 0) { loot[i].empty -= dt; if (loot[i].empty <= 0) { setCrate(i); crates.instanceMatrix.needsUpdate = true; } }
+
+  swingT = Math.max(0, swingT - dt);
+  const sw = swingT > 0 ? Math.sin((1 - swingT / 0.45) * Math.PI) : 0;
+  batMesh.rotation.set(-0.5 - sw * 1.3, sw * 0.9, -0.35 - sw * 0.6);
+
+  // objective & waypoint beams
+  const o = objective(); beam.visible = !!o; if (o) beam.position.set(o.x, 0, o.z);
+  updatePins();
+  if (talkAt && Math.hypot(talkAt.x - player.x, talkAt.z - player.z) > 6) { $('talk').style.display = 'none'; talkAt = null; }
+
+  // final goal: Sadarghat at dawn
+  if (game.q >= QUESTS.length && Math.hypot(GHAT.x - player.x, GHAT.z - player.z) < 30) {
+    if (game.t >= 5 && game.t < 7) return win();
+    ghatMsg -= dt; if (ghatMsg <= 0) { ghatMsg = 20; say(t('The launch leaves at dawn, 5 to 7 AM. It is {t}. Light a fire and wait.', { t: clockText() })); }
+  }
+  // streaming & pools: road tiles every frame (roads.js lazy mode, ~4 ms budget); building tiles every 0.3 s (the stream
+  // uploads at most 2 meshes a frame on its own)
+  roads.setVisibleAround(player.x, player.z, gfx === 2 ? 1100 : 900);
+  slowT -= dt;
+  if (slowT <= 0) { slowT = 0.3; updateRoute(false); world.update(player.x, player.z); streamBusy = world.stats().pending > 0; refreshVehicles(player.x, player.z); syncParked(player.x, player.z); syncAiVehicles(player.x, player.z); refreshFurniture(player.x, player.z); refreshTrees(player.x, player.z); for (const t of flatTiles.values()) for (const m of t.meshes) { const g = m.geometry; if (!g.boundingSphere) g.computeBoundingSphere(); const bs = g.boundingSphere; m.visible = Math.hypot(bs.center.x - player.x, bs.center.z - player.z) - bs.radius < 1100; } metro.setVisibleAround(player.x, player.z, gfx === 2 ? 1100 : 900); updateBarks(); }
+
+  if (S.hp <= 0 && !game.dead) die();
+}
+function clockText() { const h = Math.floor(game.t), m = Math.floor((game.t % 1) * 60); return digits(String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0')); }
+function die() {
+  metro.cancelRide(); playerChar?.once('Death'); game.dead = true; sfx('die'); document.exitPointerLock?.(); clearSave();
+  let best = 0; try { best = +localStorage.getItem('nishiBest') || 0; if (game.day > best) localStorage.setItem('nishiBest', game.day); } catch {}
+  $('deadT').textContent = t(S.food <= 0 || S.water <= 0 ? 'Dhaka outlasted you' : 'The Nishi took you');
+  $('deadS').textContent = t('You survived until day {d}, broke {k} Nishi and helped {q} of 5 survivors.', { d: game.day, k: game.kills, q: game.q }) + ' ' + (game.day > best ? t('Your best run yet.') : t('Best run: day {b}.', { b: best }));
+  $('dead').style.display = 'grid';
+}
+function win() {
+  game.won = true; game.dead = true; clearSave(); document.exitPointerLock?.(); sfx('horn');
+  $('deadT').textContent = t('You made it out of Dhaka');
+  $('deadS').textContent = t('The launch pulls away from Sadarghat at {t} on day {d}, carrying you, Rahim, Nusrat, Babul, Sumon and Imran down the Buriganga. You broke {k} Nishi on the way.', { t: clockText(), d: game.day, k: game.kills });
+  $('dead').style.display = 'grid';
+}
+
+// ================================================================ HUD update
+let hudT = 0;
+function hud() {
+  $('bH').style.width = S.hp + '%'; $('bF').style.width = S.food + '%'; $('bW').style.width = S.water + '%'; $('bS').style.width = S.stam + '%';
+  const phase = game.t >= 5 && game.t < 7 ? 'Dawn' : game.t >= 7 && game.t < 17.5 ? 'Daylight' : game.t >= 17.5 && game.t < 19 ? 'Dusk' : 'Night';
+  const wx = weather.rain > 0.7 ? t('heavy rain') : weather.rain > 0.15 ? t('rain') : '', fl = weather.flood > 0.13 ? t('flood {n} cm', { n: Math.round(weather.flood * 100) }) : '';
+  $('clock').innerHTML = `${clockText()}<small>${[t(phase), wx, fl].filter(Boolean).join(' · ')}</small>`;
+  $('locN').textContent = placeName(); $('locS').textContent = (game.char ? game.char.name + ' · ' : '') + t('Day {d} · Nishi broken: {k}', { d: game.day, k: game.kills });
+  const o = objective(), wp = activePin();
+  $('obj').innerHTML = (o ? `<b>★</b> ${esc(o.text)} · ${fmtD(Math.hypot(o.x - player.x, o.z - player.z))}` : '') + (wp ? `<br><b style="color:#e8317a">◆</b> ${t('Waypoint {n}', { n: wp.n })} · ${fmtD(route && route.pin ? route.len : Math.hypot(wp.x - player.x, wp.z - player.z))}` : '');
+  const pr = $('prompt'); let msg = '';
+  if (player.veh) {
+    const v = player.veh, T = VT[v.t], kmh = Math.round(Math.abs(drive.speed) * 3.6);
+    $('veh').style.display = 'block';
+    $('veh').innerHTML = `<b>${esc(vehName(v))}</b> · ${t('{kmh} km/h', { kmh })} · ${T.fuelUse ? t('fuel {f}%', { f: Math.round(v.fuel) }) : t('pedal power')}${weather.flood > T.flood ? ' · <span style="color:#ff8a8a">' + t('engine flooded') + '</span>' : ''}<br><small>${t('F get out')} · ${t(v.t === 'rick' ? 'H bell' : 'H horn')}${drive.heads.length ? ' · ' + t('T headlights') : ''} · ${t('Space handbrake')}</small>`;
+    const n = nearestNpc(6); if (n) msg = t('E  Talk to {name}', { name: npcName(n) }); else if (T.fuelUse && nearestLoot(14, 'p') >= 0) msg = t('E  Fill the tank');
+  } else {
+    $('veh').style.display = 'none';
+    const n = nearestNpc(3.2), i = nearestLoot(2.6), vv = nearestVehicle(1.8), sp = props.prompt(player.x, player.z), mp = metro.prompt(player.x, player.z, player.y);
+    if (mp) msg = mp.text;
+    else if (n) msg = t('E  Talk to {name}', { name: npcName(n) });
+    else if (i >= 0) msg = t('E  Search {where}', { where: shopName(loot[i]) });
+    else if (sp) msg = sp.text;
+    else if (vv) { const nm = vv.quest ? t('peacock rickshaw') : vehName(vv); msg = t(vv.t === 'rick' ? 'F  Ride the {v}' : 'F  Drive the {v}', { v: lang === 'bn' ? nm : nm.toLowerCase() }) + (VT[vv.t].fuelUse ? t(' (fuel {f}%)', { f: Math.round(vv.fuel) }) : ''); }
+    else if (inWater(player.x, player.z) || weather.flood > 0.3) msg = t('E  Drink the water (risky)');
+  }
+  pr.textContent = msg; pr.style.display = msg ? 'block' : 'none';
+  cityMap.drawMini(miniCtx, 200, miniZ); cityMap.updateHUD(hudMapState());
+}
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+// ================================================================ character creator & player body
+const CH = {
+  body: [['m', 'Male', 'পুরুষ'], ['f', 'Female', 'নারী']],
+  skin: [0xf1c9a5, 0xd9a47c, 0xb57a52, 0x8d5a3b, 0x5e3a24],
+  shirt: [0xe9e4d8, 0x3b6ea5, 0xc0392b, 0x19a7a0, 0xf6b93b, 0x6c3483, 0x2e7d32, 0x222222, 0xe8317a],
+  lowerM: [['lungi', 'Lungi', 'লুঙ্গি'], ['pants', 'Pants', 'প্যান্ট']],
+  lowerF: [['salwar', 'Salwar kameez', 'সালোয়ার কামিজ'], ['saree', 'Saree', 'শাড়ি'], ['pants', 'Pants', 'প্যান্ট']],
+  lowerC: [0x2f5d3a, 0x3f5b8c, 0x7a1f2b, 0x19a7a0, 0xf6b93b, 0xe8317a, 0x2c2c2c, 0xd8cbb0],
+  hatM: [['none', 'None', 'কিছু না'], ['tupi', 'Tupi', 'টুপি'], ['gamchha', 'Gamchha', 'গামছা'], ['cap', 'Cricket cap', 'ক্রিকেট ক্যাপ']],
+  hatF: [['orna', 'Orna', 'ওড়না'], ['hijab', 'Hijab', 'হিজাব'], ['none', 'None', 'কিছু না'], ['cap', 'Cricket cap', 'ক্রিকেট ক্যাপ']],
+  bg: [
+    ['rickshaw', 'Rickshaw-wala', 'রিকশাওয়ালা', 'Pedals at half the stamina, 25% faster rickshaws, quicker breath.', 'অর্ধেক দমে প্যাডেল, রিকশা ২৫% দ্রুত, দম তাড়াতাড়ি ফেরে।'],
+    ['doctor', 'Medical student', 'মেডিকেলের শিক্ষার্থী', 'Medkits heal 80 instead of 50, and health recovers faster.', 'মেডকিটে ৫০-এর বদলে ৮০ সারে, স্বাস্থ্যও দ্রুত ফেরে।'],
+    ['mechanic', 'Mechanic', 'মেকানিক', 'Vehicles burn 40% less fuel; fire barrels and bat upgrades cost less scrap.', 'গাড়িতে ৪০% কম জ্বালানি লাগে; আগুনের ড্রাম আর ব্যাটে কম স্ক্র্যাপ লাগে।'],
+    ['cricketer', 'Cricketer', 'ক্রিকেটার', 'Your bat hits harder and faster, and you sprint faster.', 'ব্যাট আরও জোরে আর দ্রুত চলে, দৌড়ও দ্রুত।'],
+  ],
+  namesM: [['Rafi', 'রাফি'], ['Shuvo', 'শুভ'], ['Arif', 'আরিফ'], ['Sakib', 'সাকিব']],
+  namesF: [['Tania', 'তানিয়া'], ['Mitu', 'মিতু'], ['Nadia', 'নাদিয়া'], ['Ruma', 'রুমা']],
+};
+const any = a => a[Math.floor(Math.random() * a.length)];
+function randomChar() {
+  const f = Math.random() < 0.5, nm = any(f ? CH.namesF : CH.namesM);
+  return { name: pick(nm[0], nm[1]), body: f ? 'f' : 'm', skin: any(CH.skin), shirt: any(CH.shirt), lowerT: any(f ? CH.lowerF : CH.lowerM)[0], lowerC: any(CH.lowerC), hat: any(f ? CH.hatF : CH.hatM)[0], bg: any(CH.bg)[0] };
+}
+const personOpts = c => ({ female: c.body === 'f', skin: c.skin, shirt: c.shirt, lower: c.lowerC, lowerType: c.lowerT, hat: c.hat });
+let playerModel = null, walkPh = 0;
+let playerChar = null;
+function rebuildPlayerModel() {
+  if (playerModel) playerModel.parent?.remove(playerModel);
+  playerChar = charOK ? makeCharacter(personOpts(game.char)) : null;
+  playerModel = playerChar ? playerChar.root : buildPerson(personOpts(game.char)); playerModel.visible = false; scene.add(playerModel);
+  if (playerChar && playerChar.handR) { // the cricket bat in the right fist (third-person view)
+    const bat = new THREE.Group(), wood = new THREE.MeshLambertMaterial({ color: game.bat > 1 ? 0x8f8f95 : 0xc8a06a });
+    const blade = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.03, 0.44), wood); blade.position.z = 0.34;
+    const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.02, 0.2, 8).rotateX(Math.PI / 2), new THREE.MeshLambertMaterial({ color: 0x222222 })); grip.position.z = 0.04;
+    bat.add(blade, grip); bat.position.y = 0.08; playerChar.handR.add(bat); playerChar.bat = bat;
+  }
+}
+function updatePlayerModel(dt, moving, sprint) {
+  const m = playerModel, v = player.veh; if (!m) return;
+  if (v && drive && (v.t === 'rick' || v.t === 'cng')) { // seated on the saddle or behind the CNG handlebar
+    if (m.parent !== drive.g) drive.g.add(m);
+    m.visible = game.tp;
+    if (playerChar) { // pedal the rickshaw or sit at the CNG's handlebar
+      m.position.set(v.t === 'rick' ? 0.15 : 0.4, v.t === 'rick' ? 0.03 : 0.4, 0); m.rotation.set(0, Math.PI / 2, 0);
+      if (v.t === 'rick') playerChar.play('Pedal', 0.25, clamp(Math.abs(drive.speed) / 4, 0.05, 1.6)); else playerChar.play('Sit', 0.25);
+      if (playerChar.bat) playerChar.bat.visible = false; playerChar.update(dt);
+    } else {
+      m.position.set(v.t === 'rick' ? 0.12 : 0.4, v.t === 'rick' ? 0.12 : 0.02, 0); m.rotation.set(0, Math.PI / 2, 0);
+      walkPh += Math.abs(drive.speed) * dt * 1.6; animatePerson(m, walkPh, v.t === 'rick' ? Math.min(1, Math.abs(drive.speed)) : 0);
+    }
+  } else {
+    if (m.parent !== scene) scene.add(m);
+    m.visible = game.tp && !v;
+    m.position.set(player.x, player.y, player.z); m.rotation.set(0, player.yaw + Math.PI, 0);
+    if (playerChar) { // the game moves at a jog: run cycle scaled to speed; walk when wading
+      const slow = player.y < 1 && (inWater(player.x, player.z) || weather.flood > 0.3);
+      if (playerChar.current() !== 'Swing' && playerChar.current() !== 'Death') playerChar.play(!moving ? 'Idle' : slow ? 'Walk' : 'Run', 0.2, !moving ? 1 : slow ? 1.2 : sprint ? 1.45 : 0.9);
+      if (playerChar.bat) playerChar.bat.visible = !metro.riding();
+      playerChar.update(dt);
+    } else { walkPh += dt * (sprint ? 11 : 7) * (moving ? 1 : 0); animatePerson(m, walkPh, moving ? (sprint ? 1.2 : 0.8) : 0); }
+  }
+}
+// creator screen with a live 3D preview
+let prevChar = null, creatorOpen = false, cur = randomChar(), prevR = null, prevScene = null, prevCam = null, prevModel = null;
+function openCreator() {
+  creatorOpen = true; $('start').style.display = 'none'; $('create').style.display = 'grid';
+  if (!prevR) {
+    prevR = new THREE.WebGLRenderer({ canvas: $('cprev'), antialias: true, alpha: true });
+    prevR.setPixelRatio(Math.min(devicePixelRatio, 2));
+    prevScene = new THREE.Scene();
+    prevScene.add(new THREE.HemisphereLight(0xfff4e0, 0x403060, 1.6));
+    const d = new THREE.DirectionalLight(0xffffff, 2.2); d.position.set(2, 4, 3); prevScene.add(d);
+    const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.75, 0.8, 0.06, 32), new THREE.MeshLambertMaterial({ color: 0xf6b93b })); disc.position.y = -0.03; prevScene.add(disc);
+    prevCam = new THREE.PerspectiveCamera(32, 1, 0.1, 20); prevCam.position.set(0, 1.25, 4.2); prevCam.lookAt(0, 0.95, 0);
+  }
+  $('cName').value = cur.name; renderCreator();
+}
+function renderCreator() {
+  const chips = (id, list, key) => { $(id).innerHTML = list.map(([v, en, bn]) => `<button type="button" data-v="${v}" aria-pressed="${cur[key] === v}">${esc(pick(en, bn))}</button>`).join(''); $(id).onclick = e => { const b = e.target.closest('button'); if (!b) return; setCh(key, b.dataset.v); }; };
+  const sw = (id, list, key) => { $(id).innerHTML = list.map(c => `<button type="button" data-v="${c}" aria-pressed="${cur[key] === c}" style="background:${hexCss(c)}" aria-label="${hexCss(c)}"></button>`).join(''); $(id).onclick = e => { const b = e.target.closest('button'); if (!b) return; setCh(key, +b.dataset.v); }; };
+  const f = cur.body === 'f';
+  chips('cBody', CH.body, 'body'); sw('cSkin', CH.skin, 'skin'); sw('cShirt', CH.shirt, 'shirt');
+  chips('cLowerT', f ? CH.lowerF : CH.lowerM, 'lowerT'); sw('cLower', CH.lowerC, 'lowerC'); chips('cHat', f ? CH.hatF : CH.hatM, 'hat');
+  $('cBg').innerHTML = CH.bg.map(([v, en, bn, de, db]) => `<button type="button" data-v="${v}" aria-pressed="${cur.bg === v}">${esc(pick(en, bn))}<small>${esc(pick(de, db))}</small></button>`).join('');
+  $('cBg').onclick = e => { const b = e.target.closest('button'); if (b) setCh('bg', b.dataset.v); };
+  const bg = CH.bg.find(b => b[0] === cur.bg); $('cperk').textContent = pick(bg[1], bg[2]) + ': ' + pick(bg[3], bg[4]);
+  if (prevModel) prevScene.remove(prevModel);
+  prevChar = charOK ? makeCharacter(personOpts(cur)) : null; if (prevChar) prevChar.play('Idle', 0);
+  prevModel = prevChar ? prevChar.root : buildPerson(personOpts(cur)); prevScene.add(prevModel);
+}
+function setCh(key, v) {
+  cur[key] = v;
+  if (key === 'body') { // keep clothing valid for the chosen body
+    const f = v === 'f';
+    if (!(f ? CH.lowerF : CH.lowerM).some(o => o[0] === cur.lowerT)) cur.lowerT = (f ? CH.lowerF : CH.lowerM)[0][0];
+    if (!(f ? CH.hatF : CH.hatM).some(o => o[0] === cur.hat)) cur.hat = (f ? CH.hatF : CH.hatM)[0][0];
+  }
+  renderCreator();
+}
+$('cName').addEventListener('input', () => { cur.name = $('cName').value; });
+$('cRand').onclick = () => { cur = randomChar(); $('cName').value = cur.name; renderCreator(); };
+$('cBack').onclick = () => { creatorOpen = false; $('create').style.display = 'none'; $('start').style.display = 'grid'; };
+function renderPreview() {
+  const c = $('cprev'), w = c.clientWidth, h = c.clientHeight; if (!w || !h) return;
+  if (c.width !== Math.round(w * prevR.getPixelRatio())) { prevR.setSize(w, h, false); prevCam.aspect = w / h; prevCam.updateProjectionMatrix(); }
+  if (prevModel) {
+    prevModel.rotation.y += 0.012;
+    const now = performance.now(), dt = Math.min(0.05, (now - (renderPreview.t || now)) / 1000); renderPreview.t = now;
+    if (prevChar) { prevChar.play(Math.floor(now / 4000) % 3 === 1 ? 'Walk' : Math.floor(now / 4000) % 3 === 2 ? 'Talk' : 'Idle', 0.4); prevChar.update(dt); }
+    else animatePerson(prevModel, now / 260, 0.5);
+  }
+  prevR.render(prevScene, prevCam);
+}
+
+// ================================================================ start
+await stage('Drawing the city map…', 90);
+const fuelSt = loot.filter(l => l.k === 'p').map(l => ({ x: l.x, z: l.z, en: l.name, bn: l.bn }));
+const playerDir = () => player.veh ? { x: Math.cos(player.veh.a), z: -Math.sin(player.veh.a) } : { x: -Math.sin(player.yaw), z: -Math.cos(player.yaw) };
+const hudMapState = () => ({ player: { x: player.x, z: player.z, y: player.y, dir: playerDir() }, inVehicle: !!player.veh });
+function mapState() {
+  const v = player.veh, curNpc = game.q < QUESTS.length ? QUESTS[game.q].npc : null, vs = [], lt = [];
+  gQuery(vehGrid, player.x, player.z, 400, i => { const w = veh[i]; if (!w.driven) vs.push({ x: w.x, z: w.z, a: w.a, t: w.t, color: w.color, starter: !!w.starter }); });
+  gQuery(lootGrid, player.x, player.z, 220, i => { const l = loot[i]; if (lootLive(l) && !(l.empty > 0)) lt.push({ x: l.x, z: l.z, k: l.k }); });
+  return {
+    player: { x: player.x, z: player.z, y: player.y, dir: playerDir() },
+    inVehicle: !!v, pins: game.pins, activePin: activePin()?.n ?? null, route, objective: objective(),
+    npcs: Object.values(npcObjs).map(n => ({ x: n.x, z: n.z, name: npcName(n), role: pick(n.role, n.roleBn), current: n.id === curNpc })),
+    vehicles: vs, fuel: fuelSt, barrels, loot: lt, enemies: enemies.filter(e => Math.hypot(e.x - player.x, e.z - player.z) < 45),
+    ghat: { x: GHAT.x, z: GHAT.z, name: t('Sadarghat launch') }, starter: starter && !starter.driven ? { x: starter.x, z: starter.z } : null,
+  };
+}
+const pinChanged = () => { updateRoute(true); cityMap.markDirty(); };
+cityMap = createCityMap({ M, world, getState: mapState, actions: { // buildings come from the stream (loaded tiles, decoded tiles further out)
+  addPin(x, z) { if (game.pins.length >= 9) game.pins.shift(); const used = new Set(game.pins.map(p => p.n)); let n = 1; while (used.has(n)) n++; game.pins.push({ x: Math.round(x), z: Math.round(z), n }); pinChanged(); return n; },
+  selectPin(n) { game.pin = n; pinChanged(); },
+  removePin(n) { const i = game.pins.findIndex(p => p.n === n); if (i >= 0) game.pins.splice(i, 1); if (game.pin === n) game.pin = null; pinChanged(); },
+  clearPins() { game.pins.length = 0; game.pin = null; pinChanged(); },
+  onOpenChange(open) { if (open) { document.exitPointerLock?.(); $('talk').style.display = 'none'; } else tryLock(); },
+} });
+await stage('Waking the city…', 94);
+newGame();
+camera.position.set(player.x, 1.65, player.z);
+await prepareArea(player.x, player.z); // buildings within 400 m and roads within 1.5 km, before the start screen
+streamBusy = world.stats().pending > 0;
+const clock = new THREE.Clock();
+let fpsN = 0, fpsT = 0, tuned = false, saveT = 20, shadowTick = 0, playT = 0;
+renderer.shadowMap.autoUpdate = false; renderer.shadowMap.needsUpdate = true;
+setQuality(gfx, false);
+function frame() {
+  const raw = clock.getDelta(), dt = Math.min(0.05, raw);
+  if (!game.paused && !game.dead) playT += raw;
+  if (!tuned && playT > 8 && !game.paused && !cityMap.isOpen() && !streamBusy && raw < 0.2) { // judge speed after a warm-up, only while nothing is loading
+    fpsN++; fpsT += raw;
+    if (fpsT > 4) { const fps = fpsN / fpsT; fpsN = 0; fpsT = 0; if (fps < 24 && gfx > 0) { setQuality(gfx - 1); playT = 4; say(t('Graphics lowered to {q} for smoother play (G to change).', { q: t(['low', 'medium', 'high'][gfx]) })); } else tuned = true; }
+  }
+  pollPad(dt);
+  const running = !game.paused && !game.dead && !cityMap.isOpen();
+  if (running) { update(dt); saveT -= dt; if (saveT <= 0) { saveT = 20; saveGame(); } }
+  hudT -= dt; if (hudT <= 0) { hudT = 0.1; hud(); }
+  if (creatorOpen) renderPreview();
+  if (++shadowTick % 4 === 0) renderer.shadowMap.needsUpdate = true; // the sun barely moves: refresh shadows every 4th frame
+  if (bloom.enabled) composer.render(); else renderer.render(scene, camera);
+  requestAnimationFrame(frame);
+}
+frame();
+addEventListener('pagehide', saveGame);
+document.addEventListener('visibilitychange', () => { if (document.hidden) saveGame(); });
+
+function begin() { $('start').style.display = 'none'; $('create').style.display = 'none'; audioInit(); game.paused = false; tryLock(); }
+const saved = readSave();
+const contText = () => { if (saved) $('cont').textContent = t('Continue · day {d}, {h}:00', { d: saved.game.day, h: digits(String(Math.floor(saved.game.t)).padStart(2, '0')) }); };
+if (saved) { $('cont').style.display = 'inline-block'; contText(); }
+let preparing = false; // one area load at a time (double clicks, quick restarts)
+async function enterArea(fn) { if (preparing) return; preparing = true; try { await fn(); } finally { preparing = false; } }
+$('cont').onclick = () => enterArea(async () => {
+  $('cont').textContent = pick('Loading the area…', 'এলাকাটি লোড হচ্ছে…');
+  loadGame(saved); camera.position.set(player.x, 1.65, player.z);
+  await prepareArea(player.x, player.z); contText();
+  begin(); say(t('Welcome back. Your progress was restored.'));
+});
+$('go').onclick = () => openCreator();
+$('cStart').onclick = () => enterArea(async () => { creatorOpen = false; cur.name = ($('cName').value || '').trim().slice(0, 18) || cur.name; clearSave(); newGame({ ...cur }); await prepareArea(player.x, player.z); begin(); say(t('Dhaka is silent. Find Rahim Chacha: follow the gold light.')); say(t('Crates mark real shops. Press E beside one. F gets into vehicles.')); if (starter) say(t('Your white sedan is parked nearby (75% fuel). Cars show as white boxes on the minimap. Walk up to one and press F.')); });
+$('resume').onclick = () => { pause(false); audioInit(); tryLock(); };
+$('again').onclick = () => enterArea(async () => { newGame(); await prepareArea(player.x, player.z); $('dead').style.display = 'none'; game.paused = false; tryLock(); });
+console.log('[load] total', Math.round(performance.now() - T0), 'ms');
+const readyText = () => { $('progt').textContent = t('Dhaka is ready: {b} buildings, {v} vehicles, {s} shops.', { b: fmtN(BUILDING_COUNT), v: fmtN(veh.length), s: fmtN(loot.length) }); };
+readyText();
+function refreshLang() {
+  for (const n of Object.values(npcObjs)) drawLabel(n.g.userData.tag, npcName(n), pick(n.role, n.roleBn));
+  for (const b of document.querySelectorAll('.langBtn')) b.textContent = lang === 'bn' ? 'English' : 'বাংলা';
+  readyText(); contText(); renderInv(); cityMap.refreshLang(); props.refreshText(); hud(); if (creatorOpen) { renderCreator(); }
+}
+for (const b of document.querySelectorAll('.langBtn')) b.onclick = () => { setLang(lang === 'bn' ? 'en' : 'bn'); refreshLang(); };
+refreshLang();
+$('prog').firstChild.style.width = '100%';
+$('go').disabled = false;
+window.__game = { voices, scape, barks, get AC() { return AC; }, get dayNow() { return dayNow; }, player, S, inv, get game() { return game; }, get gfx() { return gfx; }, setQuality, camera, planTiles: (x, z) => world.update(x, z), world, prepareArea, weather, veh, enemies, dogs, ai, get aiMs() { return aiMs; }, spawnNishi: (variant, x = player.x + 30, z = player.z) => spawnNishi(variant || 'nishi', x, z), loot, npcObjs, setTime: t => { game.t = t; }, get cityMap() { return cityMap; }, roads, props, metro, moveVehicle(v, x, z, y, a) {
+  if (v.driven && drive && drive.v === v) { Object.assign(v, { x, z, y: y || 0, a }); drive.pv.teleport(x, y || 0, z, a); drive.dry = { x, y: y || 0, z, a }; player.x = x; player.z = z; player.y = y || 0; return; }
+  gDel(vehGrid, v.id, v.x, v.z); Object.assign(v, { x, z, y, a, pitch: 0, roll: 0 }); gAdd(vehGrid, v.id, x, z);
+  if (physParked.has(v.id)) phys.addParked(v.id, v.t, x, y || 0, z, a); // addParked replaces the old body
+  refreshVehicles(player.x, player.z);
+}, enterVehicle, exitVehicle, phys, pc, placePlayer };

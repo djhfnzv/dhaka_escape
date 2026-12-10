@@ -1,0 +1,19 @@
+{
+  "name": "wasm-kernels",
+  "version": "1.0.0",
+  "description": "AssemblyScript kernels for the Dhaka streaming world engine (game/engine). Output: game/engine/wasm/kernels.wasm",
+  "scripts": {
+    "asbuild": "asc assembly/index.ts --outFile ../../game/engine/wasm/kernels.wasm -O3 --runtime stub --noAssert --use abort= --initialMemory 16",
+    "asbuild:debug": "asc assembly/index.ts --outFile build/debug.wasm --textFile build/debug.wat --runtime stub --debug --use abort=",
+    "test": "node test/test.mjs && node test/stream.test.mjs && node test/worker.test.mjs",
+    "world-test": "node test/make_world_test.mjs"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "devDependencies": {
+    "assemblyscript": "0.28.21"
+  },
+  "private": true
+}

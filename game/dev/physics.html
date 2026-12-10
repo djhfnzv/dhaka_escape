@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>dev: physics.js (Rapier)</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#20222a;color:#eee;font:12px/1.45 ui-monospace,Consolas,monospace}
+canvas{display:block}
+#hud{position:fixed;left:8px;top:8px;background:#000b;padding:6px 9px;border-radius:4px;max-width:560px;white-space:pre-wrap}
+#spots{position:fixed;right:8px;top:8px;background:#000b;padding:6px 9px;border-radius:4px}
+#spots a{color:#9cf;margin-left:8px;cursor:pointer}
+#perf{position:fixed;right:8px;bottom:8px;background:#000b;padding:4px 8px;border-radius:4px;font-size:14px;white-space:pre}
+#log{position:fixed;left:8px;bottom:8px;background:#000b;padding:4px 8px;border-radius:4px;white-space:pre;min-width:280px}
+#flash{position:fixed;inset:0;pointer-events:none;background:#f30;opacity:0;transition:opacity .25s}
+</style>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+"three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}
+</script>
+</head>
+<body>
+<div id="hud">loading…</div>
+<div id="spots">jump:<a data-s="khilgaon">Khilgaon ramp</a><a data-s="olddhaka">Old Dhaka</a><a data-s="footbridge">nearest footbridge</a><a data-s="stairs">test stairs</a></div>
+<div id="perf">-- fps</div>
+<div id="log"></div>
+<div id="flash"></div>
+<script type="module">
+// Standalone test page for game/physics.js. Draws the physics colliders themselves (walls, decks, parapets, pillars,
+// medians, pavements as flat-shaded boxes and ribbons), plus simple vehicles, parked vehicles, cones and barriers.
+// Keys: WASD drive / walk, Space handbrake / jump, C cycles sedan > CNG > rickshaw, Tab walk <-> drive,
+// Shift sprint, R toggles the real roads.js meshes, P toggles collider meshes, mouse drag looks around.
+import * as THREE from 'three';
+import { createRoadsAsync } from '../roads.js';
+import { createPhysics, VEHICLES, RAPIER_VERSION } from '../physics.js';
+
+const $ = id => document.getElementById(id), hud = $('hud'), perfEl = $('perf'), logEl = $('log');
+const say = t => { hud.textContent = t; };
+
+// ---------------------------------------------------------------- data: world/ (streamed tiles) or dhaka.json
+let M, man = null;
+try {
+  man = await (await fetch('../world/manifest.json')).json();
+  say('loading world/base.json…'); M = await (await fetch('../world/base.json')).json();
+} catch { man = null; say('world/ missing: loading dhaka.json…'); M = await (await fetch('../dhaka.json')).json(); }
+
+// ---------------------------------------------------------------- three
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5)); renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.prepend(renderer.domElement);
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0xb9c6cc); scene.fog = new THREE.Fog(0xb9c6cc, 200, 900);
+const camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.2, 2000);
+scene.add(new THREE.HemisphereLight(0xe6eeff, 0x6b5a45, 1.4));
+const sun = new THREE.DirectionalLight(0xfff1dc, 2.2); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -60, right: 60, top: 60, bottom: -60, near: 1, far: 300 }); sun.shadow.bias = -0.0006;
+scene.add(sun, sun.target);
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(20000, 20000).rotateX(-Math.PI / 2), new THREE.MeshLambertMaterial({ color: 0x7d8c6a }));
+ground.receiveShadow = true; scene.add(ground);
+const grid = new THREE.GridHelper(2000, 200, 0x55604c, 0x6a7660); grid.position.y = 0.01; scene.add(grid);
+addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
+
+// ---------------------------------------------------------------- roads.js (lazy: logic data now, meshes on demand)
+say('building roads.js data (lazy)…');
+const roadsGroup = new THREE.Group(); roadsGroup.visible = false; scene.add(roadsGroup);
+const roads = await createRoadsAsync({ THREE, scene: roadsGroup, M, lazy: true });
+
+// ---------------------------------------------------------------- physics
+say('loading Rapier ' + RAPIER_VERSION + ' (WASM) from jsDelivr…');
+const P = await createPhysics({ THREE, roads, gravity: -14, M });
+const KIND_COL = { building: 0xd9d2c3, road: 0xa8a49b, static: 0xe39b3b };
+const cellMeshes = new Map(), cellGroup = new THREE.Group(); scene.add(cellGroup);
+const mats = {}; for (const k in KIND_COL) mats[k] = new THREE.MeshLambertMaterial({ color: KIND_COL[k], side: THREE.DoubleSide, flatShading: true });
+P.debug.onCell((kind, key, V, I) => {
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(V), 3)); g.setIndex(new THREE.BufferAttribute(new Uint32Array(I), 1));
+  const g2 = g.toNonIndexed(); g.dispose(); g2.computeVertexNormals();
+  const m = new THREE.Mesh(g2, mats[kind] || mats.static); m.castShadow = m.receiveShadow = true; cellGroup.add(m); cellMeshes.set(kind + ':' + key, m);
+}, (kind, key) => { const m = cellMeshes.get(kind + ':' + key); if (m) { cellGroup.remove(m); m.geometry.dispose(); cellMeshes.delete(kind + ':' + key); } });
+
+// ---------------------------------------------------------------- building tiles: decode DKB1 ourselves (ENGINE.md)
+function decodeDKB1(buf) {
+  const dv = new DataView(buf); if (dv.getUint32(0, true) !== 0x31424b44) throw new Error('not DKB1');
+  const n = dv.getUint32(4, true), x0 = dv.getFloat32(8, true), z0 = dv.getFloat32(12, true), out = []; let o = 16;
+  for (let i = 0; i < n; i++) {
+    const h = dv.getUint16(o, true) / 10, flags = dv.getUint8(o + 2), id = dv.getUint32(o + 4, true); o += 8;
+    const k = dv.getUint16(o, true); o += 2; const ring = new Float32Array(2 * k);
+    for (let j = 0; j < k; j++) { ring[2 * j] = x0 + dv.getInt16(o, true) / 10; ring[2 * j + 1] = z0 + dv.getInt16(o + 2, true) / 10; o += 4; }
+    out.push({ ring, h, flags, id });
+  }
+  return out;
+}
+const tileState = new Map(); // key -> 'loading' | 'loaded'
+let fallbackTiles = null;
+if (!man) { // dhaka.json: group M.buildings ([h, x0, z0, ...]) into 500 m tiles by centroid
+  fallbackTiles = new Map();
+  for (const b of M.buildings || []) {
+    const ring = Float32Array.from(b.slice(1)); let cx = 0, cz = 0; for (let j = 0; j < ring.length; j += 2) { cx += ring[j]; cz += ring[j + 1]; } cx /= ring.length / 2; cz /= ring.length / 2;
+    const key = Math.floor(cx / 500) + '_' + Math.floor(cz / 500); let a = fallbackTiles.get(key); if (!a) fallbackTiles.set(key, a = []); a.push({ ring, h: b[0] });
+  }
+}
+function streamTiles(x, z, R = 700, drop = 1000) {
+  const list = man ? man.tiles.map(t => [t[0], t[1]]) : [...fallbackTiles.keys()].map(k => k.split('_').map(Number));
+  for (const [ix, iz] of list) {
+    const key = ix + '_' + iz, d = Math.hypot(ix * 500 + 250 - x, iz * 500 + 250 - z);
+    if (d < R && !tileState.has(key)) {
+      tileState.set(key, 'loading');
+      if (man) fetch('../world/' + man.buildings.replace('{ix}', ix).replace('{iz}', iz)).then(r => r.arrayBuffer()).then(b => { if (tileState.get(key) === 'loading') { P.addBuildingTile(key, decodeDKB1(b)); tileState.set(key, 'loaded'); } }).catch(() => tileState.set(key, 'loaded'));
+      else { P.addBuildingTile(key, fallbackTiles.get(key)); tileState.set(key, 'loaded'); }
+    } else if (d > drop && tileState.has(key)) { P.removeBuildingTile(key); tileState.delete(key); }
+  }
+}
+
+// ---------------------------------------------------------------- spots
+const RD = roads.debug.roads;
+function findKhilgaon() {
+  for (let i = 0; i < M.roads.length; i++) {
+    const inf = M.roadInfo[i], nm = inf && inf[3] >= 0 ? M.roadNames[inf[3]][0] : '', H = M.roadH[i];
+    if (/Khilgaon Flyover$/.test(nm) && H && H[0] === 0 && H[2] > 1 && H[H.length - 1] > 6) {
+      const r = M.roads[i], ux = r[3] - r[1], uz = r[4] - r[2], l = Math.hypot(ux, uz);
+      return { x: r[1] - ux / l * 35, z: r[2] - uz / l * 35, a: Math.atan2(-uz / l, ux / l), road: i };
+    }
+  }
+  return { x: 2690, z: 255, a: -0.9 };
+}
+const KH = findKhilgaon();
+function nearestFootbridge(x, z) {
+  let best = null;
+  for (let i = 0; i < RD.PX.length; i++) {
+    if (RD.CLS[i] !== 7 || !RD.PH[i]) continue; const Pp = RD.PX[i], H = RD.PH[i], n = Pp.length / 2;
+    for (const k of [0, n - 1]) if (H[k] < 0.3) { const d = Math.hypot(Pp[2 * k] - x, Pp[2 * k + 1] - z); if (!best || d < best.d) { const k2 = k ? k - 1 : 1; best = { d, x: Pp[2 * k], z: Pp[2 * k + 1], a: Math.atan2(-(Pp[2 * k2 + 1] - Pp[2 * k + 1]), Pp[2 * k2] - Pp[2 * k]) }; } }
+  }
+  return best;
+}
+
+// ---------------------------------------------------------------- simple meshes
+const box = (sx, sy, sz, col) => { const m = new THREE.Mesh(new THREE.BoxGeometry(sx, sy, sz), new THREE.MeshLambertMaterial({ color: col })); m.castShadow = m.receiveShadow = true; return m; };
+const VCOL = { sedan: 0xf2f2ef, cng: 0x2f8f3a, rick: 0xe8317a, bus: 0xb8322a };
+const WHEEL = new THREE.CylinderGeometry(1, 1, 1, 14).rotateX(Math.PI / 2), wheelMat = new THREE.MeshLambertMaterial({ color: 0x222222 }), hubMat = new THREE.MeshLambertMaterial({ color: 0xbbbbbb });
+const WHEELPOS = { sedan: [[1.3, 0.76], [1.3, -0.76], [-1.3, 0.76], [-1.3, -0.76]], cng: [[1.12, 0], [-0.75, 0.62], [-0.75, -0.62]], rick: [[0.8, 0], [-0.8, 0.6], [-0.8, -0.6]], bus: [[3.4, 1.12], [3.4, -1.12], [-3.2, 1.12], [-3.2, -1.12]] };
+function vehicleMesh(type) {
+  const T = VEHICLES[type], g = new THREE.Group();
+  const body = box(T.hl * 2, T.y1 - T.y0 - (type === 'sedan' ? 0.5 : 0), T.hw * 2, VCOL[type]); body.position.y = (T.y0 + T.y1 - (type === 'sedan' ? 0.5 : 0)) / 2; g.add(body);
+  if (type === 'sedan') { const cab = box(2.3, 0.5, 1.5, 0x334455); cab.position.set(-0.2, T.y1 - 0.25, 0); g.add(cab); }
+  const nose = box(0.12, 0.12, T.hw * 1.6, 0xffe9a0); nose.position.set(T.hl, (T.y0 + T.y1) / 2, 0); g.add(nose); // shows the front
+  g.wheels = [];
+  for (const [wx, wz] of WHEELPOS[type]) {
+    const piv = new THREE.Group(), spin = new THREE.Group(), w = new THREE.Mesh(WHEEL, wheelMat), hub = box(0.3, 0.06, 0.05, 0xbbbbbb);
+    w.scale.set(T.r, T.r, type === 'rick' ? 0.06 : 0.2); hub.scale.set(T.r * 3, 1, 1); hub.position.z = (wz >= 0 ? 1 : -1) * 0.11;
+    piv.position.set(wx, T.r, wz); spin.add(w, hub); piv.add(spin); g.add(piv); g.wheels.push({ piv, spin });
+  }
+  scene.add(g); return g;
+}
+const PROPCOL = { cone: 0xff6a00, wbar: 0xff8c1a };
+function propMesh(kind) {
+  let m;
+  if (kind === 'cone') { m = new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.72, 10).translate(0, 0.36, 0), new THREE.MeshLambertMaterial({ color: PROPCOL.cone })); }
+  else { m = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.8, 0.46).translate(0, 0.4, 0), new THREE.MeshLambertMaterial({ color: PROPCOL.wbar })); }
+  m.castShadow = true; scene.add(m); return m;
+}
+
+// ---------------------------------------------------------------- scene setup: parked vehicles, props, stairs
+const parked = new Map(), props = new Map(); let parkSeq = 0, propSeq = 0;
+function addParked(type, x, y, z, a) { const id = 'pk' + parkSeq++; P.addParked(id, type, x, y, z, a); const m = vehicleMesh(type); m.position.set(x, y, z); m.rotation.y = a; parked.set(id, { type, m }); return id; }
+function addProp(kind, x, z, a = 0) { const id = 'pr' + propSeq++; P.addProp(id, kind, x, 0, z, a); const m = propMesh(kind); m.position.set(x, 0, z); m.rotation.y = a; props.set(id, m); return id; }
+P.onParkedMoved((id, q) => { const p = parked.get(id); if (p) { p.m.position.set(q.x, q.y, q.z); p.m.quaternion.set(q.q.x, q.q.y, q.q.z, q.q.w); } });
+P.onPropMoved((id, q) => { const m = props.get(id); if (m) { m.position.set(q.x, q.y, q.z); m.quaternion.set(q.q.x, q.q.y, q.q.z, q.q.w); } });
+function clearParkedAndProps() { for (const [id, p] of parked) { P.removeParked(id); scene.remove(p.m); } parked.clear(); for (const [id, m] of props) { P.removeProp(id); scene.remove(m); } props.clear(); }
+// parked vehicles along the left kerb of ground roads near (x, z), and cones in a row across the way ahead
+function populate(x, z, a) {
+  clearParkedAndProps();
+  let n = 0;
+  for (let i = 0; i < RD.PX.length && n < 24; i++) {
+    if (RD.PH[i] || RD.CLS[i] > 5 || RD.W[i] < 5) continue; const Pp = RD.PX[i];
+    for (let k = 0; k + 3 < Pp.length && n < 24; k += 2) {
+      const ax = Pp[k], az = Pp[k + 1], bx = Pp[k + 2], bz = Pp[k + 3], L = Math.hypot(bx - ax, bz - az); if (L < 14) continue;
+      const mx = (ax + bx) / 2, mz = (az + bz) / 2, d = Math.hypot(mx - x, mz - z); if (d > 160 || d < 20) continue;
+      const ux = (bx - ax) / L, uz = (bz - az) / L, off = RD.W[i] / 2 - 1.1;
+      addParked(['sedan', 'cng', 'rick', 'sedan', 'bus'][n % 5], mx + uz * off, 0, mz - ux * off, Math.atan2(-uz, ux)); n++;
+    }
+  }
+  const fx = Math.cos(a), fz = -Math.sin(a), lx = fz, lz = -fx;
+  for (let i = -3; i <= 3; i++) addProp('cone', x + fx * 18 + lx * i * 0.9, z + fz * 18 + lz * i * 0.9);
+  addProp('wbar', x + fx * 24 + lx * 1.5, z + fz * 24 + lz * 1.5, a + Math.PI / 2); addProp('wbar', x + fx * 24 - lx * 1.5, z + fz * 24 - lz * 1.5, a + Math.PI / 2);
+  // two parked sedans to ram, just ahead and to the side
+  addParked('sedan', x + fx * 34 + lx * 2.5, 0, z + fz * 34 + lz * 2.5, a + 0.3);
+  addParked('cng', x + fx * 40 - lx * 2.2, 0, z + fz * 40 - lz * 2.2, a - 0.2);
+}
+function addStairs(x, z, a) { // 10 steps of 0.17 m (0.3 m tread) up to a landing, plus a 0.2 m kerb strip, near (x, z)
+  const fx = Math.cos(a), fz = -Math.sin(a), lx = fz, lz = -fx, bx = x + lx * 9, bz = z + lz * 9;
+  for (let i = 0; i < 10; i++) { const s = i * 0.3, h = (i + 1) * 0.17; P.addBox('st' + i, bx + fx * s, h / 2, bz + fz * s, 0.15, h / 2, 1.2, a); }
+  P.addBox('stland', bx + fx * (3 + 1.5), 0.85, bz + fz * (3 + 1.5), 1.65, 0.85, 1.2, a);
+  P.addBox('kerb', x + lx * 5, 0.1, z + lz * 5, 6, 0.1, 1.0, a);
+}
+
+// ---------------------------------------------------------------- player
+const TYPES = ['sedan', 'cng', 'rick'];
+let mode = 'drive', vtype = 0, veh = null, vMesh = null, ch = null, chMesh = null, myParked = null;
+const camS = { yaw: 0, pitch: 0.25, pos: new THREE.Vector3() };
+function spawnVehicle(type, x, y, z, a) {
+  if (veh) { veh.destroy(); scene.remove(vMesh); }
+  veh = P.createVehicle(type, { x, y, z, a }); vMesh = vehicleMesh(type);
+}
+const charMesh = () => { const g = new THREE.Group(), b = new THREE.Mesh(new THREE.CapsuleGeometry(0.4, 0.95, 4, 10), new THREE.MeshLambertMaterial({ color: 0x3060c0 })); b.position.y = 0.875; b.castShadow = true; const h = box(0.2, 0.1, 0.3, 0xffd9a0); h.position.set(0, 1.5, -0.35); g.add(b, h); scene.add(g); return g; };
+function teleport(x, z, a, keepMode = false) {
+  P.setRoadArea(x, z); streamTiles(x, z); P.flush();
+  const y = 0.05;
+  if (ch) { ch.destroy(); scene.remove(chMesh); ch = null; }
+  if (myParked) { P.removeParked(myParked); scene.remove(parked.get(myParked).m); parked.delete(myParked); myParked = null; }
+  spawnVehicle(TYPES[vtype], x, y, z, a); mode = 'drive';
+  camS.yaw = 0; populate(x, z, a);
+}
+function toggleMode() {
+  if (mode === 'drive') { // leave the vehicle: it becomes a parked vehicle; walk from beside it
+    const q = veh.pose(); if (Math.abs(q.speed) > 3) return logLine('slow down to get out');
+    const type = TYPES[vtype]; veh.destroy(); scene.remove(vMesh); veh = null;
+    myParked = addParked(type, q.x, q.y, q.z, q.a);
+    const sx = Math.sin(q.a), sz = Math.cos(q.a), T = VEHICLES[type];
+    ch = P.createCharacter({ x: q.x + sx * (T.hw + 0.8), y: q.y + 0.05, z: q.z + sz * (T.hw + 0.8) }); chMesh = charMesh();
+    camS.yaw = q.a - Math.PI / 2; mode = 'walk'; // walk view forward = (-sin yaw, -cos yaw), as in main.js
+  } else { // get back in: the parked one if close, else a new vehicle here
+    const s = ch.position(); let x = s.x, y = s.y, z = s.z, a = camS.yaw + Math.PI / 2;
+    if (myParked) { const q = P.parkedPose(myParked); if (q && Math.hypot(q.x - s.x, q.z - s.z) < 6) { x = q.x; y = q.y; z = q.z; a = q.a; } P.removeParked(myParked); scene.remove(parked.get(myParked).m); parked.delete(myParked); myParked = null; }
+    ch.destroy(); scene.remove(chMesh); ch = null; spawnVehicle(TYPES[vtype], x, y + 0.05, z, a); mode = 'drive';
+  }
+}
+
+// ---------------------------------------------------------------- input
+const keys = {}; let showRoads = false;
+addEventListener('keydown', e => {
+  if (e.code === 'Tab') { e.preventDefault(); toggleMode(); return; }
+  if (e.code === 'Space') e.preventDefault();
+  keys[e.code] = true;
+  if (e.code === 'KeyC' && mode === 'drive') { const q = veh.pose(); vtype = (vtype + 1) % TYPES.length; spawnVehicle(TYPES[vtype], q.x, q.y + 0.1, q.z, q.a); logLine('vehicle: ' + TYPES[vtype]); }
+  if (e.code === 'KeyR') { showRoads = !showRoads; roadsGroup.visible = showRoads; for (const m of cellMeshes.values()) if (m.material === mats.road) m.visible = !showRoads; }
+  if (e.code === 'KeyP') cellGroup.visible = !cellGroup.visible;
+});
+addEventListener('keyup', e => { keys[e.code] = false; });
+let drag = null;
+renderer.domElement.addEventListener('pointerdown', e => { drag = { x: e.clientX, y: e.clientY }; });
+addEventListener('pointerup', () => { drag = null; });
+addEventListener('pointermove', e => { if (!drag) return; camS.yaw -= (e.clientX - drag.x) * 0.005; camS.pitch = Math.max(-0.3, Math.min(1.2, camS.pitch + (e.clientY - drag.y) * 0.004)); drag.x = e.clientX; drag.y = e.clientY; });
+for (const a of document.querySelectorAll('#spots a')) a.onclick = () => {
+  const s = a.dataset.s, c0 = mode === 'drive' ? veh.pose() : ch.position(), cur = { x: c0.x, z: c0.z, a: mode === 'drive' ? c0.a : camS.yaw + Math.PI / 2 };
+  if (s === 'khilgaon') teleport(KH.x, KH.z, KH.a);
+  else if (s === 'olddhaka') teleport(752, 3766, 0.3);
+  else if (s === 'footbridge') { const f = nearestFootbridge(cur.x, cur.z); if (f) { teleport(f.x - Math.cos(f.a) * 6, f.z + Math.sin(f.a) * 6, f.a); toggleMode(); } }
+  else if (s === 'stairs') { teleport(cur.x, cur.z, cur.a); addStairs(cur.x, cur.z, cur.a); }
+};
+
+// ---------------------------------------------------------------- impacts and log
+const lines = [];
+function logLine(t) { lines.push(t); if (lines.length > 7) lines.shift(); logEl.textContent = lines.join('\n'); }
+P.onImpact(e => {
+  logLine(`impact ${e.kind}${e.id != null ? ' ' + e.id : ''}: dv ${e.dv.toFixed(1)} m/s, J ${Math.round(e.impulse)} N s`);
+  if (e.dv > 4) { const f = $('flash'); f.style.opacity = Math.min(0.6, (e.dv - 4) / 12); setTimeout(() => { f.style.opacity = 0; }, 80); }
+});
+
+// ---------------------------------------------------------------- start
+say('streaming colliders…');
+addStairs(KH.x, KH.z, KH.a);
+teleport(KH.x, KH.z, KH.a);
+let last = performance.now(), fpsN = 0, fpsT = 0, fps = 0, physMs = 0, slowT = 0;
+const tmp = new THREE.Vector3();
+function frame() {
+  requestAnimationFrame(frame);
+  const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000); last = now;
+  fpsN++; fpsT += dt; if (fpsT > 0.5) { fps = fpsN / fpsT; fpsN = 0; fpsT = 0; }
+  // input -> physics
+  let focus;
+  if (mode === 'drive') veh.setInput({ throttle: keys.KeyW ? 1 : 0, brake: keys.KeyS ? 1 : 0, steer: (keys.KeyA ? 1 : 0) - (keys.KeyD ? 1 : 0), handbrake: !!keys.Space });
+  const t0 = performance.now();
+  P.step(dt);
+  if (mode === 'walk') {
+    let mx = 0, mz = 0; if (keys.KeyW) mz -= 1; if (keys.KeyS) mz += 1; if (keys.KeyA) mx -= 1; if (keys.KeyD) mx += 1;
+    const l = Math.hypot(mx, mz) || 1, sp = (keys.ShiftLeft ? 7.5 : 4.4) * dt, sn = Math.sin(camS.yaw), cs = Math.cos(camS.yaw);
+    const s = ch.move((mx * cs + mz * sn) / l * sp, (-mx * sn + mz * cs) / l * sp, !!keys.Space, dt);
+    if (s.fall > 6) logLine('landed at ' + s.fall.toFixed(1) + ' m/s' + (s.fall > 11 ? ' (would hurt)' : ''));
+    chMesh.position.set(s.x, s.y, s.z); chMesh.rotation.y = camS.yaw;
+    focus = s;
+  }
+  physMs = physMs * 0.9 + (performance.now() - t0) * 0.1;
+  // vehicle visuals and camera
+  let tx, ty, tz, yaw;
+  if (mode === 'drive') {
+    const q = veh.pose(); focus = q;
+    vMesh.position.set(q.x, q.y, q.z); vMesh.quaternion.set(q.q.x, q.q.y, q.q.z, q.q.w);
+    q.wheels.forEach((w, i) => { const W = vMesh.wheels[i]; W.piv.position.y = w.y; W.piv.rotation.y = w.steer; W.spin.rotation.z = w.spin; });
+    tx = q.x; ty = q.y + 1.3; tz = q.z; yaw = q.a + Math.PI + camS.yaw; camS.yaw *= 1 - Math.min(1, (keys.KeyW ? 1.5 : 0.3) * dt);
+  } else { const s = ch.position(); tx = s.x; ty = s.y + 1.6; tz = s.z; yaw = camS.yaw - Math.PI / 2; }
+  const dist = mode === 'drive' ? 7.5 : 4, cp = Math.cos(camS.pitch), dir = tmp.set(Math.cos(yaw) * cp, Math.sin(camS.pitch), -Math.sin(yaw) * cp);
+  const hit = P.raycast({ x: tx, y: ty, z: tz }, dir, dist, P.GROUPS.STATIC), d = hit ? Math.max(0.6, hit.dist - 0.3) : dist;
+  const want = new THREE.Vector3(tx + dir.x * d, ty + dir.y * d, tz + dir.z * d);
+  camS.pos.lerp(want, 1 - Math.exp(-10 * dt)); camera.position.copy(camS.pos); camera.lookAt(tx, ty, tz);
+  sun.position.set(tx + 40, 90, tz + 25); sun.target.position.set(tx, 0, tz);
+  // streaming
+  P.setRoadArea(focus.x, focus.z);
+  slowT -= dt; if (slowT <= 0) { slowT = 0.5; streamTiles(focus.x, focus.z); if (showRoads) roads.setVisibleAround(focus.x, focus.z, 450, 6); }
+  renderer.render(scene, camera);
+  // HUD
+  const st = P.stats();
+  if (fpsN === 0) {
+    perfEl.textContent = `${fps.toFixed(0)} fps   physics ${physMs.toFixed(2)} ms/frame (${st.substeps} substeps, step avg ${st.stepMs.toFixed(2)} max ${st.stepMsMax.toFixed(2)})`;
+    const head = mode === 'drive'
+      ? `DRIVE ${TYPES[vtype]}  ${Math.round(Math.abs(focus.speed) * 3.6)} km/h  y ${focus.y.toFixed(2)}  pitch ${(focus.pitch * 57.3).toFixed(1)}  roll ${(focus.roll * 57.3).toFixed(1)}  ${focus.grounded ? 'grounded' : 'AIRBORNE'}`
+      : `WALK  y ${focus.y.toFixed(2)}  ${focus.grounded ? 'grounded' : 'airborne vy ' + focus.vy.toFixed(1)}  (roads.heightAt ${roads.heightAt(focus.x, focus.z, focus.y).toFixed(2)})`;
+    say(`${head}\nx ${focus.x.toFixed(1)}  z ${focus.z.toFixed(1)}   Rapier ${RAPIER_VERSION}\n` +
+      `colliders ${st.colliders} (road cells ${st.roadCells}, building cells ${st.buildingCells}, queued ${st.queued}), static tris ${st.staticTris}\n` +
+      `parked ${st.parked} (${st.parkedDynamic} knocked), props ${st.props} (${st.propsAwake} awake), tiles ${[...tileState.values()].filter(s => s === 'loaded').length}\n` +
+      `WASD drive/walk · Space handbrake/jump · C sedan>CNG>rickshaw · Tab walk/drive · Shift sprint\nR real road meshes ${showRoads ? 'on' : 'off'} · P collider meshes · drag to look`);
+  }
+}
+frame();
+</script>
+</body>
+</html>
