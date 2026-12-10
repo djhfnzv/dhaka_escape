@@ -11,7 +11,7 @@ import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
 import { buildSedan, buildCNG, buildRickshaw, buildBus, buildPerson, animatePerson, plateTexture, drawLabel } from './models.js';
 import { loadCharacterAssets, makeCharacter, makeNishi, makeDog, dogReady } from './characters.js';
 import { t, pick, lang, setLang, applyStatic, digits, fmtN } from './i18n.js';
-import { createCityMap } from './citymap.js';
+import { createCityMap, buildSearchIndex, searchPlaces } from './citymap.js';
 import { createGamepad } from './gamepad.js';
 import { createVoices } from './voices.js';
 import { createSoundscape } from './soundscape.js';
@@ -23,7 +23,7 @@ import { createStreetProps } from './streetprops.js';
 import { createWorldStream } from './engine/worldstream.js';
 import { createPhysics, loadRapier } from './physics.js';
 import { createAI, loadRecast, insideSafe, NISHI_TYPES } from './ai.js';
-import { createNet, createVoice } from './net.js';
+import { createNet, createVoice, GIVE_ITEMS } from './net.js';
 import { createNetUI } from './netui.js';
 applyStatic();
 loadRapier().catch(() => {}); // start the Rapier WASM download now; createPhysics (vehicles section) awaits the same promise
@@ -1464,11 +1464,13 @@ function pollPad(dt) {
   padCtx.screen = padScreen(); padCtx.inVehicle = !!player.veh;
   pad.poll(padCtx);
   if (!GP.active || padCtx.screen !== 'game') return;
-  if (player.veh) { camState.yaw -= GP.lookX * 2.4 * dt; camState.pitch = clamp(camState.pitch - GP.lookY * 1.2 * dt, -0.3, 0.8); }
+  if (player.veh || ride) { camState.yaw -= GP.lookX * 2.4 * dt; camState.pitch = clamp(camState.pitch - GP.lookY * 1.2 * dt, -0.3, 0.8); }
   else { player.yaw -= GP.lookX * 2.8 * dt; player.pitch = clamp(player.pitch - GP.lookY * 2 * dt, -1.4, 1.4); }
 }
 addEventListener('keydown', e => {
   if (netUI?.chatOpen) return; // typing a chat message: no game keys
+  if (conOpen) { if (e.code === 'Backquote' || e.code === 'Escape') { e.preventDefault(); closeConsole(); } else conIn.focus(); return; } // the console's input has its own keys
+  if ((e.code === 'Backquote' || e.key === '`' || e.key === '~') && !game.dead && !game.paused && $('start').style.display === 'none' && !creatorOpen) { e.preventDefault(); openConsole(); return; }
   if (e.code === 'Tab') e.preventDefault(); // Tab switches the camera, never moves focus in game
   keys[e.code] = true;
   if (game.dead || $('start').style.display !== 'none') return;
@@ -1476,9 +1478,15 @@ addEventListener('keydown', e => {
   if (cityMap.isOpen()) return;
   if (coop() && !game.paused && coopKey(e)) return; // Enter: chat, B: push to talk
   if (game.paused || e.repeat || game.downed) return;
+  if (giveR && giveKey(e)) return; // the give panel takes 1-5 and Y
+  if (e.code === 'KeyY' && coop()) { giveOpen(); return; }
   if (e.code === 'KeyE') interact();
   if (e.code === 'KeyF' && metro.riding()) return;
-  if (e.code === 'KeyF') { if (player.veh) exitVehicle(); else { const v = nearestVehicle(1.8); if (v) enterVehicle(v); else say(t('No vehicle close enough. Walk right up to one.')); } }
+  if (e.code === 'KeyF') {
+    if (ride) leaveRide();
+    else if (player.veh) exitVehicle();
+    else { const rr = coop() ? nearestRideable(2.2) : null, v = rr ? null : nearestVehicle(1.8); if (rr) boardRide(rr); else if (v) enterVehicle(v); else say(t('No vehicle close enough. Walk right up to one.')); }
+  }
   if (e.code === 'Digit1') use('food'); if (e.code === 'Digit2') use('water'); if (e.code === 'Digit3') use('med');
   if (e.code === 'KeyR') useFuel();
   if (e.code === 'KeyC') buildBarrel();
@@ -1498,19 +1506,19 @@ addEventListener('keydown', e => {
 addEventListener('keyup', e => { keys[e.code] = false; if (e.code === 'KeyB') vchat?.setPTT(false); });
 addEventListener('mousemove', e => {
   if (!(locked || dragLook) || game.paused || cityMap.isOpen()) return;
-  if (player.veh) { camState.yaw -= e.movementX * 0.003; camState.pitch = clamp(camState.pitch - e.movementY * 0.002, -0.3, 0.8); return; }
+  if (player.veh || ride) { camState.yaw -= e.movementX * 0.003; camState.pitch = clamp(camState.pitch - e.movementY * 0.002, -0.3, 0.8); return; }
   player.yaw -= e.movementX * 0.0022; player.pitch = clamp(player.pitch - e.movementY * 0.0022, -1.4, 1.4);
 });
 $('c').addEventListener('mousedown', e => {
-  if (game.paused || game.dead) return;
+  if (game.paused || game.dead || conOpen) return;
   if (e.button === 2) { dragLook = true; return; }
-  if (e.button === 0) { if (!locked) tryLock(); if (!player.veh) swing(); }
+  if (e.button === 0) { if (!locked) tryLock(); if (!player.veh && !ride) swing(); }
 });
 addEventListener('mouseup', e => { if (e.button === 2) dragLook = false; });
 addEventListener('contextmenu', e => e.preventDefault());
 document.addEventListener('pointerlockchange', () => {
   locked = document.pointerLockElement === $('c');
-  if (!locked && !game.dead && !game.paused && !cityMap.isOpen() && lockWorked && !netUI?.chatOpen) pause(true);
+  if (!locked && !game.dead && !game.paused && !cityMap.isOpen() && lockWorked && !netUI?.chatOpen && !conOpen) pause(true);
 });
 function tryLock() { try { const p = $('c').requestPointerLock(); lockWorked = true; if (p && p.catch) p.catch(() => { lockWorked = false; }); } catch { lockWorked = false; } }
 function pause(on) { game.paused = on; $('pause').style.display = on ? 'grid' : 'none'; if (on) saveGame(); }
@@ -1809,6 +1817,8 @@ function update(dt) {
   // movement
   let sprint = false, wet = false;
   if (player.veh) updateDriving(dt, dayRaw);
+  else if (ride) { /* a passenger: coopFrame() seats the player and the camera once the driver's vehicle has moved */ }
+  else if (travelling) { camera.position.set(player.x, player.y + 1.65, player.z); camera.rotation.set(player.pitch, player.yaw, 0); } // goto: held still while the area loads
   else if (metro.riding()) { // riding the metro: the train carries you
     const rp = metro.riderPose();
     player.x = rp.x; player.y = rp.y; player.z = rp.z; player.vy = 0; player.yaw += rp.dHeading; rodeTrain = true; // no physics move: the train carries you
@@ -1990,6 +2000,9 @@ function hud() {
     else if (n) msg = t('E  Talk to {name}', { name: npcName(n) });
     else if (i >= 0) msg = t('E  Search {where}', { where: shopName(loot[i]) });
     else if (sp) msg = sp.text;
+    else if (ride) msg = tpl(pick('F  Get out · riding with {n}', 'F  নেমে যান · {n}-এর সাথে যাচ্ছেন'), { n: remotes.get(ride.id)?.name || '…' });
+    else if (coop() && nearestRideable(2.2)) { const rr = nearestRideable(2.2), free = SEATS[rr.s.veh.t].length - seatsTaken(rr.id).size; msg = free > 0 ? tpl(pick('F  Ride with {n} ({f} seats free)', 'F  {n}-এর সাথে উঠুন ({f}টি সিট খালি)'), { n: rr.name, f: digits(free) }) : tpl(pick('{n}\'s vehicle is full', '{n}-এর গাড়িতে জায়গা নেই'), { n: rr.name }); }
+    else if (coop() && nearestTeammate(3)) msg = tpl(pick('Y  Give items to {n}', 'Y  {n}-কে জিনিস দিন'), { n: nearestTeammate(3).name });
     else if (vv) { const nm = vv.quest ? t('peacock rickshaw') : vehName(vv); msg = t(vv.t === 'rick' ? 'F  Ride the {v}' : 'F  Drive the {v}', { v: lang === 'bn' ? nm : nm.toLowerCase() }) + (VT[vv.t].fuelUse ? t(' (fuel {f}%)', { f: Math.round(vv.fuel) }) : ''); }
     else if (inWater(player.x, player.z) || weather.flood > 0.3) msg = t('E  Drink the water (risky)');
   }
@@ -2119,7 +2132,7 @@ function renderPreview() {
 // (server/server.mjs over /ws, or the host's browser over WebRTC) owns the clock, weather, emptied crates, fire barrels,
 // the quest stage and chat; the room's host runs the Nishi and dogs (ai.js) and sends them at 10 Hz. Everything here
 // runs only while coop() is true, so single player is untouched.
-const myMove = { moving: false, sprint: false }, coopPose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, anim: 'Idle', veh: null };
+const myMove = { moving: false, sprint: false }, coopPose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, anim: 'Idle', veh: null, ride: null };
 const remotes = new Map();                      // player id -> { root, ch, tag, spk, s (sampled pose), veh, ... }
 const rNishi = new Map(), rDogs = new Map();    // not the host: the host's Nishi and dogs, drawn here
 let coopAITgt = null, coopAITgtT = 0, coopAIIdx = 0, coopAISend = 0, coopDownT = 0, coopUIT = 0, coopSpkT = 0;
@@ -2277,6 +2290,7 @@ net.on('close', c => { coopEndLocal(); if (c.reason !== 'left') say(pick('Lost t
 net.on('hostleft', () => { coopEndLocal(); game.paused = true; $('pause').style.display = 'none'; document.exitPointerLock?.(); netUI.hostLeft(true); });
 
 function coopEndLocal() {
+  if (ride) leaveRide(false); giveClose();
   for (const id of [...remotes.keys()]) remoteDrop(id);
   for (const r of rNishi.values()) scene.remove(r.g); rNishi.clear(); for (const r of rDogs.values()) scene.remove(r.g); rDogs.clear();
   vchat.closeAll(); coopAITgt = null;
@@ -2518,10 +2532,20 @@ function remoteUpdate(R, now, dt) {
   R.has = true;
   const sv = s.veh && VT[s.veh.t] && !VT[s.veh.t].static ? s.veh : null;
   if (sv) remoteVeh(R, sv, dt); else if (R.veh) remoteVehRelease(R);
+  // a passenger: in a seat of my vehicle or of another teammate's
+  const rr = !sv && s.ride ? parseRide(s.ride) : null; let seatG = null, seatO = null, seatT = '';
+  if (rr) {
+    if (rr.d === net.id) { if (player.veh && drive) { seatG = drive.g; seatT = player.veh.t; } }
+    else { const D = remotes.get(rr.d); if (D && D.veh && D.has && D.s.veh) { seatG = D.veh.m.g; seatT = D.s.veh.t; } }
+    seatO = seatG && SEATS[seatT] ? SEATS[seatT][rr.seat] : null;
+  }
   if (R.veh) {
     const g = R.veh.m.g; if (R.root.parent !== g) g.add(R.root);
     if (sv.t === 'rick') R.root.position.set(0.15, 0.03, 0); else if (sv.t === 'cng') R.root.position.set(0.4, 0.4, 0); else R.root.position.set(-0.15, 0.35, 0.36);
     R.root.rotation.set(0, Math.PI / 2, 0); remoteBody(R, sv.t !== 'sedan'); // a sedan driver is behind glass: only the tag shows
+  } else if (seatO) {
+    if (R.root.parent !== seatG) seatG.add(R.root);
+    R.root.position.set(seatO[0], seatO[1], seatO[2]); R.root.rotation.set(0, Math.PI / 2, 0); remoteBody(R, seatT !== 'sedan');
   } else {
     if (R.root.parent !== scene) scene.add(R.root);
     R.root.position.set(s.x, s.y, s.z); R.root.rotation.set(0, s.yaw + Math.PI, 0); remoteBody(R, true);
@@ -2553,6 +2577,7 @@ function coopDown() {
   if (game.downed || game.dead) return;
   game.downed = true; coopDownT = 10; metro.cancelRide();
   if (player.veh && drive) { drive.speed = 0; exitVehicle(); }
+  if (ride) leaveRide(false); giveClose();
   playerChar?.once('Death'); sfx('die');
   say(pick('You are down! A teammate has 10 seconds… you will get back up beside them.', 'আপনি পড়ে গেছেন! ১০ সেকেন্ড পরে কোনো সঙ্গীর পাশে আবার উঠে দাঁড়াবেন।'));
 }
@@ -2582,13 +2607,16 @@ function coopFrame(dt) {
   { // my pose (net.sendPose keeps it to 15 Hz)
     const v = player.veh, P = coopPose;
     P.anim = game.downed || game.dead ? 'Death' : v ? (v.t === 'rick' ? 'Pedal' : 'Sit') : swingT > 0.15 ? 'Swing' : myMove.moving ? (player.y < 1 && (inWater(player.x, player.z) || weather.flood > 0.3) ? 'Walk' : 'Run') : 'Idle';
-    P.x = player.x; P.y = player.y; P.z = player.z; P.yaw = player.yaw; P.pitch = player.pitch; P.veh = null;
+    P.x = player.x; P.y = player.y; P.z = player.z; P.yaw = player.yaw; P.pitch = player.pitch; P.veh = null; P.ride = null;
+    if (ride && !game.downed && !game.dead) { P.anim = 'Sit'; P.ride = ride.id + ':' + ride.seat; }
     if (v && drive) { const q = drive.pv.pose(); P.veh = { id: v.id, t: v.t, x: q.x, y: q.y, z: q.z, a: q.a, pitch: q.pitch, roll: q.roll, speed: drive.speed, lights: drive.lightsOn }; }
     net.sendPose(P);
   }
   if (net.isHost && now - coopAISend > 95) { coopAISend = now; net.sendAI(coopAISnapshot()); }
   for (const [id, p] of net.players) remoteUpdate(remotes.get(id) || remoteAdd(p), now, dt);
   for (const id of [...remotes.keys()]) if (!net.players.has(id)) remoteDrop(id);
+  if (ride) updateRide(dt);
+  if (giveR && (!remotes.has(giveR.id) || !giveR.has || Math.hypot(giveR.s.x - player.x, giveR.s.z - player.z) > 6)) giveClose();
   if (!net.isHost) { coopRenderNishi(now, dt); coopRenderDogs(now, dt); }
   if (game.downed && !game.dead) {
     coopDownT -= dt;
@@ -2607,6 +2635,272 @@ function coopFrame(dt) {
   }
   if ((coopSpkT -= dt) <= 0) { coopSpkT = 0.15; const m = new Map([[net.id, vchat.talking && vchat.localLevel > 0.02]]); for (const id of net.players.keys()) m.set(id, vchat.speaking(id)); netUI.speaking(m); }
 }
+// ---- passenger seats: a car or CNG seats the driver and 3 passengers, a rickshaw its rider and 2 (co-op teammates)
+// Seat 0 is the driver's (drawn as above). A passenger sends 'driverId:seat' in its pose and every client draws it in
+// that seat of the driver's vehicle. Seats go first come; two players taking the same seat in the same instant both sit
+// there until one gets out (rare and harmless). Offsets: vehicle space, +x forward, +z the driver's side, feet height.
+const SEATS = {
+  sedan: [[-0.15, 0.35, 0.36], [-0.15, 0.35, -0.36], [-1.05, 0.35, 0.36], [-1.05, 0.35, -0.36]],
+  cng: [[0.4, 0.4, 0], [-0.72, 0.4, 0.38], [-0.72, 0.4, 0], [-0.72, 0.4, -0.38]],
+  rick: [[0.15, 0.03, 0], [-0.8, 0.47, 0.27], [-0.8, 0.47, -0.27]],
+};
+let ride = null; // a passenger: { id: the driver's player id, seat, t: vehicle type, lost: seconds without their vehicle }
+const parseRide = s => { const i = s.indexOf(':'); return { d: +s.slice(0, i), seat: +s.slice(i + 1) }; };
+function seatsTaken(driverId) { const u = new Set([0]); for (const R of remotes.values()) if (R.has && R.s.ride) { const r = parseRide(R.s.ride); if (r.d === driverId) u.add(r.seat); } return u; }
+function nearestRideable(maxD) { // the teammate-driven vehicle the player stands beside
+  let best = null, bd = maxD;
+  for (const R of remotes.values()) {
+    const sv = R.has && R.veh ? R.s.veh : null; if (!sv || !SEATS[sv.t]) continue;
+    const T = VT[sv.t], c = Math.cos(sv.a), s = Math.sin(sv.a), dx = player.x - sv.x, dz = player.z - sv.z;
+    const lx = dx * c - dz * s, lz = dx * s + dz * c, d = Math.hypot(Math.max(0, Math.abs(lx) - T.hl), Math.max(0, Math.abs(lz) - T.hw));
+    if (d < bd && Math.abs((sv.y || 0) - player.y) < 2) { bd = d; best = R; }
+  }
+  return best;
+}
+const vehWord = k => pick({ sedan: 'car', cng: 'CNG', rick: 'rickshaw' }[k], { sedan: 'গাড়ি', cng: 'সিএনজি', rick: 'রিকশা' }[k]);
+function boardRide(R) {
+  const sv = R.s.veh, L = SEATS[sv.t];
+  if (Math.abs(sv.speed || 0) > 2.5) return say(tpl(pick('Wait for {n} to stop.', '{n} থামা পর্যন্ত অপেক্ষা করুন।'), { n: R.name }));
+  const taken = seatsTaken(R.id); let seat = -1;
+  for (let i = 1; i < L.length; i++) if (!taken.has(i)) { seat = i; break; }
+  if (seat < 0) return say(tpl(pick('No free seat: {n}\'s {v} is full.', 'সিট খালি নেই: {n}-এর {v} ভর্তি।'), { n: R.name, v: vehWord(sv.t) }));
+  giveClose(); ride = { id: R.id, seat, t: sv.t, lost: 0 }; camState.yaw = 0; batMesh.visible = false; sfx('pick');
+  say(tpl(pick('You get in {n}\'s {v} (seat {s} of {m}). F gets you out.', 'আপনি {n}-এর {v}-তে উঠলেন (সিট {s}/{m})। F চাপলে নামবেন।'), { n: R.name, v: vehWord(sv.t), s: digits(seat + 1), m: digits(L.length) }));
+}
+function leaveRide(msgOn = true) {
+  const r = ride; ride = null; batMesh.visible = true;
+  const R = remotes.get(r.id), sv = R && R.has ? R.s.veh : null;
+  const vx = sv ? sv.x : player.x, vz = sv ? sv.z : player.z, vy = sv ? sv.y || 0 : player.y, a = sv ? sv.a : player.yaw + Math.PI / 2;
+  const o = SEATS[r.t][r.seat], side = o[2] < 0 ? -1 : 1, hw = VT[r.t].hw + 0.8, c = Math.cos(a), s = Math.sin(a);
+  let spot = null;
+  for (const sd of [side, -side]) { // step out on the seat's side, else the other
+    const p = { x: vx + c * o[0] + s * sd * hw, z: vz - s * o[0] + c * sd * hw };
+    if ((vy > 3 || !insideBuilding(p.x, p.z)) && Math.abs(groundAt(p.x, p.z, vy) - vy) < 0.8) { spot = p; break; }
+  }
+  if (!spot) spot = { x: vx - c * (VT[r.t].hl + 1), z: vz + s * (VT[r.t].hl + 1) };
+  const p = { x: spot.x, z: spot.z, y: groundAt(spot.x, spot.z, vy) }; collideAll(p, player.r);
+  placePlayer(p.x, groundAt(p.x, p.z, vy), p.z); player.yaw = a - Math.PI / 2;
+  if (msgOn) say(pick('You get out.', 'আপনি নেমে গেলেন।'));
+}
+// after the remote players moved this frame: sit in the seat, camera from the seat or behind the vehicle
+function updateRide(dt) {
+  const R = remotes.get(ride.id), sv = R && R.has && R.veh ? R.s.veh : null;
+  if (!sv || sv.t !== ride.t) {
+    if (!R || (ride.lost += dt) > 0.6) { const nm = R ? R.name : '…'; leaveRide(false); say(tpl(pick('{n} got out: so did you.', '{n} নেমে গেছেন, আপনিও নামলেন।'), { n: nm })); }
+    return;
+  }
+  ride.lost = 0;
+  const g = R.veh.m.g, o = SEATS[ride.t][ride.seat], T = VT[ride.t];
+  g.updateMatrixWorld();
+  _v.set(o[0], o[1], o[2]).applyMatrix4(g.matrixWorld); player.x = _v.x; player.y = _v.y; player.z = _v.z; player.vy = 0;
+  const m = playerModel;
+  if (m) {
+    if (m.parent !== g) g.add(m);
+    m.visible = game.tp && ride.t !== 'sedan'; m.position.set(o[0], o[1], o[2]); m.rotation.set(0, Math.PI / 2, 0);
+    if (playerChar) { playerChar.play('Sit', 0.25); if (playerChar.bat) playerChar.bat.visible = false; playerChar.update(dt); }
+  }
+  camState.yaw *= 1 - Math.min(1, 0.3 * dt);
+  if (!game.tp) {
+    camera.position.copy(_v.set(o[0] - 0.05, o[1] + 1.12, o[2]).applyMatrix4(g.matrixWorld));
+    camera.rotation.set(clamp(camState.pitch - 0.18, -0.6, 0.5) + (sv.pitch || 0), sv.a - Math.PI / 2 + camState.yaw, 0);
+    camState.pos.copy(camera.position); return;
+  }
+  const ca = sv.a + Math.PI + camState.yaw, [dist, h] = T.cam, vy = sv.y || 0;
+  let want = null;
+  for (let d = dist; d >= 2; d -= 1) { const cx = sv.x + Math.cos(ca) * d, cz = sv.z - Math.sin(ca) * d; if (!insideBuilding(cx, cz)) { want = _v.set(cx, h + camState.pitch * 4 + vy, cz); break; } }
+  if (!want) want = _v.set(sv.x, h + 2 + vy, sv.z);
+  camState.pos.lerp(want, 1 - Math.exp(-7 * dt));
+  camera.position.copy(camState.pos); camera.lookAt(sv.x, 1.1 + vy, sv.z);
+}
+
+// ---- giving items to a teammate: Y beside them opens a panel (1-5 hand over one), or the console's give command
+const GIVE_NAMES = { food: ['Food', 'খাবার'], water: ['Water', 'পানি'], med: ['Medkit', 'মেডকিট'], fuel: ['Fuel can', 'জ্বালানির ক্যান'], scrap: ['Scrap', 'স্ক্র্যাপ'] };
+const itemName = k => pick(...GIVE_NAMES[k]);
+let giveR = null;
+function nearestTeammate(maxD) { let best = null, bd = maxD; for (const R of remotes.values()) { if (!R.has) continue; const d = Math.hypot(R.s.x - player.x, R.s.z - player.z); if (d < bd) { bd = d; best = R; } } return best; }
+function giveTo(R, item, n = 1) {
+  const have = inv[item] | 0;
+  if (!have) return say(tpl(pick('You have no {i} to give.', 'দেওয়ার মতো {i} নেই।'), { i: itemName(item) })), false;
+  n = Math.min(Math.max(1, n | 0), have, 50);
+  if (!net.players.has(R.id) || net.give(R.id, item, n) === false) return say(pick('Could not reach them. Try again.', 'পৌঁছানো গেল না। আবার চেষ্টা করুন।')), false;
+  inv[item] -= n; renderInv(); sfx('pick');
+  say(tpl(pick('You gave {n} {c} × {i}.', 'আপনি {n}-কে {c}টি {i} দিলেন।'), { n: R.name, c: digits(n), i: itemName(item) }));
+  if (giveR) giveDraw(); return true;
+}
+let givePanel = null;
+function giveDraw() {
+  if (!givePanel) { givePanel = document.createElement('div'); givePanel.style.cssText = 'position:fixed;left:50%;bottom:200px;transform:translateX(-50%);background:rgba(14,16,40,.88);color:#fff;padding:10px 16px;border-radius:10px;font:15px/1.6 system-ui,sans-serif;z-index:30;border:1px solid #f6b93b;text-align:center;pointer-events:none'; document.body.appendChild(givePanel); }
+  givePanel.innerHTML = `<b>${esc(tpl(pick('Give to {n}', '{n}-কে দিন'), { n: giveR.name }))}</b><br>` + GIVE_ITEMS.map((k, i) => `<span style="margin:0 7px;opacity:${inv[k] ? 1 : 0.4}"><kbd style="background:#f6b93b;color:#141634;border-radius:4px;padding:0 5px">${i + 1}</kbd> ${esc(itemName(k))} ×${digits(inv[k] | 0)}</span>`).join('') + `<br><small style="opacity:.75">${esc(pick('Shift + number gives 5 · Y closes', 'Shift + নম্বর: ৫টি দিন · Y: বন্ধ'))}</small>`;
+  givePanel.style.display = 'block';
+}
+function giveOpen() {
+  if (giveR) return giveClose();
+  const R = nearestTeammate(3); if (!R) return say(pick('Walk up to a teammate to give them items.', 'জিনিস দিতে কোনো সঙ্গীর কাছে যান।'));
+  giveR = R; giveDraw();
+}
+function giveClose() { giveR = null; if (givePanel) givePanel.style.display = 'none'; }
+function giveKey(e) {
+  if (e.code === 'KeyY' || e.code === 'Escape') { giveClose(); return true; }
+  const i = /^Digit([1-5])$/.exec(e.code); if (!i) return false;
+  giveTo(giveR, GIVE_ITEMS[+i[1] - 1], e.shiftKey ? 5 : 1); return true;
+}
+net.on('give', m => {
+  if (!GIVE_ITEMS.includes(m.item)) return;
+  const n = Math.max(1, Math.min(50, m.n | 0)); inv[m.item] = (inv[m.item] | 0) + n; renderInv(); sfx('pick');
+  say(tpl(pick('{n} gave you {c} × {i}.', '{n} আপনাকে {c}টি {i} দিলেন।'), { n: m.name || '?', c: digits(n), i: itemName(m.item) }));
+  if (giveR) giveDraw();
+});
+
+// ---- console: ` or ~ opens it. goto <place>, find, give, heal, add, time, weather and more (help lists them)
+let conOpen = false, conEl = null, conLog = null, conIn = null, searchIdx = null, lastFind = [], travelling = false;
+const conHist = []; let conHi = 0;
+function conBuild() {
+  conEl = document.createElement('div');
+  conEl.style.cssText = 'position:fixed;left:0;right:0;top:0;max-height:46vh;background:rgba(10,12,30,.92);color:#e8e8f0;font:14px/1.45 Consolas,"Noto Sans Bengali",monospace;z-index:40;display:none;flex-direction:column;border-bottom:2px solid #f6b93b';
+  conLog = document.createElement('div'); conLog.style.cssText = 'overflow-y:auto;padding:8px 12px;white-space:pre-wrap;flex:1';
+  conIn = document.createElement('input'); conIn.type = 'text'; conIn.spellcheck = false; conIn.autocomplete = 'off';
+  conIn.style.cssText = 'background:#141634;color:#fff;border:0;border-top:1px solid #333a66;padding:8px 12px;font:inherit;outline:none';
+  conIn.placeholder = pick('Type a command: help, goto <place>, find <name>…', 'কমান্ড লিখুন: help, goto <জায়গা>, find <নাম>…');
+  conEl.append(conLog, conIn); document.body.appendChild(conEl);
+  conIn.addEventListener('keydown', e => {
+    e.stopPropagation();
+    if (e.code === 'Backquote' || e.key === '`' || e.key === '~' || e.code === 'Escape') { e.preventDefault(); closeConsole(); return; }
+    if (e.code === 'Enter' || e.code === 'NumpadEnter') { const line = conIn.value.trim(); conIn.value = ''; if (line) { conHist.push(line); conHi = conHist.length; conRun(line); } return; }
+    if (e.code === 'ArrowUp' && conHist.length) { e.preventDefault(); conHi = Math.max(0, conHi - 1); conIn.value = conHist[conHi]; }
+    if (e.code === 'ArrowDown') { e.preventDefault(); conHi = Math.min(conHist.length, conHi + 1); conIn.value = conHist[conHi] || ''; }
+  });
+  conPrint(pick('Dhaka Escape console. Type help for the commands. ` or Esc closes it.', 'ঢাকা এস্কেপ কনসোল। কমান্ডের তালিকা: help। বন্ধ করতে ` বা Esc।'), '#f6b93b');
+}
+function conPrint(s, color) { const d = document.createElement('div'); d.textContent = s; if (color) d.style.color = color; conLog.appendChild(d); while (conLog.childNodes.length > 200) conLog.firstChild.remove(); conLog.scrollTop = conLog.scrollHeight; }
+function openConsole() {
+  if (!conEl) conBuild();
+  conOpen = true; coopNoInput(); giveClose(); conEl.style.display = 'flex'; document.exitPointerLock?.();
+  setTimeout(() => conIn.focus(), 0);
+}
+function closeConsole() { conOpen = false; conEl.style.display = 'none'; conIn.blur(); if (!game.paused && !game.dead) tryLock(); }
+const fmtKm = d => d >= 1000 ? digits((d / 1000).toFixed(1)) + ' km' : digits(Math.round(d)) + ' m';
+const normName = s => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
+// map labels, roads and named shops (the map's search), plus the metro stations
+const placeIndex = () => searchIdx || (searchIdx = buildSearchIndex({ ...M, labels: [...(M.labels || []), ...(M.metroStations || []).map(s => [s[0], s[1], 'place', s[2] + ' Metro Station', (s[3] || s[2]) + ' মেট্রো স্টেশন'])] }));
+const STORY = { rahim: 'Rahim Chacha', nusrat: 'Nusrat', babul: 'Babul', sumon: 'Sumon', imran: 'Imran', ayesha: 'Ayesha', ghat: 'Sadarghat' };
+// where "goto <q>" leads: coordinates, a teammate, a story person, the car, the waypoint, or a place by name
+function resolvePlace(q) {
+  const w = q.split(/\s+/), num = w.map(Number);
+  if (w.length === 2 && num.every(Number.isFinite)) return { x: num[0], z: num[1], name: `${num[0]}, ${num[1]}` };
+  const k = normName(q);
+  if (/^\d+$/.test(k) && lastFind[+k - 1]) return lastFind[+k - 1];
+  if (['home', 'spawn', 'tea', 'start', 'বাড়ি'].includes(k)) return { x: spawn.x, z: spawn.z, name: pick('Rahim Chacha\'s tea stall', 'রহিম চাচার চায়ের দোকান') };
+  if (['car', 'my car', 'sedan', 'গাড়ি'].includes(k) && starter) return { x: starter.x, z: starter.z, name: pick('your white sedan', 'আপনার সাদা সেডান') };
+  if (['waypoint', 'pin', 'wp'].includes(k)) { const p = activePin(); return p ? { x: p.x, z: p.z, name: pick('waypoint', 'ওয়েপয়েন্ট') + ' ' + p.n } : { err: pick('No waypoint set. Mark one on the map (M).', 'কোনো ওয়েপয়েন্ট নেই। ম্যাপে (M) একটি চিহ্ন দিন।') }; }
+  for (const [id, nm] of Object.entries(STORY)) if (k === id || k === normName(nm)) { const s = M.spots[id]; if (s) return { x: s[0], z: s[1], name: nm }; }
+  for (const R of remotes.values()) if (R.has && normName(R.name).startsWith(k)) return { x: R.s.x + 1.5, z: R.s.z + 1.5, name: R.name, mate: true };
+  const hit = searchPlaces(placeIndex(), q, player.x, player.z, 1)[0];
+  return hit ? { x: hit.e.x, z: hit.e.z, name: pick(hit.e.en || hit.e.bn, hit.e.bn || hit.e.en) } : { err: tpl(pick('No place called "{q}". Try find {q}.', '"{q}" নামে কোনো জায়গা নেই। find {q} লিখে দেখুন।'), { q }) };
+}
+async function travelTo(x, z, name) {
+  if (travelling) return conPrint(pick('Already travelling…', 'ইতিমধ্যে যাচ্ছেন…'));
+  travelling = true;
+  try {
+    if (ride) leaveRide(false);
+    if (metro.riding()) metro.cancelRide();
+    x = clamp(x, -HX + 5, HX - 5); z = clamp(z, -HZ + 5, HZ - 5);
+    const from = Math.hypot(x - player.x, z - player.z);
+    conPrint(tpl(pick('Travelling to {n} ({d})…', '{n}-এ যাচ্ছেন ({d})…'), { n: name, d: fmtKm(from) }));
+    const put = (px, pz) => { // the streaming follows the player, so the player moves first and the area loads around them
+      const y = groundAt(px, pz, 0);
+      if (player.veh && drive) {
+        const v = player.veh, a = v.a; Object.assign(v, { x: px, z: pz, y, pitch: 0, roll: 0 });
+        drive.pv.teleport(px, y, pz, a); drive.dry = { x: px, y, z: pz, a }; drive.speed = 0; player.x = px; player.z = pz; player.y = y;
+        camState.pos.set(px - Math.cos(a) * 6, y + 3, pz + Math.sin(a) * 6);
+      } else placePlayer(px, y, pz);
+    };
+    put(x, z); await world.ready(x, z);
+    const p = nearestRoadPoint(x, z, player.veh ? 4 : 2, 300) || freeSpot(x, z, 0.5) || { x, z };
+    put(p.x, p.z); await prepareArea(p.x, p.z); put(p.x, p.z);
+    conPrint(tpl(pick('Arrived: {n}.', 'পৌঁছেছেন: {n}।'), { n: name }), '#7CFC9A'); say(tpl(pick('You are at {n}.', 'আপনি এখন {n}-এ।'), { n: name }));
+  } catch (e) { conPrint(String(e && e.message || e), '#ff8a8a'); } finally { travelling = false; }
+}
+const ITEM_ALIAS = { food: 'food', khabar: 'food', 'খাবার': 'food', water: 'water', pani: 'water', 'পানি': 'water', med: 'med', medkit: 'med', medkits: 'med', 'মেডকিট': 'med', fuel: 'fuel', can: 'fuel', 'জ্বালানি': 'fuel', scrap: 'scrap', 'স্ক্র্যাপ': 'scrap' };
+const HELP = [
+  ['goto <place>', 'travel to a place, road, shop or metro station: goto gulshan 1, goto farmgate, goto sadarghat', 'কোনো জায়গা, রাস্তা, দোকান বা মেট্রো স্টেশনে যান: goto gulshan 1, goto farmgate'],
+  ['goto <x> <z> | home | car | waypoint | <teammate>', 'coordinates, the tea stall, your car, the map waypoint, a teammate', 'স্থানাঙ্ক, চায়ের দোকান, আপনার গাড়ি, ম্যাপের ওয়েপয়েন্ট, কোনো সঙ্গী'],
+  ['find <name>', 'list matching places; then goto <number>', 'মিলে যাওয়া জায়গার তালিকা; তারপর goto <নম্বর>'],
+  ['places', 'the story places and metro stations', 'গল্পের জায়গা আর মেট্রো স্টেশন'],
+  ['pos', 'where you are now', 'আপনি এখন কোথায়'],
+  ['give <teammate> <item> [n]', 'co-op: hand over food, water, med, fuel or scrap (Y beside them does it too)', 'কো-অপ: সঙ্গীকে খাবার, পানি, মেডকিট, জ্বালানি বা স্ক্র্যাপ দিন (পাশে গিয়ে Y)'],
+  ['players', 'co-op: who is in the room and how far', 'কো-অপ: রুমে কারা আছে, কত দূরে'],
+  ['heal', 'full health, food, water and stamina', 'স্বাস্থ্য, খাবার, পানি আর দম পূর্ণ'],
+  ['add <item> [n]', 'add items to your bag', 'ব্যাগে জিনিস যোগ করুন'],
+  ['fuel', 'fill the tank of the car or CNG you are in or beside', 'যে গাড়ি বা সিএনজিতে/পাশে আছেন তার ট্যাংক ভরুন'],
+  ['time <0-24>', 'set the hour (single player)', 'সময় বদলান (একক খেলা)'],
+  ['weather rain | storm | clear', 'change the weather (single player)', 'আবহাওয়া বদলান (একক খেলা)'],
+  ['clear', 'clear this console', 'কনসোল পরিষ্কার'],
+];
+function conRun(line) {
+  conPrint('> ' + line, '#9fb3ff');
+  const [cmd0, ...args] = line.split(/\s+/), cmd = cmd0.toLowerCase(), rest = args.join(' ');
+  const solo = () => { if (coop()) { conPrint(pick('In co-op the room keeps the clock and weather.', 'কো-অপে সময় আর আবহাওয়া রুম ঠিক করে।'), '#ff8a8a'); return false; } return true; };
+  switch (cmd) {
+    case 'help': case '?': case 'h': for (const [c, en, bn] of HELP) conPrint(`${c.padEnd(48)} ${pick(en, bn)}`); break;
+    case 'goto': case 'go': case 'tp': case 'travel': {
+      if (!rest) return conPrint(pick('goto where? e.g. goto dhanmondi', 'কোথায়? যেমন: goto dhanmondi'), '#ff8a8a');
+      const r = resolvePlace(rest); if (r.err) return conPrint(r.err, '#ff8a8a');
+      travelTo(r.x, r.z, r.name); break;
+    }
+    case 'find': case 'search': {
+      if (!rest) return conPrint(pick('find what?', 'কী খুঁজবেন?'), '#ff8a8a');
+      lastFind = searchPlaces(placeIndex(), rest, player.x, player.z, 10).map(h => ({ x: h.e.x, z: h.e.z, name: pick(h.e.en || h.e.bn, h.e.bn || h.e.en), d: h.d, type: h.e.type }));
+      if (!lastFind.length) return conPrint(pick('Nothing found.', 'কিছু পাওয়া যায়নি।'));
+      lastFind.forEach((f, i) => conPrint(`${String(i + 1).padStart(2)}. ${f.name}  · ${f.type} · ${fmtKm(f.d)}`));
+      conPrint(pick('goto <number> takes you there.', 'goto <নম্বর> লিখলে সেখানে যাবেন।'), '#f6b93b'); break;
+    }
+    case 'places': {
+      for (const [id, nm] of Object.entries(STORY)) if (M.spots[id]) conPrint(`goto ${id.padEnd(8)} ${nm} · ${fmtKm(Math.hypot(M.spots[id][0] - player.x, M.spots[id][1] - player.z))}`);
+      conPrint(pick('Metro stations: ', 'মেট্রো স্টেশন: ') + (M.metroStations || []).map(s => pick(s[2], s[3] || s[2])).join(', '));
+      break;
+    }
+    case 'pos': case 'where': conPrint(`${placeName() || ''}  x ${player.x.toFixed(1)}  z ${player.z.toFixed(1)}  y ${player.y.toFixed(1)}`); break;
+    case 'players': {
+      if (!coop()) return conPrint(pick('Not in a co-op room.', 'কো-অপ রুমে নেই।'));
+      for (const R of remotes.values()) conPrint(`${R.name}${R.has ? ' · ' + fmtKm(Math.hypot(R.s.x - player.x, R.s.z - player.z)) : ''}${R.veh ? ' · ' + vehWord(R.s.veh.t) : ''}`);
+      if (!remotes.size) conPrint(pick('Nobody else is here yet.', 'এখনো আর কেউ নেই।'));
+      break;
+    }
+    case 'give': {
+      if (!coop()) return conPrint(pick('give needs a co-op room. To add items to your own bag: add <item> [n].', 'give শুধু কো-অপে। নিজের ব্যাগে: add <item> [n]।'), '#ff8a8a');
+      if (args.length < 2) return conPrint('give <teammate> <item> [n]', '#ff8a8a');
+      let n = 1, a = args.slice(); if (/^\d+$/.test(a[a.length - 1])) n = +a.pop();
+      const item = ITEM_ALIAS[a.pop().toLowerCase()], who = normName(a.join(' '));
+      if (!item) return conPrint(pick('Items: food, water, med, fuel, scrap.', 'জিনিস: food, water, med, fuel, scrap।'), '#ff8a8a');
+      const R = [...remotes.values()].find(r => normName(r.name) === who) || [...remotes.values()].find(r => normName(r.name).startsWith(who));
+      if (!R) return conPrint(tpl(pick('No teammate called "{w}". Type players.', '"{w}" নামে কোনো সঙ্গী নেই। players লিখে দেখুন।'), { w: who }), '#ff8a8a');
+      if (giveTo(R, item, n)) conPrint(tpl(pick('Gave {n}: {c} × {i}.', '{n}-কে দিলেন: {c}টি {i}।'), { n: R.name, c: digits(Math.min(n, 50)), i: itemName(item) }), '#7CFC9A');
+      break;
+    }
+    case 'heal': Object.assign(S, { hp: 100, food: 100, water: 100, stam: 100 }); hurtT = 0; conPrint(pick('Healed.', 'সুস্থ।'), '#7CFC9A'); break;
+    case 'add': {
+      const item = ITEM_ALIAS[(args[0] || '').toLowerCase()], n = Math.max(1, Math.min(99, +args[1] || 1));
+      if (!item) return conPrint(pick('add <food|water|med|fuel|scrap> [n]', 'add <food|water|med|fuel|scrap> [n]'), '#ff8a8a');
+      inv[item] = (inv[item] | 0) + n; renderInv(); conPrint(`+${digits(n)} ${itemName(item)}`, '#7CFC9A'); break;
+    }
+    case 'fuel': { const v = player.veh || nearestVehicle(2.5); if (!v || !VT[v.t].fuelUse) return conPrint(pick('Get in or next to a car or CNG.', 'গাড়ি বা সিএনজিতে উঠুন বা পাশে দাঁড়ান।'), '#ff8a8a'); v.fuel = 100; conPrint(pick('Tank full.', 'ট্যাংক ভর্তি।'), '#7CFC9A'); break; }
+    case 'time': {
+      const h = parseFloat(args[0]); if (!(h >= 0 && h <= 24)) return conPrint('time <0-24>', '#ff8a8a');
+      if (solo()) { game.t = h % 24; conPrint(tpl(pick('Time is now {h}:00.', 'সময় এখন {h}:০০।'), { h: digits(Math.floor(game.t)) }), '#7CFC9A'); }
+      break;
+    }
+    case 'weather': {
+      const k = (args[0] || '').toLowerCase(), lv = { clear: 0, dry: 0, rain: 0.55, storm: 1, monsoon: 1 }[k];
+      if (lv === undefined) return conPrint('weather rain | storm | clear', '#ff8a8a');
+      if (solo()) { weather.target = lv; weather.left = lv ? 3 : 0; if (!lv) { weather.rain = 0; weather.flood = 0; } conPrint(pick('Weather: ', 'আবহাওয়া: ') + k, '#7CFC9A'); }
+      break;
+    }
+    case 'clear': case 'cls': conLog.textContent = ''; break;
+    case 'exit': case 'close': closeConsole(); break;
+    default: conPrint(tpl(pick('Unknown command "{c}". Type help.', '"{c}" নামে কোনো কমান্ড নেই। help লিখুন।'), { c: cmd0 }), '#ff8a8a');
+  }
+}
+
 function coopTrimBarrels() { while (barrels.length > 32) { const b = barrels.shift(); scene.remove(b.g); if (b.light) b.light.intensity = 0; } refreshSafe(); }
 
 // ================================================================ start

@@ -39,7 +39,9 @@ Limitation: some strict networks (some mobile carriers and offices) block direct
 | Shift, Space | Sprint, jump |
 | E | Search a shop, talk, have tea at a tea stall, board or leave the metro, drink, fill the tank |
 | 1 2 3 | Eat, drink, use a medkit |
-| F | Get in or out of a car, CNG or rickshaw |
+| F | Get in or out of a car, CNG or rickshaw. Co-op: beside a teammate's vehicle, F takes a passenger seat (car and CNG: driver + 3, rickshaw: rider + 2) |
+| Y | Co-op: give items to the teammate beside you (1-5 hand over one, Shift + number hands over five) |
+| ` or ~ | Console (see below) |
 | Tab (or Q) | Switch between first-person and third-person view |
 | H, T, R | Horn or bell, torch or headlights, use a fuel can |
 | C, V | Build a fire barrel, upgrade the bat |
@@ -48,6 +50,12 @@ Limitation: some strict networks (some mobile carriers and offices) block direct
 | Enter, B | Co-op text chat, push-to-talk voice |
 
 Single player saves to the browser's local storage every 20 seconds and whenever you pause.
+
+**Console** (` or ~; `help` lists everything, ↑ ↓ recall earlier lines):
+
+- `goto <place>`: travel to any named area, road, shop, park or metro station (`goto farmgate`, `goto gulshan 1`, `goto agargaon metro`). Also `goto <x> <z>`, `goto home` (Rahim Chacha's tea stall), `goto car`, `goto waypoint`, a story person (`goto babul`, `goto ghat`) or a teammate's name. In a vehicle, the vehicle comes along.
+- `find <name>` lists up to 10 matches with distances; `goto <number>` then picks one. `places` lists the story places and metro stations; `pos` shows where you are.
+- `give <teammate> <item> [n]`, `players` (co-op); `heal`, `add <item> [n]`, `fuel`; `time <0-24>` and `weather rain|storm|clear` (single player only: in co-op the room keeps the clock and weather).
 
 ## Rebuild the world from OpenStreetMap
 

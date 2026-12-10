@@ -101,7 +101,12 @@ test('clock: hours per second, multiplier or seconds per day; days roll over', (
 });
 test('messages: shapes, rounding and the 4 KB limit', () => {
   const p = net.msg.pose({ x: 1.23456, y: 0, z: -2, yaw: 3.14159, pitch: 0.1, anim: 'Fly', veh: { id: 7, t: 'rick', x: 1, y: 0, z: 2, a: 1, pitch: 0, roll: 0, speed: 3.333, lights: 1 }, ts: 5 });
-  assert.deepEqual(Object.keys(p), ['t', 'x', 'y', 'z', 'yaw', 'pitch', 'anim', 'veh', 'ts']);
+  assert.deepEqual(Object.keys(p), ['t', 'x', 'y', 'z', 'yaw', 'pitch', 'anim', 'veh', 'ride', 'ts']);
+  assert.equal(p.ride, null);
+  assert.equal(net.msg.pose({ x: 0, y: 0, z: 0, yaw: 0, ride: '12:3' }).ride, '12:3');
+  assert.equal(net.msg.pose({ x: 0, y: 0, z: 0, yaw: 0, ride: '12:9' }).ride, null); // seats 0-3 only
+  assert.deepEqual(net.msg.give(5, 'med', 80), { t: 'give', to: 5, item: 'med', n: 50 });
+  assert.equal(net.msg.give(5, 'gold', 1).item, '');
   assert.equal(p.x, 1.23); assert.equal(p.yaw, 3.142); assert.equal(p.anim, 'Idle'); assert.equal(p.veh.speed, 3.33); assert.equal(p.veh.lights, true);
   assert.equal(net.msg.chat('x'.repeat(500)).text.length, 200);
   assert.equal(net.msg.hello('a'.repeat(40), { female: 1, skin: 'red', hat: 'crown', lowerType: 'saree', evil: '<b>' }).name.length, 18);
@@ -158,6 +163,21 @@ test('in-process: loot, barrel, quest, chat events; quest only moves forward', a
     assert.equal(got.quest[0].stage, 1); assert.equal(got.quest.length, 1); // stage 5 was refused
     assert.equal(got.chat[0].text, 'hello team'); assert.equal(got.chat[0].name, 'P0');
     await until(() => got.error.some(e => e.msg === 'quest out of sync'), 500, 'quest error');
+  } finally { done(); }
+});
+test('in-process: passengers send their seat; items go to one teammate only', async () => {
+  const { cs, done } = await pair(3);
+  try {
+    const [a, b, c] = cs, gotB = [], gotC = [], errs = [];
+    b.on('give', m => gotB.push(m)); c.on('give', m => gotC.push(m)); a.on('error', m => errs.push(m));
+    for (let i = 0; i < 4; i++) { a.sendPose({ x: 1, y: 0.5, z: 2, yaw: 0, pitch: 0, anim: 'Sit', ride: b.id + ':2' }); await sleep(70); }
+    await sleep(200);
+    assert.equal(c.sample(a.id).ride, b.id + ':2'); assert.equal(c.sample(a.id).anim, 'Sit');
+    a.give(b.id, 'water', 3); a.give(b.id, 'gold', 1); a.give(a.id, 'food', 1);
+    await until(() => gotB.length && errs.length, 1000, 'give'); // the room sends one error of a kind per second
+    assert.deepEqual([gotB[0].from, gotB[0].name, gotB[0].item, gotB[0].n], [a.id, 'P0', 'water', 3]);
+    await sleep(100); assert.equal(gotB.length, 1); assert.equal(gotC.length, 0);
+    assert.ok(errs.every(e => e.msg === 'bad give'));
   } finally { done(); }
 });
 test('in-process: AI snapshots go host -> others only; hits go others -> host only', async () => {

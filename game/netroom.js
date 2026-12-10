@@ -27,6 +27,9 @@ export const LIMITS = Object.freeze({
   burst: 90,              // token bucket size: a short burst allowance above the rate
   abuseKick: 40,          // abuse score (decays with a 10 s time constant) that disconnects a peer
   nameMax: 18,
+  giveMax: 50,            // items in one hand-over
+  giveBurst: 10,          // hand-overs in a burst, then giveRate per second
+  giveRate: 3,
   chatMax: 200,
   chatHistory: 30,
   chatBurst: 5,           // chat messages in a burst, then chatRate per second
@@ -49,6 +52,8 @@ const CODE_RE = /^[A-HJ-NP-Z2-9]{5}$/;
 const DAY_SECONDS = 600; // main.js: one in-game day = 10 real minutes
 const ANIM_RE = /^[A-Za-z_]{1,16}$/;
 const VEH_T_RE = /^[a-z_]{1,12}$/;
+const RIDE_RE = /^\d{1,10}:[0-3]$/; // passenger seat in a teammate's vehicle: 'driverId:seat'
+const GIVE_ITEMS = new Set(['food', 'water', 'med', 'fuel', 'scrap']);
 const KEY_RE = /^[A-Za-z_][A-Za-z0-9_]{0,23}$/;
 const BAD_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 // control characters, bidi overrides and invisible separators; ZWJ / ZWNJ stay because Bangla needs them
@@ -155,7 +160,9 @@ function cleanPose(m) {
     if (v.lights !== undefined && typeof v.lights !== 'boolean') return null;
     veh = { id: v.id, t: v.t, x: r3(v.x), y: r3(v.y ?? 0), z: r3(v.z), a: r3(v.a ?? 0), pitch: r3(v.pitch ?? 0), roll: r3(v.roll ?? 0), speed: r3(v.speed ?? 0), lights: !!v.lights };
   }
-  return { x: r3(m.x), y: r3(m.y), z: r3(m.z), yaw: r3(m.yaw), pitch: r3(pitch), anim, veh };
+  let ride = null;
+  if (m.ride !== undefined && m.ride !== null) { if (typeof m.ride !== 'string' || !RIDE_RE.test(m.ride)) return null; ride = m.ride; }
+  return { x: r3(m.x), y: r3(m.y), z: r3(m.z), yaw: r3(m.yaw), pitch: r3(pitch), anim, veh, ride };
 }
 
 function cleanSdp(v) {
@@ -341,6 +348,13 @@ export function createRoomServer(opts = {}) {
       q.stage = m.stage; q.accepted = m.accepted;
       broadcast(r, { t: 'quest', stage: q.stage, accepted: q.accepted, by: p.id });
       log(`room ${r.code} quest stage=${q.stage} accepted=${q.accepted}`);
+    },
+    give(p, m) { // one player hands items to another; the sender has already taken them out of their own inventory
+      const r = p.room; if (!r) return;
+      if (!int(m.to, 1, 2 ** 31) || m.to === p.id || typeof m.item !== 'string' || !GIVE_ITEMS.has(m.item) || !int(m.n, 1, L.giveMax)) return error(p, 'bad give');
+      const to = r.players.get(m.to); if (!to) return error(p, 'give target not in room');
+      if (!bucket(p, 'give', L.giveRate, L.giveBurst)) return error(p, 'giving too fast');
+      sendTo(to, { t: 'give', from: p.id, name: p.name, item: m.item, n: m.n });
     },
     chat(p, m) {
       const r = p.room; if (!r) return;

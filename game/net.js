@@ -49,6 +49,8 @@ export function createLimiter(rate = MSG_RATE * 0.85, burst = 20, now = () => Da
 }
 
 export const ANIMS = ['Idle', 'Walk', 'Run', 'Swing', 'Pedal', 'Sit', 'Death', 'Talk'];
+export const RIDE_RE = /^\d{1,10}:[0-3]$/; // a passenger's seat in a teammate's vehicle: 'driverId:seat'
+export const GIVE_ITEMS = ['food', 'water', 'med', 'fuel', 'scrap'], GIVE_MAX = 50;
 const LOWER = ['lungi', 'pants', 'salwar', 'saree'], HATS = ['none', 'tupi', 'gamchha', 'cap', 'hijab', 'orna'];
 const hex = v => Number.isInteger(+v) && +v >= 0 && +v <= 0xffffff ? +v : undefined;
 // a look from the character creator (main.js personOpts), checked field by field: remote looks are untrusted
@@ -128,11 +130,13 @@ export const msg = {
   leave: () => ({ t: 'leave' }),
   pose: p => ({ t: 'pose', x: r2(p.x), y: r2(p.y), z: r2(p.z), yaw: r3(p.yaw), pitch: r2(p.pitch), anim: ANIMS.includes(p.anim) ? p.anim : 'Idle',
     veh: p.veh ? { id: p.veh.id | 0, t: String(p.veh.t), x: r2(p.veh.x), y: r2(p.veh.y), z: r2(p.veh.z), a: r3(p.veh.a), pitch: r3(p.veh.pitch), roll: r3(p.veh.roll), speed: r2(p.veh.speed), lights: !!p.veh.lights } : null,
+    ride: typeof p.ride === 'string' && RIDE_RE.test(p.ride) ? p.ride : null, // passenger seat 'driverId:seat'
     ts: Math.round(p.ts || 0) }),
   loot: i => ({ t: 'loot', i: i | 0 }),
   barrel: (x, z) => ({ t: 'barrel', x: r2(x), z: r2(z) }),
   quest: (stage, accepted) => ({ t: 'quest', stage: stage | 0, accepted: !!accepted }),
   chat: text => ({ t: 'chat', text: cleanText(text, CHAT_MAX) }),
+  give: (to, item, n) => ({ t: 'give', to: to | 0, item: GIVE_ITEMS.includes(item) ? item : '', n: Math.max(1, Math.min(GIVE_MAX, n | 0)) }),
   hit: (nishi, dmg) => ({ t: 'hit', nishi, dmg: num(dmg, 0, 50, 1) }),
   // nishi: [[id, x, y, z, yaw, anim, hp, variant, fade]], dogs: [[id, x, y, z, yaw, anim, coat]]; spawn / kill: ids
   ai: s => ({ t: 'ai', nishi: (s.nishi || []).map(n => [n[0], r2(n[1]), r2(n[2]), r2(n[3]), r2(n[4]), n[5], n[6] | 0, n[7], r2(n[8] ?? 1)]),
@@ -422,6 +426,7 @@ export function createNet({ now = () => (globalThis.performance ? performance.no
     quest: (stage, accepted) => net.send(msg.quest(stage, accepted)),
     chat: text => { const m = msg.chat(text); return m.text ? net.send(m) : false; },
     hit: (nishi, dmg) => net.send(msg.hit(nishi, dmg)),
+    give: (to, item, n) => net.send(msg.give(to, item, n)),
     rtc: (to, payload) => net.send(msg.rtc(to, payload)),
     // the room clock now: { t, day } (null when not in a room)
     clockNow() { const c = net.clock; return c ? advanceClock(c, (now() - c.at) / 1000) : null; },
@@ -518,7 +523,7 @@ export function createNet({ now = () => (globalThis.performance ? performance.no
       case 'pose': {
         if (m.id === net.id) break;
         const p = net.players.get(m.id) || addPlayer({ id: m.id, name: '?' }); if (!p) break;
-        const s = { x: +m.x || 0, y: +m.y || 0, z: +m.z || 0, yaw: +m.yaw || 0, pitch: +m.pitch || 0, anim: ANIMS.includes(m.anim) ? m.anim : 'Idle', veh: m.veh && typeof m.veh === 'object' ? m.veh : null };
+        const s = { x: +m.x || 0, y: +m.y || 0, z: +m.z || 0, yaw: +m.yaw || 0, pitch: +m.pitch || 0, anim: ANIMS.includes(m.anim) ? m.anim : 'Idle', veh: m.veh && typeof m.veh === 'object' ? m.veh : null, ride: typeof m.ride === 'string' && RIDE_RE.test(m.ride) ? m.ride : null };
         p.buf.push(s, t, Number.isFinite(m.ts) && m.ts > 0 ? m.ts : undefined); p.raw = s; p.lastT = t;
         break;
       }
