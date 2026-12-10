@@ -8,6 +8,7 @@
 import { pick, digits } from './i18n.js';
 
 const CSS = `
+.mp[hidden],.mp [hidden]{display:none!important}
 .mp{margin:16px 0 4px;padding:14px 16px;border-radius:16px;background:#ffffff0d;border:2px solid #fff2}
 .mp h3{margin:0 0 8px;font:800 20px/1.2 "Baloo Da 2",sans-serif;color:var(--gold)}
 .mp-modes{display:flex;flex-wrap:wrap;gap:6px}
@@ -97,7 +98,7 @@ export function createNetUI(cb = {}) {
   const st2 = el('p', { class: 'mp-status', role: 'status', 'aria-live': 'polite' }); statusEls.push(st2);
   const crTitle = el('h3');
   const strip = el('div', { class: 'mp' }, [crTitle, st2]);
-  createPanel.insertBefore(strip, createPanel.querySelector('p:last-of-type'));
+  createPanel.insertBefore(strip, createPanel.querySelector(':scope > p:last-of-type'));
 
   // ---- pause panel room box
   const pausePanel = $('pause').querySelector('.panel');
@@ -136,7 +137,7 @@ export function createNetUI(cb = {}) {
     else if (!input.value && /^Digit[1-5]$/.test(e.code)) { e.preventDefault(); const q = QUICK[+e.code.slice(5) - 1]; cb.onChat?.(pick(q[0], q[1])); closeChat(true); }
   });
   input.addEventListener('keyup', e => e.stopPropagation());
-  input.addEventListener('blur', () => { if (chatOpen) setTimeout(() => { if (chatOpen && document.activeElement !== input) closeChat(false); }, 150); });
+  input.addEventListener('blur', () => { if (chatOpen) setTimeout(() => { if (chatOpen && document.activeElement !== input) closeChat(false); }, 300); });
 
   // ---- host left dialog
   const goneT = el('h2'), goneP = el('p'), rehost = btn('', () => cb.onRehost?.()), solo = btn('', () => cb.onSolo?.(), { class: 'ghost' });
@@ -154,7 +155,7 @@ export function createNetUI(cb = {}) {
     codeIn.placeholder = 'ABCDE'; nameIn.placeholder = pick('Name', 'নাম');
     row.hidden = mode === 'single'; codeL.hidden = mode !== 'join';
     next.textContent = pick('Next: your character', 'পরের ধাপ: চরিত্র');
-    for (const id of ['cont', 'go']) { const b = $(id); if (b) b.parentElement.hidden = mode !== 'single'; }
+    { const b = $('go'); if (b) b.parentElement.style.display = mode !== 'single' ? 'none' : 'flex'; } // the Continue / New game row
     crTitle.textContent = mode === 'host' ? pick('Co-op: you will host a room', 'কো-অপ: আপনি রুম হোস্ট করবেন') : mode === 'join' ? pick('Co-op: joining room {c}', 'কো-অপ: {c} রুমে যোগ দিচ্ছেন').replace('{c}', codeIn.value || '?') : '';
     strip.hidden = mode === 'single';
     pTitle.textContent = pick('Co-op room', 'কো-অপ রুম'); pauseBox.hidden = !room;
@@ -163,7 +164,7 @@ export function createNetUI(cb = {}) {
     goneT.textContent = pick('The host left', 'হোস্ট চলে গেছেন'); goneP.textContent = pick('The room has ended. You can host a new room from where you were: the time, the quest, the looted shops and the fires carry over. Share the new code with your friends.', 'রুমটি শেষ হয়ে গেছে। যেখানে ছিলেন সেখান থেকেই নতুন রুম হোস্ট করতে পারেন: সময়, কাজের ধাপ, খোঁজা দোকান আর আগুন সব থাকবে। নতুন কোডটি বন্ধুদের পাঠান।');
     rehost.textContent = pick('Host a new room from here', 'এখান থেকে নতুন রুম হোস্ট করুন'); solo.textContent = pick('Back to the start screen', 'শুরুর পর্দায় ফিরুন');
     boxHint.textContent = pick('Enter sends · Esc cancels · 1-5 in an empty box: quick phrase', 'Enter পাঠায় · Esc বাতিল · খালি ঘরে ১-৫: ঝটপট বার্তা');
-    quick.replaceChildren(...QUICK.map(([en, bn], i) => { const b = btn('', () => { cb.onChat?.(pick(en, bn)); closeChat(true); }); b.append(el('kbd', { text: digits(i + 1) }), pick(en, bn)); b.tabIndex = -1; return b; }));
+    quick.replaceChildren(...QUICK.map(([en, bn], i) => { const b = btn('', () => { cb.onChat?.(pick(en, bn)); closeChat(true); }); b.append(el('kbd', { text: digits(i + 1) }), pick(en, bn)); b.tabIndex = -1; b.onmousedown = e => e.preventDefault(); return b; }));
     input.placeholder = pick('Say something to your team…', 'দলকে কিছু বলুন…');
     renderChip();
   }
@@ -192,8 +193,14 @@ export function createNetUI(cb = {}) {
   function speaking(map) { for (const r of roomEls) for (const li of r.list.children) { const on = !!map.get(li.dataset.id) || !!map.get(+li.dataset.id); li.firstChild.classList.toggle('on', on); } }
   let chipText = '', chipTalk = false;
   function renderChip() { chip.style.display = room ? 'block' : 'none'; chip.firstChild.textContent = chipText; chip.lastChild.classList.toggle('on', chipTalk); chip.lastChild.title = pick('Your microphone is live', 'আপনার মাইক চালু'); }
+  // Sit just above the item buttons and bars (#inv), whose height changes with what the player carries.
+  function placeChat() {
+    const inv = document.getElementById('inv'); if (!inv || !inv.offsetParent) return;
+    chat.style.bottom = Math.max(168, Math.round(innerHeight - inv.getBoundingClientRect().top + 10)) + 'px';
+  }
+  globalThis.addEventListener?.('resize', placeChat);
   function openChat() {
-    if (chatOpen) return; chatOpen = true; chat.classList.add('open'); input.value = ''; cb.onChatOpen?.(true);
+    if (chatOpen) return; chatOpen = true; placeChat(); chat.classList.add('open'); input.value = ''; cb.onChatOpen?.(true);
     setTimeout(() => input.focus(), 0);
   }
   function closeChat(sent) { if (!chatOpen) return; chatOpen = false; chat.classList.remove('open'); input.blur(); cb.onChatOpen?.(false, sent); }
@@ -201,7 +208,7 @@ export function createNetUI(cb = {}) {
     const d = el('div', { class: sys ? 'sys' : '' });
     if (name) { d.append(el('b', { text: name + ': ' })); }
     d.append(document.createTextNode(text));
-    log.append(d); setTimeout(() => d.remove(), 20500);
+    placeChat(); log.append(d); setTimeout(() => d.remove(), 20500);
     while (log.children.length > 12) log.firstChild.remove();
   }
   render();

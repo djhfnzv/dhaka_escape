@@ -1,28 +1,35 @@
 # Dhaka Escape
 
-An open-world co-op survival game (working title "Nishi: Dhaka After Dark") set on the real streets of Dhaka, from Old Dhaka and Sadarghat to Dhanmondi, Tejgaon and Gulshan. The city is built from OpenStreetMap data: about 149,000 buildings, 10,000 roads (with real flyovers, the Elevated Expressway and 114 footbridges), 13,000 real shops and 263 mosques. It runs in a web browser with three.js and needs no game engine or build step. The game is in Bangla by default, with English one click away.
+An open-world co-op survival game (working title "Nishi: Dhaka After Dark") set on the real streets of **all of Dhaka**, from Uttara to Old Dhaka and Sadarghat, and from Mirpur and Mohammadpur to Badda. The city is built from OpenStreetMap data: about **517,000 buildings**, **29,000 roads** (with real flyovers, the Elevated Expressway and footbridges), **24,000 real shops** and the MRT Line 6 metro. It runs in a web browser with three.js and WebAssembly and needs no game engine or build step. The game is in Bangla by default, with English one click away.
 
-## Run it
+The world streams around the player. Buildings come in 500 m tiles that Web Workers build with a WebAssembly kernel, roads are built per tile near the player, and only about 200 m around the player is drawn, fading into the haze.
 
-You need **Python 3** and a modern desktop browser (Chrome, Edge or Firefox).
+## Play it
 
-- **Windows:** double-click `start.bat`. It starts a small local server and opens the game.
-- **Any system:** run `python tools/serve.py`, then open <http://127.0.0.1:8765/index.html>.
+You need a modern desktop browser (Chrome, Edge or Firefox).
 
-The server sends no-cache headers, so a browser refresh always loads your latest changes. The page loads three.js and Google Fonts from public CDNs, so the first load needs an internet connection.
+- **Single player, Windows:** double-click `start.bat`. It needs **Python 3** and opens <http://127.0.0.1:8765/index.html>.
+- **Single player, any system:** run `python tools/serve.py`, then open that address.
+- **Co-op on this computer or your home network:** double-click `start-multiplayer.bat`, or run `node server/server.mjs 8766` (needs **Node.js 24**, no `npm install`), then open <http://127.0.0.1:8766/index.html>.
+  - **Friends on the same Wi-Fi:** find your computer's IPv4 address with `ipconfig` (for example `192.168.1.20`); they open `http://192.168.1.20:8766/index.html`. Allow Node.js through the Windows firewall for private networks if asked.
+- **Co-op over the internet:** deploy to Vercel (below). The host's browser runs the co-op room, players connect browser to browser (WebRTC), and a small Vercel API only introduces them.
 
-## Multiplayer
+The local servers send no-cache headers, so a refresh always loads your latest changes. three.js, Rapier, recast-navigation and Google Fonts load from public CDNs, so the first load needs an internet connection.
 
-Co-op for 2 to 8 players needs **Node.js 24** or newer (no `npm install`). One process serves the game and the co-op rooms on a single port, 8766 by default.
+## Deploy on Vercel (via GitHub)
 
-- **Windows:** double-click `start-multiplayer.bat`.
-- **Any system:** run `node server/server.mjs 8766`, then open <http://127.0.0.1:8766/index.html>. You can also set the port with the `PORT` environment variable.
+1. Push this repository to GitHub. `.gitignore` keeps the raw downloads, `node_modules` and preview images out.
+2. In Vercel: **Add New → Project**, import the repository, and leave the build settings empty. `vercel.json` serves `game/` as a static site, and the `api/` folder becomes the co-op signalling API. `.vercelignore` keeps tools, docs and dev-only files out of the deployment.
+3. In the Vercel project: **Storage → Upstash Redis** (free tier), connected to the project. This sets `KV_REST_API_URL` and `KV_REST_API_TOKEN`, which `api/` needs for room codes and connection messages. Redeploy once afterwards.
+4. Open the `*.vercel.app` address and choose **Host co-op**. Share the 5-character room code; friends choose **Join** and enter it.
 
-**On your home network (LAN):** start the server, then find your computer's LAN IP address (on Windows, run `ipconfig` and look for the IPv4 address, such as `192.168.1.20`). Friends on the same network open `http://192.168.1.20:8766/index.html`. If they can't connect, allow Node.js through the firewall for private networks when Windows asks, or allow port 8766.
+Every push to the main branch redeploys automatically.
 
-**Over the internet:** your friends can't reach a home computer directly. You need either a tunnel (a service that gives your local port 8766 a public HTTPS address) or a cloud host running `node server/server.mjs`. Exact steps will be added here.
+Before pushing, check the sizes: `python tools/check_sizes.py`. It fails if any file is over 25 MB, or the deployed set is over 90 MB (Vercel Hobby allows 100 MB).
 
-The server tests run with `node --test server/test/`.
+Tests (Node.js 24, no install): `node --test "server/test/*.test.mjs"` (server and room logic) and `node game/dev/test/net.test.mjs` (co-op client, peer-to-peer, signalling, voice, lobby). To try co-op alone, `node game/dev/mp_bot.mjs --room ABCDE --bots 2 --follow` adds test players to a room, and two tabs of `index.html?signal=local` can host and join each other with no API.
+
+Limitation: some strict networks (some mobile carriers and offices) block direct browser-to-browser connections. Players on them can't join over the internet until a TURN relay is added.
 
 ## Controls
 
@@ -30,7 +37,7 @@ The server tests run with `node --test server/test/`.
 | --- | --- |
 | W A S D, mouse | Move and look; click to swing the bat |
 | Shift, Space | Sprint, jump |
-| E | Search a shop, talk, have tea at a tea stall, drink, fill the tank at a fuel station |
+| E | Search a shop, talk, have tea at a tea stall, board or leave the metro, drink, fill the tank |
 | 1 2 3 | Eat, drink, use a medkit |
 | F | Get in or out of a car, CNG or rickshaw |
 | Tab (or Q) | Switch between first-person and third-person view |
@@ -38,45 +45,53 @@ The server tests run with `node --test server/test/`.
 | C, V | Build a fire barrel, upgrade the bat |
 | M | City map: search, layers, drag, scroll to zoom; click for an info card, click a pin to select it, right-click to remove |
 | Z, G | Minimap zoom, graphics quality (High, Medium, Low) |
+| Enter, B | Co-op text chat, push-to-talk voice |
 
-The game saves to the browser's local storage every 20 seconds and whenever you pause.
+Single player saves to the browser's local storage every 20 seconds and whenever you pause.
 
-## Rebuild the map from OpenStreetMap
+## Rebuild the world from OpenStreetMap
 
-The processed map `game/dhaka.json` is included. To download fresh data and rebuild it:
+The processed world `game/world/` is included. It holds `manifest.json`, `base.json` (roads, water, parks, metro, places and shops) and building tiles `b/{ix}_{iz}.bin`, a compact binary format described in `docs/ENGINE.md`. To download fresh data and rebuild it:
 
 ```
-python tools/fetch_map.py
-python tools/build_map.py game/dhaka.json data/raw/tile_*.json data/raw/metro.json
+python tools/fetch_full.py          # all of Dhaka in small cells; resumable, retries busy servers
+python tools/build_world.py         # about a minute; writes game/world/ atomically
+python tools/check_world.py         # validates every tile
+python tools/check_sizes.py         # GitHub/Vercel size limits
 ```
 
-`fetch_map.py` queries the public Overpass API in four strips and retries when the server is busy, which is common. To cover a different area, change `STRIPS`, `WEST` and `EAST` in `fetch_map.py` and the matching bounds `S, W, N, E` in `build_map.py`. The survivors' positions are set as latitude and longitude in the `spots` table of `build_map.py`.
+The public Overpass server is shared and often busy. `fetch_full.py` splits cells that keep failing, alternates between two mirrors, and skips cells it already has, so you can stop it and run it again. The older single-area pipeline (`fetch_map.py`, `build_map.py`, `game/dhaka.json`) is kept for the dev viewers.
+
+The character models are rebuilt with Blender 5.3 from a script; see `tools/blender/README.md`. The WebAssembly kernel is rebuilt with AssemblyScript (`tools/wasm-kernels`, `npm install` then `npm run asbuild`).
 
 ## Project layout
 
 | Path | What it is |
 | --- | --- |
-| `game/index.html` | The page: on-screen display, menus, character creator, styles |
-| `game/main.js` | The game: world streaming, roads and buildings, vehicles, weather, quests, GPS, saving |
-| `game/models.js` | Procedural models: the sedan, CNG, rickshaw, bus and people |
-| `game/roads.js` | Roads from OpenStreetMap: surfaces by road class, lane markings, zebra crossings, raised pavements with black-and-white kerbs, medians with railings, speed breakers, and drivable flyovers, the Elevated Expressway and footbridges (heights, collisions) |
-| `game/streetprops.js` | Street furniture: traffic signals, police booths, bus shelters, road signs, direction boards, barrier panels, banners, tea stalls and fruit carts (press E), pushable cones and barriers, manholes |
-| `game/citymap.js` | Google-Maps-style city map: road names along roads, search in Bangla or English, layers, info card, pins, the minimap and the street-name chip |
-| `game/dev/*.html` | Standalone viewers for the three modules above |
-| `docs/MODULES.md` | Shared conventions and the data format for the modules |
+| `game/index.html` | The page: on-screen display, menus, lobby, character creator, styles |
+| `game/main.js` | The game: wiring, player, vehicles, weather, quests, GPS, saving, co-op hooks |
+| `game/engine/` | Streaming world: `worldstream.js` (tile manager), `geom.worker.js` (Web Worker), `kernel.js` (JS kernel), `wasm/kernels.wasm` (WebAssembly kernel) |
+| `game/world/` | The processed city (generated by `tools/build_world.py`) |
+| `game/roads.js` | Roads by class, markings, zebra crossings, kerbs, medians, speed breakers, and drivable flyovers, expressway and footbridges |
+| `game/metro.js` | MRT Line 6: viaduct, stations with stairs, trains you can ride |
+| `game/streetprops.js` | Traffic signals, bus shelters, signs, barriers, banners, tea stalls, pushable cones |
+| `game/citymap.js` | Google-Maps-style city map, minimap and street-name chip |
+| `game/physics.js` | Rapier physics (WebAssembly): vehicles, collisions |
+| `game/ai.js` | recast-navigation (WebAssembly): navmesh for Nishi, survivors and dogs |
+| `game/characters.js`, `game/assets/characters/` | Blender-made rigged characters and their loader |
+| `game/net.js`, `game/signal.js`, `game/netroom.js` | Co-op client, Vercel signalling client, shared room logic |
+| `game/models.js` | Procedural vehicle models |
 | `game/i18n.js` | English and Bangla text |
-| `game/dhaka.json` | The processed city map (generated) |
-| `tools/serve.py` | Local web server with caching off |
-| `server/server.mjs` | Multiplayer server: the game files plus co-op rooms over WebSocket at `/ws` (Node.js, no dependencies) |
-| `server/netroom.js` | Co-op room logic (rooms, clock, weather, loot, barrels, quest, chat, limits), shared by the server and a hosting browser |
-| `server/test/` | Server tests (`node --test server/test/`) |
-| `tools/fetch_map.py` | Downloads the raw OpenStreetMap data |
-| `tools/build_map.py` | Turns raw OpenStreetMap data into `dhaka.json` |
-| `data/raw/` | Downloaded OpenStreetMap tiles (raw input) |
+| `game/assets/` | CC0 textures, trees, props and sky (see `game/assets/LICENSES.md`) |
+| `api/` | Vercel functions: `room.js` and `signal.js` (co-op room codes and WebRTC introductions, using Upstash Redis) |
+| `server/` | Node.js co-op server for local and LAN play (`server.mjs`), with tests |
+| `tools/` | Data pipeline (`fetch_full.py`, `build_world.py`, `check_world.py`), size check, Blender scripts, WebAssembly kernel source |
+| `docs/` | `MODULES.md` (world and road data), `ENGINE.md` (streaming and tile format), `MULTIPLAYER.md` (co-op protocol) |
 
 ## Credits and licences
 
-- Map data © OpenStreetMap contributors, available under the Open Database License (ODbL). The game shows this credit on screen. If you share the game or `dhaka.json`, keep the credit and the ODbL terms for the data.
-- [three.js](https://threejs.org) (MIT licence), loaded from jsDelivr.
+- Map data © OpenStreetMap contributors, available under the Open Database License (ODbL). The game shows this credit on screen. If you share the game or its world data, keep the credit and the ODbL terms for the data.
+- [three.js](https://threejs.org) (MIT), [Rapier](https://rapier.rs) (Apache-2.0) and [recast-navigation-js](https://github.com/isaac-mason/recast-navigation-js) (MIT), loaded from jsDelivr. [AssemblyScript](https://www.assemblyscript.org) (Apache-2.0) is used to build the WebAssembly kernel.
+- Textures, trees, props and the sky HDRI are CC0, from [Poly Haven](https://polyhaven.com) and [Kenney](https://kenney.nl). Details are in `game/assets/LICENSES.md`.
 - Fonts: Baloo Da 2 and Hind Siliguri from Google Fonts (SIL Open Font License).
-- The vehicles are original procedural models. The white sedan is shaped like a 2014-era compact notchback but carries no maker's name or badge. Shop names, billboards and posters are invented.
+- The characters were generated by Blender scripts in this repository. Their animations are retargeted from motion capture: the data used in this project was obtained from mocap.cs.cmu.edu; the database was created with funding from NSF EIA-0196217. Rebuilding the characters expects those CMU trials in `data/mocap_cmu/`, which is not committed. The vehicles are original procedural models. The white sedan is shaped like a 2014-era compact notchback but carries no maker's name or badge. Shop names, billboards and posters are invented.

@@ -23,7 +23,7 @@ export const DEFAULT_DAY_SECONDS = 600; // one in-game day = 10 real minutes (ma
 // ------------------------------------------------------------------ pure helpers (tested in node)
 // Names and chat: control characters and bidi overrides stripped (ZWJ / ZWNJ stay: Bangla needs them), spaces folded.
 export function cleanText(s, max) {
-  const t = String(s ?? '').replace(/[\u0000-\u001f\u007f-\u009f‪-‮⁦-⁩﻿]/g, '').replace(/\s+/g, ' ').trim();
+  const t = String(s ?? '').replace(/[\t\n\r\v\f]/g, ' ').replace(/[\u0000-\u001f\u007f-\u009f‪-‮⁦-⁩﻿]/g, '').replace(/\s+/g, ' ').trim();
   return Array.from(t).slice(0, max).join('');
 }
 export const normCode = s => String(s ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5);
@@ -183,7 +183,7 @@ export function createInprocTransport(room, peerId) {
 
 // Perfect negotiation (W3C pattern) on one RTCPeerConnection; send(m) carries { sdp } / { ice: [candidates] }.
 // Candidates are batched (one signalling request per ~250 ms) and queued until the remote description is set.
-function negotiator(pc, polite, send) {
+function negotiator(pc, polite, send, { batch = true } = {}) {
   let making = false, ignore = false, iceOut = [], iceT = null; const iceIn = [];
   pc.onnegotiationneeded = async () => {
     try { making = true; await pc.setLocalDescription(); send({ sdp: pc.localDescription.toJSON ? pc.localDescription.toJSON() : pc.localDescription }); }
@@ -191,7 +191,9 @@ function negotiator(pc, polite, send) {
   };
   pc.onicecandidate = ({ candidate }) => {
     if (!candidate) return;
-    iceOut.push(candidate.toJSON ? candidate.toJSON() : candidate);
+    const c = candidate.toJSON ? candidate.toJSON() : candidate;
+    if (!batch) { send({ ice: c }); return; } // rtc messages through the room carry one candidate each
+    iceOut.push(c);
     if (!iceT) iceT = setTimeout(() => { iceT = null; const c = iceOut; iceOut = []; if (c.length) send({ ice: c }); }, 250);
   };
   const addIce = async c => { try { await pc.addIceCandidate(c); } catch (e) { if (!ignore) console.warn('[net] ice', e); } };
@@ -279,7 +281,7 @@ export function createP2PJoin({ signal, code, iceServers = ICE_SERVERS, me = ran
 // The host's side: runs the room server here, its own client in process, and one RTCPeerConnection per joiner.
 // Joiners' `join` carries the share code; it is rewritten to the room server's own code, and `host` from a joiner is
 // refused, so the in-browser server is used exactly like the node one.
-export function createP2PHost({ signal, createRoomServer, roomOpts = {}, iceServers = ICE_SERVERS, RTC = globalThis.RTCPeerConnection, idlePoll = 2500, tickMs = 100 } = {}) {
+export function createP2PHost({ signal, createRoomServer, roomOpts = {}, iceServers = ICE_SERVERS, RTC = globalThis.RTCPeerConnection, idlePoll = 2500, tickMs = 50 } = {}) {
   let room = null, session = null, tickT = null, pingT = null, lastTick = 0, innerCode = null, closed = false, localOn = false;
   const peers = new Map(); // signalling id -> { id, pc, rel, pose, sig, neg, attached, playerId, rtt }
   const tr = {
@@ -287,7 +289,7 @@ export function createP2PHost({ signal, createRoomServer, roomOpts = {}, iceServ
     async open() {
       if (!RTC) throw new Error('WebRTC is not available in this browser');
       tr.code = await signal.createRoom();
-      room = createRoomServer({ now: () => Date.now(), random: Math.random, ...roomOpts });
+      room = createRoomServer({ now: () => Date.now(), random: Math.random, makeCode: () => tr.code, ...roomOpts }); // the room's code = the share code
       lastTick = Date.now();
       tickT = setInterval(() => { const t = Date.now(); room.tick?.(Math.min(5, (t - lastTick) / 1000)); lastTick = t; }, tickMs);
       room.connect('local', text => {
@@ -302,7 +304,7 @@ export function createP2PHost({ signal, createRoomServer, roomOpts = {}, iceServ
     send(text) { if (!localOn) return false; room.message('local', text); return true; },
     close() {
       if (closed) return; closed = true; localOn = false;
-      for (const p of peers.values()) { sendSig(p.sig, { k: 'bye' }); dropPeer(p, true); }
+      for (const p of peers.values()) { sendSig(p.sig, { k: 'bye' }); setTimeout(() => dropPeer(p, true), 250); } // let the bye go out first
       try { room.disconnect('local'); } catch { /* */ }
       clearInterval(tickT); clearInterval(pingT); session?.stop();
     },
@@ -329,7 +331,7 @@ export function createP2PHost({ signal, createRoomServer, roomOpts = {}, iceServ
       if (ch.label === 'rel' || ch.label === 'pose') ch.onmessage = ev => { if (typeof ev.data === 'string' && p.attached) fromPeer(p, ev.data); };
       if (ch.label === 'sig') { ch.onmessage = ev => onPeerSig(p, ev.data); ch.onopen = () => { if (tr.myPlayerId != null) sendSig(ch, { k: 'me', id: tr.myPlayerId }); }; }
       if (ch.label === 'rel') {
-        const attach = () => { if (p.attached || closed) return; p.attached = true; room.connect(id, text => pickChannel(p.rel, p.pose, text)); tr.onpeer?.('open', p); if (![...peers.values()].some(q => !q.attached)) session.calm(); };
+        const attach = () => { if (p.attached || closed) return; p.attached = true; room.connect(id, text => pickChannel(p.rel, p.pose, text), { close: () => { sendSig(p.sig, { k: 'bye' }); dropPeer(p); } }); tr.onpeer?.('open', p); if (![...peers.values()].some(q => !q.attached)) session.calm(); };
         if (ch.readyState === 'open') attach(); else ch.onopen = attach;
         ch.onclose = () => dropPeer(p);
       }
@@ -374,7 +376,7 @@ export function createNet({ now = () => (globalThis.performance ? performance.no
   const handlers = new Map();
   const emit = (type, data) => { for (const cb of handlers.get(type) || []) { try { cb(data); } catch (e) { console.error('[net] handler', type, e); } } };
   const limiter = createLimiter(MSG_RATE * 0.85, 30);
-  let tr = null, opts = null, pending = null, leaving = false, reconnectN = 0, pingT = null, pingOK = null, lastPose = -1e9, lastAI = -1e9;
+  let tr = null, opts = null, pending = null, leaving = false, reconnectN = 0, pingT = null, lastPose = -1e9, lastAI = -1e9;
   const net = {
     state: 'idle', id: null, hostId: null, code: null, room: null, transport: null, rtt: 0,
     players: new Map(), // id -> { id, name, look, buf, raw, lastT }
@@ -443,7 +445,7 @@ export function createNet({ now = () => (globalThis.performance ? performance.no
       const mod = opts.createRoomServer ? { createRoomServer: opts.createRoomServer } : await import('./netroom.js');
       return createP2PHost({ signal, createRoomServer: mod.createRoomServer, roomOpts: opts.roomOpts });
     }
-    return createP2PJoin({ signal, code: normCode(code), timeout: net.state === 'reconnecting' ? 9000 : 25000 });
+    return createP2PJoin({ signal, code: normCode(code), timeout: net.state === 'reconnecting' ? 7000 : 25000 });
   }
   async function open(mode, code) {
     const t = await chooseTransport(mode, code);
@@ -469,11 +471,14 @@ export function createNet({ now = () => (globalThis.performance ? performance.no
     tr = null; net.transport = null;
     net.players.clear(); net.ai.nishi.clear(); net.ai.dogs.clear();
   }
-  function startPing() { // ws only: an app-level ping, kept only if the server answers it
+  // Latency: the protocol has no ping, but a second hello is answered at once with an error ('hello already received',
+  // throttled by the server to one per 2 s), so every 3 s that round trip is timed. p2p joiners use the transport's own
+  // DataChannel ping instead (tr.rtt).
+  let pingAt = 0;
+  function startPing() {
     clearInterval(pingT); pingT = null;
-    if (!tr || tr.kind !== 'ws' || pingOK === false) return;
-    const ping = () => net.send({ t: 'ping', c: Date.now() });
-    ping(); pingT = setInterval(() => { if (pingOK === false) { clearInterval(pingT); return; } ping(); }, 3000);
+    if (!tr || (tr.kind === 'p2p' && tr.role === 'join')) return;
+    pingT = setInterval(() => { if (tr && tr.ready && net.inRoom) { pingAt = now(); net.send(msg.hello(opts.name, opts.look)); } }, 3000);
   }
   function setClock(c) {
     if (!c || !Number.isFinite(+c.t)) return;
@@ -538,10 +543,10 @@ export function createNet({ now = () => (globalThis.performance ? performance.no
         break;
       }
       case 'clock': setClock(m.clock || m); break;
-      case 'pong': pingOK = true; if (Number.isFinite(m.c)) { const r = Date.now() - m.c; net.rtt = net.rtt ? net.rtt * 0.8 + r * 0.2 : r; } break;
       case 'error': {
-        if (pingOK === null && /ping|unknown|type/i.test(String(m.msg || ''))) { pingOK = false; break; } // the server has no ping: fine
-        if (pending && net.state === 'connecting') { clearTimeout(pending.to); const p = pending; pending = null; p.rej(Object.assign(new Error(String(m.msg || 'error')), { server: true })); break; }
+        if (m.msg === 'hello already received') { if (pingAt) { const r = now() - pingAt; pingAt = 0; net.rtt = net.rtt ? net.rtt * 0.7 + r * 0.3 : r; } break; } // our latency probe
+        // while connecting or reconnecting, an error answers our hello / host / join
+        if (pending) { clearTimeout(pending.to); const p = pending; pending = null; p.rej(Object.assign(new Error(String(m.msg || 'error')), { server: true })); break; }
         emit('error', m); break;
       }
       default:
@@ -557,7 +562,7 @@ export function createNet({ now = () => (globalThis.performance ? performance.no
     if (kind === 'p2p' && role === 'host') { teardown(); net.state = 'closed'; emit('close', { reason: 'host transport closed' }); return; }
     if (kind === 'p2p' && info && info.reason === 'bye') { teardown(); net.state = 'closed'; emit('hostleft', { reason: 'bye' }); return; }
     net.state = 'reconnecting'; emit('status', { state: 'reconnecting', info });
-    const maxN = kind === 'p2p' ? 3 : 8;
+    const maxN = kind === 'p2p' ? 2 : 8;
     while (!leaving && reconnectN < maxN) {
       await new Promise(r => setTimeout(r, backoffMs(reconnectN++, kind === 'p2p' ? 1000 : 500)));
       if (leaving) return;
@@ -571,7 +576,8 @@ export function createNet({ now = () => (globalThis.performance ? performance.no
         if (tr) { tr.onmessage = tr.onclose = null; try { tr.close(); } catch { /* */ } tr = null; }
         if (kind === 'p2p' && (e.noRoom || reconnectN >= maxN)) break;
         if (e.server && kind === 'ws') { // the room is gone (we were alone in it): open a new one with the same state
-          try { const room = await open('host'); emit('status', { state: 'rehosted', room, wasHost }); return; } catch { /* keep trying */ }
+          net.rehosting = true; // the 'room' that follows is empty: the game pushes its own state into it
+          try { const room = await open('host'); emit('status', { state: 'rehosted', room, wasHost }); return; } catch { /* keep trying */ } finally { net.rehosting = false; }
         }
       }
     }
@@ -636,7 +642,9 @@ export function createVoice({ net, getAC, getPos, onStatus = () => {}, onChange 
     },
     update(cam) { // per frame: listener at the camera, panners at the players, speaking levels
       const AC = getAC(); if (!AC) return;
-      const L = AC.listener, f = cam.getWorldDirection ? cam.getWorldDirection(_dir) : _dir.set(0, 0, -1), up = cam.up;
+      const L = AC.listener, e = cam.matrixWorld && cam.matrixWorld.elements, up = cam.up;
+      if (e) { const n = Math.hypot(e[8], e[9], e[10]) || 1; _dir.x = -e[8] / n; _dir.y = -e[9] / n; _dir.z = -e[10] / n; } // the camera looks down its -Z
+      const f = _dir;
       if (L.positionX) { L.positionX.value = cam.position.x; L.positionY.value = cam.position.y; L.positionZ.value = cam.position.z; L.forwardX.value = f.x; L.forwardY.value = f.y; L.forwardZ.value = f.z; L.upX.value = up.x; L.upY.value = up.y; L.upZ.value = up.z; }
       else { L.setPosition?.(cam.position.x, cam.position.y, cam.position.z); L.setOrientation?.(f.x, f.y, f.z, up.x, up.y, up.z); }
       for (const p of peers.values()) {
@@ -651,7 +659,7 @@ export function createVoice({ net, getAC, getPos, onStatus = () => {}, onChange 
     closeAll() { for (const id of [...peers.keys()]) drop(id); if (track) track.stop(); local = track = null; localAn = null; },
     get peers() { return peers; },
   };
-  const _dir = { x: 0, y: 0, z: -1, set(x, y, z) { this.x = x; this.y = y; this.z = z; return this; } };
+  const _dir = { x: 0, y: 0, z: -1 };
   function rms(an) {
     if (!buf || buf.length !== an.fftSize) buf = new Float32Array(an.fftSize);
     an.getFloatTimeDomainData(buf); let s = 0; for (let i = 0; i < buf.length; i++) s += buf[i] * buf[i];
@@ -669,7 +677,7 @@ export function createVoice({ net, getAC, getPos, onStatus = () => {}, onChange 
     }
     if (!p.pc) {
       const pc = new RTC({ iceServers }); p.pc = pc;
-      p.neg = negotiator(pc, String(net.id) > String(id), m => net.rtc(id, m));
+      p.neg = negotiator(pc, +net.id > +id, m => net.rtc(id, m), { batch: false });
       pc.ontrack = e => { p.stream = e.streams[0] || new MediaStream([e.track]); attach(p); };
       pc.onconnectionstatechange = () => { if (pc.connectionState === 'failed') onStatus('peerFailed', id); };
     }

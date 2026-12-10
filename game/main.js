@@ -1,4 +1,4 @@
-// Nishi: Dhaka After Dark — open-world survival on real Dhaka streets, Old Dhaka to Gulshan.
+// Dhaka Escape — open-world co-op survival on real Dhaka streets, Old Dhaka to Gulshan.
 // Map data (c) OpenStreetMap contributors, ODbL.
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
@@ -23,11 +23,20 @@ import { createStreetProps } from './streetprops.js';
 import { createWorldStream } from './engine/worldstream.js';
 import { createPhysics, loadRapier } from './physics.js';
 import { createAI, loadRecast, insideSafe, NISHI_TYPES } from './ai.js';
+import { createNet, createVoice } from './net.js';
+import { createNetUI } from './netui.js';
 applyStatic();
 loadRapier().catch(() => {}); // start the Rapier WASM download now; createPhysics (vehicles section) awaits the same promise
 loadRecast().catch(() => {}); // same for recast-navigation (Nishi, survivors, dogs); createAI (physics section) awaits it
 
 const $ = id => document.getElementById(id);
+// co-op (net.js, the co-op section near the end): all of it is skipped while no room is joined (coop() false)
+const net = createNet(); let netUI = null, vchat = null, coopUsed = false;
+const coop = () => net.inRoom;
+// View range: the 3D world is drawn only within about VIEW_R m of the player (fog hides the edge); things load a little
+// further out so nothing pops in. VR is the range in use: graphics quality scales it (low 0.8x, medium 1x, high 1.3x).
+const VIEW_R = 200, VIEW_SCALE = [0.8, 1, 1.3], VIEW_MAX = VIEW_R * VIEW_SCALE[2];
+let VR = VIEW_R * VIEW_SCALE[(() => { try { const q = localStorage.getItem('nishiGfx'); return q === null ? 2 : Math.max(0, Math.min(2, +q | 0)); } catch { return 2; } })()];
 const rand = (a, b) => a + Math.random() * (b - a);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -78,16 +87,16 @@ renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadow
 renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.12;
 const scene = new THREE.Scene();
 scene.fog = new THREE.Fog(0xb8c4c4, 60, 650);
-const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.25, 1500);
+const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.25, VR + 250);
 camera.rotation.order = 'YXZ'; scene.add(camera);
 
 const skyU = { top: { value: new THREE.Color() }, bot: { value: new THREE.Color() }, sunDir: { value: new THREE.Vector3(0, 1, 0) }, sunCol: { value: new THREE.Color(0, 0, 0) } };
-const sky = new THREE.Mesh(new THREE.SphereGeometry(1200, 24, 12), new THREE.ShaderMaterial({
+const sky = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 12), new THREE.ShaderMaterial({ // unit sphere scaled to VR + 200 (inside camera.far)
   uniforms: skyU, side: THREE.BackSide, depthWrite: false, fog: false,
   vertexShader: 'varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
   fragmentShader: 'uniform vec3 top; uniform vec3 bot; uniform vec3 sunDir; uniform vec3 sunCol; varying vec3 vP; void main(){ vec3 d = normalize(vP); float h = clamp(d.y * 2.4, 0.0, 1.0); vec3 c = mix(bot, top, pow(h, 0.8)); float s = max(dot(d, sunDir), 0.0); c += sunCol * (pow(s, 1200.0) * 14.0 + pow(s, 40.0) * 0.5 + pow(s, 6.0) * 0.18); gl_FragColor = vec4(c, 1.0);\n#include <tonemapping_fragment>\n#include <colorspace_fragment>\n}',
 }));
-sky.frustumCulled = false; sky.renderOrder = -10; scene.add(sky);
+sky.frustumCulled = false; sky.renderOrder = -10; sky.scale.setScalar(VR + 200); scene.add(sky);
 
 const hemi = new THREE.HemisphereLight(0xdfe8ff, 0x6b5a45, 1.2); scene.add(hemi);
 // bloom makes lit windows, fires, headlights and Nishi eyes glow at night
@@ -315,6 +324,7 @@ world = createWorldStream({
   THREE, scene, baseUrl: WORLD, manifest: MAN,
   materials: { wall: wallMats, shop: shopMat, roof: roofMat, ad: adMat },
   skipBuilding: (ring, h) => metro.skipRing(ring, h), // metro stations and buildings the viaduct cuts through: not drawn, no collision
+  radius: VIEW_MAX + 60, dropRadius: VIEW_MAX + 180, readyRadius: VIEW_MAX + 40, // the radius is fixed here, so it covers the largest view (high quality)
 });
 let streamBusy = true; // tiles still loading near the player (keeps the frame-rate auto-tuner from judging a loading spike)
 
@@ -343,8 +353,8 @@ async function prepareArea(x, z) {
   const t0 = performance.now();
   world.update(x, z);
   await world.ready(x, z);
-  while (roads.setVisibleAround(x, z, 1500, 50) > 0) await tick();
-  refreshVehicles(x, z); refreshFurniture(x, z); refreshTrees(x, z);
+  while (roads.setVisibleAround(x, z, VR + 100, 50) > 0) await tick();
+  refreshVehicles(x, z); refreshFurniture(x, z); refreshTrees(x, z); refreshCrates(x, z);
   // physics: static colliders around (x, z) now (the first call also builds the road index), parked bodies, one step
   phys.setRoadArea(x, z); phys.flush(); syncParked(x, z); phys.step(1 / 60);
   if (!player.veh && !metro.riding()) pc.teleport(player.x, player.y, player.z);
@@ -381,7 +391,7 @@ let refreshTrees = () => {};
       if (inPoly(x, z, f) && !inWater(x, z)) trees.push([x, z, wrr(0.8, 1.4), wr()]); // buildings: checked lazily below
     }
   }
-  // Trees are drawn from a pool: only trees within TREE_R of the player, refreshed every 0.3 s.
+  // Trees are drawn from a pool: only trees within VR + 60 m of the player, refreshed every 0.3 s.
   // (Drawing every tree in the city each frame cost about 4 million triangles.)
   const mtx = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), v = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
   const SPECIES = [['tree_rain', 0.3, 0.75, 1.05], ['tree_mango', 0.28, 0.8, 1.1], ['palm', 0.22, 0.85, 1.15], ['tree_banyan', 0.1, 0.7, 1.0], ['bush', 0.1, 0.8, 1.4]];
@@ -401,7 +411,7 @@ let refreshTrees = () => {};
       const merged = mergeGeometries(flat, true);
       return merged ? { geometry: merged, material: mats } : null; })));
   } catch (e) { console.warn('tree models unavailable, using simple trees', e); }
-  const useModels = !!(models && models.every(Boolean)), TREE_CAP = 900, TREE_R = 500;
+  const useModels = !!(models && models.every(Boolean)), TREE_CAP = 900;
   // per species: the instanced meshes that share one matrix per tree (a model, or trunk + crown for the fallback)
   const kinds = useModels ? models.map(m => [new THREE.InstancedMesh(m.geometry, m.material, TREE_CAP)]) : [[
     new THREE.InstancedMesh(new THREE.CylinderGeometry(0.18, 0.28, 3, 6).translate(0, 1.5, 0), new THREE.MeshLambertMaterial({ color: 0x5b4030 }), TREE_CAP),
@@ -418,7 +428,7 @@ let refreshTrees = () => {};
   });
   const cnt = new Int32Array(kinds.length);
   refreshTrees = (px, pz) => {
-    cnt.fill(0);
+    cnt.fill(0); const TREE_R = VR + 60;
     gQuery(treeGrid, px, pz, TREE_R, i => {
       const k = tk[i]; if (tHidden[i] || cnt[k] >= TREE_CAP) return;
       const x = trees[i][0], z = trees[i][1]; if ((x - px) ** 2 + (z - pz) ** 2 > TREE_R * TREE_R) return;
@@ -516,12 +526,13 @@ for (const tl of world.loadedTiles()) ai.addBuildingTile(physKey(tl), tl.buildin
 console.log('[load] ai (recast-navigation', ai.stats().recast + ') ready in', Math.round(performance.now() - aiT0), 'ms,', ai.stats().statics);
 function refreshFurniture(x, z) {
   let n = 0;
-  gQuery(lampGrid, x, z, 330, i => { if (n >= LAMP_CAP) return; const l = lamps[i]; if (!l.ok || (l.x - x) ** 2 + (l.z - z) ** 2 > 330 * 330) return; _q.setFromAxisAngle(UP, l.a); _m.compose(_v.set(l.x, 0, l.z), _q, _s); lampIM.setMatrixAt(n, _m); headIM.setMatrixAt(n, _m); lampGlowIM.setMatrixAt(n, _m); n++; });
+  const LR = VR + 40; // lamps, poles and their wires
+  gQuery(lampGrid, x, z, LR, i => { if (n >= LAMP_CAP) return; const l = lamps[i]; if (!l.ok || (l.x - x) ** 2 + (l.z - z) ** 2 > LR * LR) return; _q.setFromAxisAngle(UP, l.a); _m.compose(_v.set(l.x, 0, l.z), _q, _s); lampIM.setMatrixAt(n, _m); headIM.setMatrixAt(n, _m); lampGlowIM.setMatrixAt(n, _m); n++; });
   lampIM.count = headIM.count = lampGlowIM.count = n; lampIM.instanceMatrix.needsUpdate = headIM.instanceMatrix.needsUpdate = lampGlowIM.instanceMatrix.needsUpdate = true;
   const pc = [0, 0, 0, 0];
   let p = 0, t = 0, wv = 0; const wa = wireGeo.attributes.position.array;
-  gQuery(poleGrid, x, z, 230, i => {
-    if (p >= POLE_CAP) return; const o = poles[i]; if (!o.ok || (o.x - x) ** 2 + (o.z - z) ** 2 > 230 * 230) return;
+  gQuery(poleGrid, x, z, LR, i => {
+    if (p >= POLE_CAP) return; const o = poles[i]; if (!o.ok || (o.x - x) ** 2 + (o.z - z) ** 2 > LR * LR) return;
     _q.setFromAxisAngle(UP, o.a); _m.compose(_v.set(o.x, 0, o.z), _q, _s); poleIM.setMatrixAt(p++, _m);
     if (i % 2 === 0) { const k = (i >> 1) % 4; if (pc[k] < 120) posterIMs[k].setMatrixAt(pc[k]++, _m); }
     if (o.tr) trIM.setMatrixAt(t++, _m);
@@ -660,9 +671,10 @@ phys.onParkedMoved((id, q) => {
 });
 function refreshVehicles(x, z) {
   const cnt = { sedan: 0, cng: 0, rick: 0, bus: 0 };
-  gQuery(vehGrid, x, z, 360, i => {
+  const VRv = VR + 80, VR2 = VRv * VRv;
+  gQuery(vehGrid, x, z, VRv, i => {
     const v = veh[i], T = VT[v.t], P = pools[v.t], n = cnt[v.t];
-    if (v.driven || (v.checked === false && !v.moved) || n >= T.cap || (v.x - x) ** 2 + (v.z - z) ** 2 > T.R * T.R) return; // checked === false: buildings around not loaded yet
+    if (v.driven || (v.checked === false && !v.moved) || n >= T.cap || (v.x - x) ** 2 + (v.z - z) ** 2 > Math.min(T.R * T.R, VR2)) return; // checked === false: buildings around not loaded yet
     if (v.pitch || v.roll) _q.setFromEuler(_eu.set(v.roll || 0, v.a, v.pitch || 0, 'YZX')); else _q.setFromAxisAngle(UP, v.a); // knocked over: full pose
     _m.compose(_v.set(v.x, v.y || 0, v.z), _q, _s);
     P.paint.setMatrixAt(n, _m); P.trim.setMatrixAt(n, _m); P.shade.setMatrixAt(n, _m); if (P.plate) P.plate.setMatrixAt(n, _m);
@@ -715,8 +727,20 @@ const shopName = l => pick(l.name, l.bn) || t(KIND[l.k].name);
 const vehName = v => t(v.t === 'sedan' ? (v.color === 0xf2f2ef ? 'White sedan' : 'Sedan') : VT[v.t].name);
 const lootGrid = makeGrid(CELL); loot.forEach((l, i) => gAdd(lootGrid, i, l.x, l.z));
 const crateGeo = mergeGeometries([new THREE.BoxGeometry(0.9, 0.7, 0.9).translate(0, 0.35, 0), new THREE.BoxGeometry(1.1, 0.12, 1.1).translate(0, 0.76, 0)]);
-const crates = new THREE.InstancedMesh(crateGeo, new THREE.MeshStandardMaterial({ ...pbrMetal('tin_rust'), metalness: 0.55, color: 0xffffff, emissive: 0x262626 }), loot.length); // painted tin trunks (CC0 ambientCG)
-function setCrate(i) { const l = loot[i], sc = !lootLive(l) || l.empty > 0 ? 0.0001 : 1; _q.setFromAxisAngle(UP, i * 1.7); _m.compose(_v.set(l.x, 0, l.z), _q, _s.set(sc, sc, sc)); crates.setMatrixAt(i, _m); _s.set(1, 1, 1); }
+// painted tin trunks (CC0 ambientCG), drawn from a pool: only full crates within VR + 40 m (refreshCrates every 0.3 s, and
+// at once when one empties or refills: setCrate marks the pool dirty)
+const CRATE_CAP = 1500, crates = new THREE.InstancedMesh(crateGeo, new THREE.MeshStandardMaterial({ ...pbrMetal('tin_rust'), metalness: 0.55, color: 0xffffff, emissive: 0x262626 }), CRATE_CAP);
+crates.count = 0; crates.frustumCulled = false;
+let cratesDirty = true, crateAt = { x: 0, z: 0 };
+function setCrate() { cratesDirty = true; }
+function refreshCrates(x, z) {
+  cratesDirty = false; crateAt = { x, z }; let n = 0; const R = VR + 40;
+  gQuery(lootGrid, x, z, R, i => {
+    const l = loot[i]; if (n >= CRATE_CAP || !lootLive(l) || l.empty > 0 || (l.x - x) ** 2 + (l.z - z) ** 2 > R * R) return;
+    _q.setFromAxisAngle(UP, i * 1.7); _m.compose(_v.set(l.x, 0, l.z), _q, _s); crates.setMatrixAt(n, _m); crates.setColorAt(n, col.setHex(KIND[l.k].c)); n++;
+  });
+  crates.count = n; crates.instanceMatrix.needsUpdate = true; if (crates.instanceColor) crates.instanceColor.needsUpdate = true;
+}
 function placeLoot(i) {
   const l = loot[i]; if (l.placed) return;
   const p = freeSpot(l.x0, l.z0, 1.0);
@@ -725,7 +749,7 @@ function placeLoot(i) {
   else if (p.x !== l.x || p.z !== l.z) { gDel(lootGrid, i, l.x, l.z); l.x = p.x; l.z = p.z; gAdd(lootGrid, i, l.x, l.z); }
   setCrate(i); crates.instanceMatrix.needsUpdate = true;
 }
-loot.forEach((l, i) => { setCrate(i); crates.setColorAt(i, col.setHex(KIND[l.k].c)); });
+crates.setColorAt(0, col.setHex(0xffffff)); // creates the colour buffer
 crates.castShadow = true; scene.add(crates);
 loot.forEach((l, i) => afterBuildings(l.x0, l.z0, () => placeLoot(i)));
 
@@ -961,9 +985,9 @@ function buildBarrel() {
   if (player.veh) return say(t('Get out of the vehicle first.'));
   const cost = perk('mechanic') ? 3 : 4;
   if (inv.scrap < cost) return say(t('A fire barrel needs {c} scrap. You have {n}.', { c: cost, n: inv.scrap }));
-  if (barrels.length >= 4) { const old = barrels.shift(); scene.remove(old.g); if (old.light) old.light.intensity = 0; refreshSafe(); say(t('Your oldest fire burned out.')); }
+  if (!coop() && barrels.length >= 4) { const old = barrels.shift(); scene.remove(old.g); if (old.light) old.light.intensity = 0; refreshSafe(); say(t('Your oldest fire burned out.')); }
   const p = freeSpot(player.x - Math.sin(player.yaw) * 1.8, player.z - Math.cos(player.yaw) * 1.8, 0.6); if (!p) return say(t('No room here.'));
-  inv.scrap -= cost; renderInv(); placeBarrel(p.x, p.z);
+  inv.scrap -= cost; renderInv(); placeBarrel(p.x, p.z); if (coop()) { coopTrimBarrels(); net.barrel(p.x, p.z); }
   say(t('Fire barrel lit. Nishi will not come near it.')); sfx('pick');
 }
 
@@ -1041,6 +1065,7 @@ const enemyOf = id => enemies.find(q => q.aid === id);
 ai.onAttackStart(id => { const e = enemyOf(id); if (!e || e.hp <= 0) return; e.ch?.once('Attack'); nishiSound(e, 'start'); });
 ai.onAttack(id => {
   const e = enemyOf(id); if (!e || e.hp <= 0) return;
+  if (coop() && (coopAITgt !== null || game.downed)) return;
   const v = player.veh;
   if (e.v === 'daanob') nishiSound(e, 'slam');
   S.hp -= NISHI_KIND[e.v].dmg * (v ? VT[v.t].protect : 1); hurtT = e.v === 'daanob' ? 0.8 : 0.5; sfx('hurt');
@@ -1059,16 +1084,16 @@ ai.onWail(id => {
 const dogs = [], DOG_COATS = [[0xb5793f], [0xd9b27c], [0x1c1a18], [0x5b3a26], [0xb5793f, 0xf2efe8], [0xd9b27c], [0xb5793f]];
 const dogBox = new THREE.BoxGeometry(0.28, 0.42, 0.85).translate(0, 0.42, 0), dogHeadBox = new THREE.BoxGeometry(0.2, 0.2, 0.26).translate(0, 0.68, 0.45);
 let dogT = 0, dogWant = 5;
-function spawnDog() {
-  const p = ai.randomPointNear(player.x, player.z, 120, { min: 25 });
+function spawnDog(at, coatIdx) { // at / coatIdx: a co-op host taking over the last host's dogs
+  const p = at || ai.randomPointNear(player.x, player.z, 120, { min: 25 });
   if (!p || Math.abs(p.x) > HX || Math.abs(p.z) > HZ || inWater(p.x, p.z)) return;
-  const [coat, patch] = DOG_COATS[Math.random() * DOG_COATS.length | 0];
+  const ci = coatIdx ?? (Math.random() * DOG_COATS.length | 0), [coat, patch] = DOG_COATS[ci] || DOG_COATS[0];
   const ch = dogReady() ? makeDog(coat, patch) : null;
   let g;
   if (ch) { g = ch.root; ch.play('Idle', 0); }
   else { const m = new THREE.MeshLambertMaterial({ color: coat }); g = new THREE.Group(); g.add(new THREE.Mesh(dogBox, m), new THREE.Mesh(dogHeadBox, m)); }
   g.position.set(p.x, 0, p.z); scene.add(g);
-  dogs.push({ aid: ai.addAgent('dog', { x: p.x, y: 0, z: p.z }, { speed: rand(1.2, 1.7) }), g, ch, pose: 'Idle', poseT: rand(3, 8), leaveT: rand(2, 12), d: 0 });
+  dogs.push({ aid: ai.addAgent('dog', { x: p.x, y: 0, z: p.z }, { speed: rand(1.2, 1.7) }), g, ch, pose: 'Idle', poseT: rand(3, 8), leaveT: rand(2, 12), d: 0, coat: ci });
 }
 function removeDog(i) { const dg = dogs[i]; scene.remove(dg.g); ai.removeAgent(dg.aid); dogs.splice(i, 1); }
 function dogPose(dg, a, sp, dt) { // animation from the AI state
@@ -1091,7 +1116,7 @@ ai.onBark(id => {
 });
 function updateDogs(dt, night) {
   dogT -= dt;
-  if (dogT <= 0) { dogT = 1.2; if (!night && dogs.length < dogWant && !metro.riding()) spawnDog(); }
+  if (dogT <= 0) { dogT = 1.2; if (!night && dogs.length < dogWant && !metro.riding() && (!coop() || net.isHost)) spawnDog(); }
   const v = player.veh, D = drive, fast = v && D && Math.abs(D.speed) > 5;
   for (let i = dogs.length - 1; i >= 0; i--) {
     const dg = dogs[i], a = ai.agent(dg.aid);
@@ -1102,7 +1127,7 @@ function updateDogs(dt, night) {
     if (fast && Math.hypot(a.x - v.x, a.z - v.z) < 6 && Math.abs((v.y || 0) - a.y) < 2) ai.scare(dg.aid, v.x, v.z, 3);
     dg.g.position.set(a.x, a.y, a.z); dg.g.rotation.y = a.yaw;
     if (dg.ch && d < 90) {
-      const sp = Math.hypot(a.vx, a.vz), pose = dogPose(dg, a, sp, dt);
+      const sp = Math.hypot(a.vx, a.vz), pose = dg.anim = dogPose(dg, a, sp, dt);
       dg.ch.play(pose, 0.3, pose === 'Walk' ? clamp(sp / 1.4, 0.6, 1.4) : pose === 'Trot' ? clamp(sp / 3, 0.7, 1.4) : pose === 'Run' ? clamp(sp / 6, 0.7, 1.3) : 1);
       dg.ch.update(dt);
     }
@@ -1291,7 +1316,7 @@ function updateAmbience(dt, dayRaw) {
   SCS.day = dayRaw; SCS.rain = weather.rain; SCS.playerName = game.char ? game.char.name : '';
   // the nearest Nishi still lurking out of reach, as a stereo position (-1 left .. 1 right of where you look)
   let best = null, bd = 120;
-  for (const e of enemies) { const d = Math.hypot(e.x - player.x, e.z - player.z); if (d > 18 && d < bd) { bd = d; best = e; } }
+  for (const e of coopEnemies()) { const d = Math.hypot(e.x - player.x, e.z - player.z); if (d > 18 && d < bd) { bd = d; best = e; } }
   if (best) { const yaw = player.veh ? (player.veh.a - Math.PI / 2 + camState.yaw) : player.yaw, rx = Math.cos(yaw), rz = -Math.sin(yaw); _nd.x = ((best.x - player.x) * rx + (best.z - player.z) * rz) / bd; SCS.nishiDir = _nd; } else SCS.nishiDir = null;
   scape.update(dt, SCS);
 }
@@ -1425,12 +1450,14 @@ function pollPad(dt) {
   else { player.yaw -= GP.lookX * 2.8 * dt; player.pitch = clamp(player.pitch - GP.lookY * 2 * dt, -1.4, 1.4); }
 }
 addEventListener('keydown', e => {
+  if (netUI?.chatOpen) return; // typing a chat message: no game keys
   if (e.code === 'Tab') e.preventDefault(); // Tab switches the camera, never moves focus in game
   keys[e.code] = true;
   if (game.dead || $('start').style.display !== 'none') return;
   if (e.code === 'KeyM') { cityMap.toggle(); return; }
   if (cityMap.isOpen()) return;
-  if (game.paused || e.repeat) return;
+  if (coop() && !game.paused && coopKey(e)) return; // Enter: chat, B: push to talk
+  if (game.paused || e.repeat || game.downed) return;
   if (e.code === 'KeyE') interact();
   if (e.code === 'KeyF' && metro.riding()) return;
   if (e.code === 'KeyF') { if (player.veh) exitVehicle(); else { const v = nearestVehicle(1.8); if (v) enterVehicle(v); else say(t('No vehicle close enough. Walk right up to one.')); } }
@@ -1450,7 +1477,7 @@ addEventListener('keydown', e => {
   }
   if (e.code === 'KeyV') { if (game.bat > 1) say(t('Your bat is already studded with nails.')); else if (inv.scrap < (perk('mechanic') ? 3 : 5)) say(t('Upgrading the bat needs {c} scrap.', { c: perk('mechanic') ? 3 : 5 })); else { inv.scrap -= perk('mechanic') ? 3 : 5; game.bat = 2; batMesh.children[1].material.color.setHex(0x8f8f95); renderInv(); say(t('Nail bat ready: hits twice as hard.')); sfx('pick'); } }
 });
-addEventListener('keyup', e => { keys[e.code] = false; });
+addEventListener('keyup', e => { keys[e.code] = false; if (e.code === 'KeyB') vchat?.setPTT(false); });
 addEventListener('mousemove', e => {
   if (!(locked || dragLook) || game.paused || cityMap.isOpen()) return;
   if (player.veh) { camState.yaw -= e.movementX * 0.003; camState.pitch = clamp(camState.pitch - e.movementY * 0.002, -0.3, 0.8); return; }
@@ -1465,7 +1492,7 @@ addEventListener('mouseup', e => { if (e.button === 2) dragLook = false; });
 addEventListener('contextmenu', e => e.preventDefault());
 document.addEventListener('pointerlockchange', () => {
   locked = document.pointerLockElement === $('c');
-  if (!locked && !game.dead && !game.paused && !cityMap.isOpen() && lockWorked) pause(true);
+  if (!locked && !game.dead && !game.paused && !cityMap.isOpen() && lockWorked && !netUI?.chatOpen) pause(true);
 });
 function tryLock() { try { const p = $('c').requestPointerLock(); lockWorked = true; if (p && p.catch) p.catch(() => { lockWorked = false; }); } catch { lockWorked = false; } }
 function pause(on) { game.paused = on; $('pause').style.display = on ? 'grid' : 'none'; if (on) saveGame(); }
@@ -1498,7 +1525,7 @@ function interact() {
     for (let k = 0; k < (l.k === 's' ? 3 : 2); k++) { const it = tb[Math.floor(Math.random() * tb.length)]; if (it) { inv[it]++; got[it] = (got[it] || 0) + 1; } }
     const where = shopName(l);
     say(Object.keys(got).length ? t('{where}: found {items}.', { where, items: Object.entries(got).map(([k, v]) => (v > 1 ? digits(v) + '× ' : '') + t(NICE[k])).join(', ') }) : t('{where}: already picked clean.', { where }));
-    l.empty = DAY_SECONDS * 1.5; setCrate(i); crates.instanceMatrix.needsUpdate = true; renderInv(); sfx('pick');
+    l.empty = DAY_SECONDS * 1.5; setCrate(i); crates.instanceMatrix.needsUpdate = true; renderInv(); sfx('pick'); if (coop()) net.loot(i);
   } else if ((sp = props.prompt(player.x, player.z))) {
     const r = props.interact(sp.id);
     if (r.stamina) { S.stam = Math.min(100, S.stam + r.stamina); game.teaT = 90; }
@@ -1519,14 +1546,14 @@ function talkTo(n) {
   if (qi < game.q) return talk(npcName(n), t(qi === 0 ? 'Chai is cold, but you are always welcome here.' : 'Stay safe out there. The Nishi hate fire.'));
   if (qi > game.q) return talk(npcName(n), t('I do not know you. Stay near the fire, the Nishi come at dusk.'));
   const Q = QUESTS[qi];
-  if (!game.qa) { game.qa = true; talk(npcName(n), pick(Q.intro, Q.introBn)); return; }
+  if (!game.qa) { game.qa = true; if (coop()) net.quest(game.q, true); talk(npcName(n), pick(Q.intro, Q.introBn)); return; }
   let ok;
   if (Q.need.bring === 'peacock') ok = Math.hypot(peacock.x - n.x, peacock.z - n.z) < 12;
   else ok = Object.entries(Q.need).every(([k, v]) => inv[k] >= v);
   if (!ok) return talk(npcName(n), Q.need.bring ? t('My peacock rickshaw is still out there. Follow the gold light.') : t('I still need {need}. You have {have}.', { need: listItems(Q.need), have: Object.keys(Q.need).map(k => digits(inv[k])).join(', ') }));
   if (!Q.need.bring) for (const [k, v] of Object.entries(Q.need)) inv[k] -= v;
   for (const [k, v] of Object.entries(Q.reward)) inv[k] += v;
-  game.q++; game.qa = false; renderInv(); sfx('pick'); saveGame();
+  game.q++; game.qa = false; renderInv(); sfx('pick'); saveGame(); if (coop()) net.quest(game.q, false);
   talk(npcName(n), t('{done}  (Reward: {r}.)', { done: pick(Q.done, Q.doneBn), r: listItems(Q.reward) }));
   say(game.q < QUESTS.length ? t('New lead: {name}.', { name: npcName(NPCS[QUESTS[game.q].npc]) }) : t('Final goal: Sadarghat, at dawn.'));
 }
@@ -1555,6 +1582,7 @@ function swing() {
       else ai.nudge(e.aid, dx / (d || 1) * 2.2, dz / (d || 1) * 2.2); // knocked back along the navmesh, not through walls (a Daanob barely moves)
     }
   }
+  if (coop() && !net.isHost) coopSwing(fx, fz);
 }
 
 // ================================================================ rain
@@ -1567,9 +1595,9 @@ const floodMesh = new THREE.Mesh(new THREE.PlaneGeometry(2400, 2400).rotateX(-Ma
 floodMesh.visible = false; floodMesh.receiveShadow = true; scene.add(floodMesh);
 function updateWeather(dt, hours) {
   const W = weather;
-  if (game.day === 1 && game.t >= 14 && !W.did1) { W.did1 = true; W.target = 0.95; W.left = 2.6; say(t('The sky turns black over Dhaka. Monsoon rain is coming.')); }
-  if (W.target === 0 && Math.random() < 0.07 * hours) { W.target = rand(0.45, 1); W.left = rand(1, 4); say(t(W.target > 0.7 ? 'Heavy monsoon rain. The streets will flood.' : 'It starts to rain.')); }
-  if (W.target > 0) { W.left -= hours; if (W.left <= 0) { W.target = 0; say(t('The rain stops. The water will drain slowly.')); } }
+  if (!coop() && game.day === 1 && game.t >= 14 && !W.did1) { W.did1 = true; W.target = 0.95; W.left = 2.6; say(t('The sky turns black over Dhaka. Monsoon rain is coming.')); }
+  if (!coop() && W.target === 0 && Math.random() < 0.07 * hours) { W.target = rand(0.45, 1); W.left = rand(1, 4); say(t(W.target > 0.7 ? 'Heavy monsoon rain. The streets will flood.' : 'It starts to rain.')); }
+  if (W.target > 0 && !coop()) { W.left -= hours; if (W.left <= 0) { W.target = 0; say(t('The rain stops. The water will drain slowly.')); } }
   W.rain = lerp(W.rain, W.target, 1 - Math.exp(-0.4 * dt));
   W.flood = clamp(W.flood + (W.rain > 0.45 ? 0.16 * W.rain : -0.09) * hours, 0, 0.85);
   // drops
@@ -1596,6 +1624,7 @@ const SAVE_KEY = 'nishiDhakaSave1';
 // would point at the wrong things. readSave() ignores other versions: the Continue button only shows for v2 saves.
 const SAVE_VERSION = 2;
 function saveGame() {
+  if (coop() || coopUsed) return;
   if (game.dead || game.won || $('start').style.display !== 'none') return;
   try {
     const data = {
@@ -1659,6 +1688,7 @@ let gfx = 2, roadWet = 0, roadWetShown = 0, dayNow = 1;
 try { const q = localStorage.getItem('nishiGfx'); if (q !== null) gfx = clamp(+q, 0, 2); } catch { /* default high */ }
 function setQuality(q, remember = true) {
   gfx = q;
+  VR = VIEW_R * VIEW_SCALE[q]; camera.far = VR + 250; camera.updateProjectionMatrix(); sky.scale.setScalar(VR + 200); // pools pick VR up on their next refresh
   wallMats = q === 2 ? wallStd : wallLam;
   world.setMaterials({ wall: wallMats }); // loaded tiles now, new tiles from here on
   const pr = q === 2 ? Math.min(devicePixelRatio, 1.5) : q === 1 ? 0.9 : 0.75;
@@ -1704,7 +1734,9 @@ const AIP = { x: 0, y: 0, z: 0, reach: 1.4 }, AIS = { player: AIP, safeSpots: sa
 let aiMs = 0; // smoothed ms per frame of ai.update + dogs (window.__game.aiMs)
 function update(dt) {
   const hours = dt * 24 / DAY_SECONDS;
-  game.t += hours;
+  const rc = coop() ? net.clockNow() : null; // co-op: the room's clock
+  if (rc) { const nd = rc.day > game.day; game.t = rc.t; game.day = rc.day; if (nd) { dogWant = 4 + (Math.random() * 3 | 0); say(t('Day {d}. You made it through the night.', { d: game.day })); } }
+  else game.t += hours;
   if (game.t >= 24) { game.t -= 24; game.day++; dogWant = 4 + (Math.random() * 3 | 0); say(t('Day {d}. You made it through the night.', { d: game.day })); }
   game.ayeshaT = Math.max(0, game.ayeshaT - dt);
   updateWeather(dt, hours);
@@ -1713,7 +1745,7 @@ function update(dt) {
   tA.copy(skyNight).lerp(skyDay, dayRaw).lerp(storm, W.rain * 0.7 * dayRaw); tB.copy(hazeNight).lerp(hazeDay, dayRaw).lerp(skyDusk, dusk * 0.6).lerp(storm, W.rain * 0.6 * dayRaw);
   if (W.flash > 0) { tA.lerp(new THREE.Color(0xdde6ff), W.flash * 3); tB.lerp(new THREE.Color(0xdde6ff), W.flash * 3); }
   skyU.top.value.copy(tA); skyU.bot.value.copy(tB); scene.fog.color.copy(tB); sky.position.copy(camera.position);
-  scene.fog.near = lerp(8, 70, day) * (1 - W.rain * 0.5); scene.fog.far = lerp(160, 700, day) * (1 - W.rain * 0.5);
+  { const ff = (VR + 30) * (1 - W.rain * 0.5); scene.fog.far = ff; scene.fog.near = ff * lerp(0.1, 0.4, day); } // the view range ends in fog
   hemi.intensity = lerp(0.35, 1.3, day) + W.flash * 6; hemi.color.setHex(dayRaw > 0.5 ? 0xdfe8ff : 0x8090c0);
   sun.intensity = 3.1 * day * (1 - W.rain * 0.6); sun.color.setRGB(1, 0.86 + 0.12 * dayRaw * dayRaw, 0.7 + 0.25 * dayRaw * dayRaw);
   const az = (game.t - 6) / 12 * Math.PI;
@@ -1743,7 +1775,7 @@ function update(dt) {
   if (night) {
     if (!nightWarned) { nightWarned = true; say(t('Night falls. The Nishi are walking. Stay near fire, or keep moving.')); }
     spawnT -= dt;
-    if (spawnT <= 0 && enemies.filter(e => e.hp > 0).length < Math.min(14, 3 + game.day * 2)) { spawnNishi(); spawnT = rand(3, 8) / Math.min(3, game.day); }
+    if (spawnT <= 0 && (!coop() || net.isHost) && enemies.filter(e => e.hp > 0).length < Math.min(14, 3 + game.day * 2)) { spawnNishi(); spawnT = rand(3, 8) / Math.min(3, game.day); }
   } else nightWarned = false;
 
   // movement
@@ -1794,6 +1826,7 @@ function update(dt) {
   // AI (ai.js): navmesh slices, Nishi / survivor / dog behaviour, the Detour crowd; attacks arrive through ai.onAttack
   const aiT = performance.now();
   { const v = player.veh; AIP.x = player.x; AIP.z = player.z; AIP.y = v ? (v.y || 0) : player.y; AIP.reach = v ? VT[v.t].hw + 1.1 : 1.4; AIS.night = night; }
+  if (coop()) coopAITarget(AIP);
   ai.update(dt, AIS);
   updateDogs(dt, night);
   aiMs += (performance.now() - aiT - aiMs) * 0.05;
@@ -1883,14 +1916,16 @@ function update(dt) {
   }
   // streaming & pools: road tiles every frame (roads.js lazy mode, ~4 ms budget); building tiles every 0.3 s (the stream
   // uploads at most 2 meshes a frame on its own)
-  roads.setVisibleAround(player.x, player.z, gfx === 2 ? 1100 : 900);
+  roads.setVisibleAround(player.x, player.z, VR + 100);
+  if (cratesDirty) refreshCrates(crateAt.x, crateAt.z); // a crate emptied or refilled
   slowT -= dt;
-  if (slowT <= 0) { slowT = 0.3; updateRoute(false); world.update(player.x, player.z); streamBusy = world.stats().pending > 0; refreshVehicles(player.x, player.z); syncParked(player.x, player.z); syncAiVehicles(player.x, player.z); refreshFurniture(player.x, player.z); refreshTrees(player.x, player.z); for (const t of flatTiles.values()) for (const m of t.meshes) { const g = m.geometry; if (!g.boundingSphere) g.computeBoundingSphere(); const bs = g.boundingSphere; m.visible = Math.hypot(bs.center.x - player.x, bs.center.z - player.z) - bs.radius < 1100; } metro.setVisibleAround(player.x, player.z, gfx === 2 ? 1100 : 900); updateBarks(); }
+  if (slowT <= 0) { slowT = 0.3; updateRoute(false); world.update(player.x, player.z); streamBusy = world.stats().pending > 0; refreshVehicles(player.x, player.z); syncParked(player.x, player.z); syncAiVehicles(player.x, player.z); refreshFurniture(player.x, player.z); refreshTrees(player.x, player.z); refreshCrates(player.x, player.z); for (const t of flatTiles.values()) for (const m of t.meshes) { const g = m.geometry; if (!g.boundingSphere) g.computeBoundingSphere(); const bs = g.boundingSphere; m.visible = Math.hypot(bs.center.x - player.x, bs.center.z - player.z) - bs.radius < VR + 100; } metro.setVisibleAround(player.x, player.z, VR + 150); updateBarks(); }
 
   if (S.hp <= 0 && !game.dead) die();
 }
 function clockText() { const h = Math.floor(game.t), m = Math.floor((game.t % 1) * 60); return digits(String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0')); }
 function die() {
+  if (coop()) return coopDown(); // co-op: down for 10 s, back up beside a teammate
   metro.cancelRide(); playerChar?.once('Death'); game.dead = true; sfx('die'); document.exitPointerLock?.(); clearSave();
   let best = 0; try { best = +localStorage.getItem('nishiBest') || 0; if (game.day > best) localStorage.setItem('nishiBest', game.day); } catch {}
   $('deadT').textContent = t(S.food <= 0 || S.water <= 0 ? 'Dhaka outlasted you' : 'The Nishi took you');
@@ -1974,6 +2009,7 @@ function rebuildPlayerModel() {
   }
 }
 function updatePlayerModel(dt, moving, sprint) {
+  myMove.moving = !!moving; myMove.sprint = !!sprint; // for the co-op pose
   const m = playerModel, v = player.veh; if (!m) return;
   if (v && drive && (v.t === 'rick' || v.t === 'cng')) { // seated on the saddle or behind the CNG handlebar
     if (m.parent !== drive.g) drive.g.add(m);
@@ -2050,6 +2086,501 @@ function renderPreview() {
   prevR.render(prevScene, prevCam);
 }
 
+// ================================================================ co-op (net.js, netui.js; docs/MULTIPLAYER.md)
+// Up to 8 players share this Dhaka. Each client owns its player and the vehicle it drives (poses at 15 Hz); the room
+// (server/server.mjs over /ws, or the host's browser over WebRTC) owns the clock, weather, emptied crates, fire barrels,
+// the quest stage and chat; the room's host runs the Nishi and dogs (ai.js) and sends them at 10 Hz. Everything here
+// runs only while coop() is true, so single player is untouched.
+const myMove = { moving: false, sprint: false }, coopPose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, anim: 'Idle', veh: null };
+const remotes = new Map();                      // player id -> { root, ch, tag, spk, s (sampled pose), veh, ... }
+const rNishi = new Map(), rDogs = new Map();    // not the host: the host's Nishi and dogs, drawn here
+let coopAITgt = null, coopAITgtT = 0, coopAIIdx = 0, coopAISend = 0, coopDownT = 0, coopUIT = 0, coopSpkT = 0;
+let coopRoomPending = null, coopReady = false, coopLastChat = 0;
+const PCOL = ['#19a7a0', '#f6b93b', '#e8317a', '#7c5cff', '#46b04a', '#ff7a00', '#3fa9e0', '#d93a2b'];
+const tpl = (s, o) => s.replace(/\{(\w+)\}/g, (_, k) => o[k] ?? ''); // values never read as replacement patterns
+const spkMat = (() => { // the "speaking" badge over a name tag
+  const c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d');
+  g.fillStyle = '#7CFC9A'; g.beginPath(); g.arc(32, 32, 29, 0, 7); g.fill(); g.fillStyle = '#141634';
+  for (const [x, h] of [[17, 12], [27, 26], [37, 34], [47, 16]]) g.fillRect(x - 3, 32 - h / 2, 6, h);
+  const tx = new THREE.CanvasTexture(c); tx.colorSpace = THREE.SRGBColorSpace;
+  return new THREE.SpriteMaterial({ map: tx, depthTest: false, fog: false });
+})();
+
+netUI = createNetUI({
+  onMode: m => { if (m !== 'single' && !netUI.name) netUI.name = cur.name; },
+  onNext: () => coopNext(),
+  onCopy: () => coopCopy(),
+  onVoice: () => coopVoiceToggle(),
+  onOpenMic: () => { if (vchat.enabled) vchat.setOpenMic(!vchat.openMic); coopRoomUI(); },
+  onMute: id => { vchat.mute(id, !vchat.isMuted(id)); coopRoomUI(); },
+  onLeave: () => { net.leave(); },
+  onRehost: () => coopRehost(),
+  onSolo: () => location.reload(),
+  onChat: text => coopChat(text),
+  onChatOpen: (open, sent) => { if (open) { coopNoInput(); vchat?.setPTT(false); document.exitPointerLock?.(); } else if (sent && !game.paused && !game.dead) tryLock(); },
+});
+if (netUI.code) netUI.setMode('join'); // an invite link: index.html?room=ABCDE
+vchat = createVoice({ net, getAC: () => AC, getPos: id => { const R = remotes.get(id); return R && R.has ? R.s : null; }, onStatus: (k, x) => coopVoiceStatus(k, x), onChange: () => coopRoomUI() });
+
+const urlQ = new URLSearchParams(location.search);
+function coopNext() {
+  if (netUI.mode === 'join' && !/^[A-HJ-NP-Z2-9]{5}$/.test(netUI.code)) { netUI.status(pick('Type the 5-letter room code your friend sent you.', 'বন্ধুর পাঠানো ৫ অক্ষরের রুম কোডটি লিখুন।'), 'err'); netUI.focusCode(); return; }
+  if (netUI.name) cur.name = cleanName(netUI.name);
+  netUI.status(''); openCreator(); netUI.refreshLang();
+}
+const cleanName = s => String(s).trim().slice(0, 18);
+function coopErrText(e) {
+  const m = String(e && e.message || e);
+  if (e && e.status === 503) return pick('Online co-op is not set up on this site yet (the deployment needs Upstash Redis). To try it on one computer, open two tabs with ?signal=local in the address.', 'এই সাইটে অনলাইন কো-অপ এখনো চালু হয়নি (ডিপ্লয়মেন্টে Upstash Redis লাগবে)। এক কম্পিউটারে চেষ্টা করতে ঠিকানায় ?signal=local দিয়ে দুটি ট্যাব খুলুন।');
+  if (e && e.status === 429) return pick('Too many tries just now. Wait a few seconds and try again.', 'এইমাত্র অনেকবার চেষ্টা হয়েছে। কয়েক সেকেন্ড পরে আবার চেষ্টা করুন।');
+  if ((e && e.noRoom) || /no such room/.test(m)) return pick('No room with that code. Check the letters, or ask your friend to host again.', 'এই কোডে কোনো রুম নেই। অক্ষরগুলো দেখুন, বা বন্ধুকে আবার হোস্ট করতে বলুন।');
+  if (/room full/.test(m)) return pick('That room is full (8 players).', 'রুমটি ভরা (৮ জন)।');
+  if (/WebRTC|peer-to-peer|reach the host/.test(m)) return pick('Could not reach the host. Some networks block peer-to-peer connections; try another network, or the host can run the game server.', 'হোস্টের সাথে সংযোগ হলো না। কিছু নেটওয়ার্ক সরাসরি সংযোগ আটকায়; অন্য নেটওয়ার্কে চেষ্টা করুন, বা হোস্ট গেম সার্ভার চালাতে পারেন।');
+  if (/netroom|import|module/i.test(m)) return pick('This copy of the game cannot host online rooms (netroom.js is missing).', 'গেমের এই কপি অনলাইন রুম হোস্ট করতে পারে না (netroom.js নেই)।');
+  return tpl(pick('Could not connect: {m}', 'সংযোগ হলো না: {m}'), { m });
+}
+function coopEnter() {
+  return enterArea(async () => {
+    cur.name = cleanName($('cName').value || '') || cur.name;
+    const char = { ...cur }, mode = netUI.mode;
+    $('cStart').disabled = true;
+    netUI.status(mode === 'host' ? pick('Creating a room…', 'রুম তৈরি হচ্ছে…') : tpl(pick('Joining room {c}…', '{c} রুমে যোগ দিচ্ছেন…'), { c: netUI.code }));
+    coopReady = false; coopRoomPending = null;
+    try {
+      await net.connect({ mode, code: netUI.code, name: char.name, look: personOpts(char), transport: urlQ.get('transport') || 'auto', signalMode: urlQ.get('signal') || 'auto' });
+    } catch (e) { console.warn('[coop] connect', e); netUI.status(coopErrText(e), 'err'); $('cStart').disabled = false; return; }
+    coopUsed = true; creatorOpen = false;
+    newGame(char); // fresh stats and an empty world; the room's state follows
+    coopReady = true; coopSpawnOffset();
+    if (coopRoomPending) coopApplyRoom(coopRoomPending);
+    camera.position.set(player.x, 1.65, player.z);
+    netUI.status(pick('Loading the area…', 'এলাকাটি লোড হচ্ছে…'));
+    await prepareArea(player.x, player.z);
+    $('cStart').disabled = false; netUI.status('');
+    begin();
+    say(tpl(pick('Room {c}: share this code with your friends (pause menu: Copy).', 'রুম {c}: কোডটি বন্ধুদের পাঠান (বিরতি মেনুতে কপি)।'), { c: net.code }));
+    say(pick('Enter: chat · B: push to talk · the room keeps running while you are in a menu.', 'Enter: চ্যাট · B: চেপে কথা বলুন · মেনু খোলা থাকলেও রুম চলতে থাকে।'));
+    if (!net.isHost) say(pick('Find Rahim Chacha with your team: follow the gold light.', 'দলের সাথে রহিম চাচাকে খুঁজুন: সোনালি আলো ধরে এগোন।'));
+    coopRoomUI();
+  });
+}
+function coopSpawnOffset() { // everyone starts beside Rahim's stall, a step apart
+  const k = net.players.size, a = k * 1.3, p = freeSpot(spawn.x + Math.cos(a) * 1.6 * Math.min(k, 3), spawn.z + Math.sin(a) * 1.6 * Math.min(k, 3), 0.5) || spawn;
+  placePlayer(p.x, 0, p.z);
+}
+function coopApplyRoom(m) {
+  coopWeather(m.weather, true);
+  const left = new Map((m.loot || []).map(r => [r[0], +r[1] || 0]));
+  loot.forEach((l, i) => { const e = left.get(i) || 0, was = l.empty > 0; l.empty = e; if (was !== e > 0) setCrate(i); });
+  crates.instanceMatrix.needsUpdate = true;
+  barrels.splice(0).forEach(b => { scene.remove(b.g); if (b.light) b.light.intensity = 0; });
+  for (const b of m.barrels || []) placeBarrel(+b[0], +b[1]);
+  refreshSafe();
+  coopQuest(m.quest, false);
+  for (const c of (m.chat || []).slice(-5)) netUI.addChat(c.name, c.text);
+  for (const id of [...remotes.keys()]) if (!net.players.has(id)) remoteDrop(id);
+  coopAuthority();
+  if (net.transport) net.transport.onremotetrack = (id, st) => vchat.remoteTrack(id, st);
+  for (const id of net.players.keys()) vchat.playerJoined(id);
+  coopRoomUI();
+}
+function coopWeather(w, snap) {
+  if (!w) return;
+  const was = weather.target, tg = +w.target || 0;
+  weather.target = tg; weather.left = +w.left || 0; weather.did1 = !!w.did1;
+  if (snap) { weather.rain = +w.rain || 0; weather.flood = +w.flood || 0; return; }
+  if (was === 0 && tg > 0) say(t(tg > 0.7 ? 'Heavy monsoon rain. The streets will flood.' : 'It starts to rain.'));
+  else if (was > 0 && tg === 0) say(t('The rain stops. The water will drain slowly.'));
+}
+function coopQuest(q, announce) {
+  if (!q) return;
+  const prev = game.q; game.q = clamp(q.stage | 0, 0, QUESTS.length); game.qa = !!q.accepted;
+  if (announce && game.q > prev) say(game.q < QUESTS.length ? t('New lead: {name}.', { name: npcName(NPCS[QUESTS[game.q].npc]) }) : t('Final goal: Sadarghat, at dawn.'));
+  updateRoute(true);
+}
+// who runs the Nishi and dogs: the host's are real ai.js agents; everyone else drops theirs and draws the host's
+function coopAuthority() {
+  if (!coop()) return;
+  if (net.isHost) { for (const r of rNishi.values()) scene.remove(r.g); rNishi.clear(); for (const r of rDogs.values()) scene.remove(r.g); rDogs.clear(); }
+  else { enemies.splice(0).forEach(e => { scene.remove(e.g); ai.removeAgent(e.aid); }); dogs.splice(0).forEach(dg => { scene.remove(dg.g); ai.removeAgent(dg.aid); }); }
+}
+// host migration: the new host takes over from the last snapshot it drew
+function coopAdoptAI() {
+  const now = performance.now();
+  for (const e of net.ai.nishi.values()) {
+    const s = e.buf.sample(now); if (!s || e.anim === 'Death' || e.hp <= 0) continue;
+    const aid = spawnNishi(NISHI_KIND[e.v] ? e.v : 'nishi', s.x, s.z), en = aid != null ? enemyOf(aid) : null;
+    if (en) en.hp = Math.min(en.hp, e.hp);
+  }
+  for (const e of net.ai.dogs.values()) { const s = e.buf.sample(now); if (s) spawnDog({ x: s.x, z: s.z }, e.coat); }
+  net.ai.nishi.clear(); net.ai.dogs.clear();
+  for (const r of rNishi.values()) scene.remove(r.g); rNishi.clear(); for (const r of rDogs.values()) scene.remove(r.g); rDogs.clear();
+}
+
+net.on('room', m => { if (!coopReady) { coopRoomPending = m; return; } if (net.rehosting) { coopPushState(coopKeep()); coopRoomUI(); return; } coopApplyRoom(m); });
+net.on('joined', p => { netUI.addChat('', tpl(pick('{n} joined the room.', '{n} রুমে যোগ দিয়েছেন।'), { n: p.name }), true); vchat.playerJoined(p.id); coopRoomUI(); });
+net.on('left', p => { if (p.id === net.id) return; remoteDrop(p.id); vchat.playerLeft(p.id); netUI.addChat('', tpl(pick('{n} left the room.', '{n} রুম ছেড়ে গেছেন।'), { n: p.name }), true); coopRoomUI(); });
+net.on('host', h => {
+  coopAuthority();
+  if (h.me) { coopAdoptAI(); say(pick('You are the host now: the Nishi and the dogs run on your computer.', 'এখন আপনি হোস্ট: নিশি আর কুকুরগুলো আপনার কম্পিউটারে চলছে।')); }
+  else netUI.addChat('', tpl(pick('{n} is the host now.', '{n} এখন হোস্ট।'), { n: net.players.get(h.id)?.name || '?' }), true);
+  coopRoomUI();
+});
+net.on('loot', m => { const l = loot[m.i]; if (!l) return; const was = l.empty > 0; l.empty = +m.left || DAY_SECONDS * 1.5; if (!was) { setCrate(m.i); crates.instanceMatrix.needsUpdate = true; } });
+net.on('barrel', m => {
+  const near = (x, z) => barrels.findIndex(b => Math.abs(b.x - x) < 0.35 && Math.abs(b.z - z) < 0.35);
+  for (const [x, z] of m.drop || []) { const i = near(x, z); if (i >= 0) { const b = barrels.splice(i, 1)[0]; scene.remove(b.g); if (b.light) b.light.intensity = 0; } }
+  if (near(m.x, m.z) < 0) placeBarrel(m.x, m.z); else refreshSafe();
+  if (m.by !== net.id && Math.hypot(m.x - player.x, m.z - player.z) < 60) say(tpl(pick('{n} lit a fire barrel.', '{n} আগুনের ড্রাম জ্বালিয়েছেন।'), { n: net.players.get(m.by)?.name || '?' }));
+});
+net.on('quest', m => coopQuest(m, m.by != null && m.by !== net.id));
+net.on('chat', m => netUI.addChat(m.name, m.text));
+net.on('hit', m => coopHit(m));
+net.on('rtc', m => vchat.onRtc(m));
+net.on('weather', m => coopWeather(m, false));
+net.on('error', m => coopError(String(m.msg || '')));
+net.on('status', s => {
+  if (s.state === 'reconnecting' && !s.attempt) say(pick('Connection to the room lost. Reconnecting…', 'রুমের সাথে সংযোগ কেটে গেছে। আবার যুক্ত হচ্ছে…'));
+  else if (s.state === 'reconnected') say(pick('Back in the room.', 'আবার রুমে ফিরেছেন।'));
+  else if (s.state === 'rehosted') say(tpl(pick('The old room had closed, so you host a new one: {c}.', 'পুরোনো রুম বন্ধ হয়ে গিয়েছিল, তাই নতুন রুম হোস্ট করছেন: {c}।'), { c: net.code }));
+  else if (s.state === 'notConfigured') netUI.status(coopErrText({ status: 503 }), 'err');
+});
+net.on('close', c => { coopEndLocal(); if (c.reason !== 'left') say(pick('Lost the connection to the room. You are playing alone now.', 'রুমের সংযোগ হারিয়েছে। এখন আপনি একা খেলছেন।')); else say(pick('You left the room. You are playing alone now; saving stays off until you reload.', 'রুম ছেড়েছেন। এখন একা খেলছেন; রিলোড না করা পর্যন্ত সেভ বন্ধ থাকবে।')); });
+net.on('hostleft', () => { coopEndLocal(); game.paused = true; $('pause').style.display = 'none'; document.exitPointerLock?.(); netUI.hostLeft(true); });
+
+function coopEndLocal() {
+  for (const id of [...remotes.keys()]) remoteDrop(id);
+  for (const r of rNishi.values()) scene.remove(r.g); rNishi.clear(); for (const r of rDogs.values()) scene.remove(r.g); rDogs.clear();
+  vchat.closeAll(); coopAITgt = null;
+  if (game.downed) { game.downed = false; S.hp = Math.max(S.hp, 30); playerChar?.play('Idle', 0.1); }
+  netUI.downed(null); netUI.chip('', false); coopRoomUI();
+}
+// p2p: the host's browser closed the room; host a new one from what this player last saw
+// what this player knows of the world, to carry into a new room: the clock, the quest, nearby emptied shops, fires
+const coopKeep = () => ({ t: game.t, day: game.day, q: game.q, qa: game.qa,
+  loot: loot.map((l, i) => [i, l.empty, Math.hypot(l.x - player.x, l.z - player.z)]).filter(r => r[1] > 60).sort((a, b) => a[2] - b[2]).slice(0, 40).map(r => r[0]),
+  barrels: barrels.slice(-4).map(b => [b.x, b.z]) });
+function coopPushState(keep) { // into a room we just opened (it starts empty); the clock only where the room runs here
+  net.transport?.room?.setClock?.(net.code, keep.t, keep.day);
+  for (let s = 1; s <= keep.q; s++) net.quest(s, false);
+  if (keep.qa) net.quest(keep.q, true);
+  game.q = keep.q; game.qa = keep.qa;
+  let k = 0; const lt = setInterval(() => { if (!coop() || k >= keep.loot.length) { clearInterval(lt); return; } net.loot(keep.loot[k++]); }, 1100); // the room allows about 1 a second
+  keep.barrels.forEach(([x, z], i) => setTimeout(() => { if (coop()) net.barrel(x, z); }, 300 + i * 650));
+}
+async function coopRehost() {
+  const keep = coopKeep();
+  coopReady = false; coopRoomPending = null; // the fresh room's empty state is not applied: ours is pushed into it below
+  try { await net.connect({ mode: 'host', transport: 'p2p', name: game.char?.name || netUI.name, look: personOpts(game.char || cur), signalMode: urlQ.get('signal') || 'auto' }); }
+  catch (e) { coopReady = true; netUI.status(coopErrText(e), 'err'); say(coopErrText(e)); return; }
+  coopReady = true; coopUsed = true; coopRoomPending = null;
+  if (net.transport) net.transport.onremotetrack = (id, st) => vchat.remoteTrack(id, st);
+  coopPushState(keep);
+  netUI.hostLeft(false); game.paused = false; tryLock();
+  say(tpl(pick('New room {c}: share the code with your friends (pause menu: Copy).', 'নতুন রুম {c}: কোডটি বন্ধুদের পাঠান (বিরতি মেনুতে কপি)।'), { c: net.code }));
+  coopRoomUI();
+}
+function coopError(msg) {
+  const M = { 'chat too fast': ['Slow down: about one message a second.', 'একটু ধীরে: সেকেন্ডে একটি বার্তা।'], 'looting too fast': ['Searching too fast; wait a moment.', 'খুব দ্রুত খুঁজছেন; একটু থামুন।'],
+    'barrels too fast': ['One fire barrel at a time.', 'একবারে একটি আগুনের ড্রাম।'], 'room full': ['The room is full.', 'রুমটি ভরা।'], 'rate limit': ['Your connection is sending too much; slowing down.', 'আপনার সংযোগ খুব বেশি পাঠাচ্ছে; ধীর করা হচ্ছে।'] };
+  if (M[msg]) netUI.addChat('', pick(M[msg][0], M[msg][1]), true); else if (msg !== 'quest out of sync') console.warn('[coop] room says:', msg);
+}
+
+// ---- input, chat, voice
+function coopKey(e) {
+  if (e.code === 'Enter' || e.code === 'NumpadEnter') { e.preventDefault(); keys[e.code] = false; netUI.openChat(); return true; }
+  if (e.code === 'KeyB') { keys.KeyB = false; if (!e.repeat) { if (!vchat.enabled) coopVoiceToggle(); else vchat.setPTT(true); } return true; }
+  return false;
+}
+function coopNoInput() { for (const k in keys) keys[k] = false; if (GP) { GP.mx = GP.mz = GP.throttle = GP.brake = GP.lookX = GP.lookY = 0; GP.sprint = false; } }
+function coopChat(text) { const n = performance.now(); if (n - coopLastChat < 350) return; coopLastChat = n; net.chat(text); }
+function coopVoiceToggle() {
+  if (vchat.enabled) { vchat.disable(); return; }
+  if (!AC) audioInit();
+  netUI.status(pick('Asking for the microphone…', 'মাইক্রোফোনের অনুমতি চাওয়া হচ্ছে…'));
+  vchat.enable().then(() => coopRoomUI());
+}
+function coopVoiceStatus(k, x) {
+  const M = {
+    on: ['Voice chat on. Hold B to talk, or switch on open mic in the pause menu.', 'ভয়েস চ্যাট চালু। কথা বলতে B চেপে ধরুন, বা বিরতি মেনুতে খোলা মাইক চালু করুন।', 'ok'],
+    off: ['Voice chat off.', 'ভয়েস চ্যাট বন্ধ।', ''],
+    denied: ['The microphone was blocked. Allow it for this page to talk; text chat (Enter) still works.', 'মাইক্রোফোন আটকানো। কথা বলতে এই পেজে অনুমতি দিন; লেখা চ্যাট (Enter) চলবে।', 'err'],
+    nomic: ['No microphone found. Text chat (Enter) still works.', 'কোনো মাইক্রোফোন পাওয়া যায়নি। লেখা চ্যাট (Enter) চলবে।', 'err'],
+    error: ['Voice chat could not start. Text chat (Enter) still works.', 'ভয়েস চ্যাট চালু হলো না। লেখা চ্যাট (Enter) চলবে।', 'err'],
+    peerFailed: ['Voice to {n} could not connect: a strict network needs a TURN relay. Text chat still works.', '{n}-এর সাথে ভয়েস যুক্ত হলো না: কড়া নেটওয়ার্কে TURN রিলে লাগে। লেখা চ্যাট চলবে।', 'err'],
+  }[k];
+  if (!M) return;
+  const text = tpl(pick(M[0], M[1]), { n: net.players.get(x)?.name || '?' });
+  netUI.status(text, M[2]); say(text); coopRoomUI();
+}
+function coopCopy() {
+  const q = new URLSearchParams(); q.set('room', net.code); for (const k of ['signal', 'transport']) if (urlQ.get(k)) q.set(k, urlQ.get(k));
+  const text = net.code + '  ' + location.origin + location.pathname + '?' + q;
+  const ok = () => netUI.status(tpl(pick('Copied: {c}', 'কপি হয়েছে: {c}'), { c: text }), 'ok'), bad = () => netUI.status(tpl(pick('Copy failed. The code is {c}.', 'কপি হলো না। কোডটি {c}।'), { c: net.code }), 'err');
+  try { navigator.clipboard.writeText(text).then(ok, bad); } catch { bad(); }
+}
+function coopRoomUI() {
+  if (!netUI) return;
+  if (!coop()) { netUI.setRoom(null); return; }
+  const players = [{ id: net.id, name: game.char?.name || netUI.name || '?', me: true, host: net.isHost }];
+  for (const [id, p] of net.players) players.push({ id, name: p.name, host: id === net.hostId, muted: vchat.isMuted(id) });
+  netUI.setRoom({ code: net.code, players, voice: { enabled: vchat.enabled, openMic: vchat.openMic } });
+}
+function coopRefreshTags() { for (const R of remotes.values()) { R.sub = null; } }
+
+// ---- the AI: host side
+function coopAITarget(P) { // the host's Nishi take turns hunting each player near the host (ai.js hunts one target)
+  if (!net.isHost) { coopAITgt = null; return; }
+  const n = performance.now();
+  if (n > coopAITgtT) {
+    coopAITgtT = n + 4000;
+    const c = game.downed || game.dead ? [] : [null];
+    for (const [id, R] of remotes) if (R.has && R.s.anim !== 'Death' && Math.hypot(R.s.x - player.x, R.s.z - player.z) < 140) c.push(id);
+    coopAITgt = c.length ? c[coopAIIdx++ % c.length] : null;
+  }
+  if (coopAITgt === null) return;
+  const R = remotes.get(coopAITgt);
+  if (!R || !R.has || R.s.anim === 'Death') { coopAITgt = null; coopAITgtT = 0; return; }
+  const v = R.s.veh; P.x = R.s.x; P.z = R.s.z; P.y = v ? v.y : R.s.y; P.reach = v && VT[v.t] ? VT[v.t].hw + 1.1 : 1.4;
+}
+function coopAISnapshot() {
+  const nishi = [], dg = [];
+  for (const e of enemies) { const a = ai.agent(e.aid); if (a) nishi.push([e.aid, e.x, e.y, e.z, a.yaw, a.anim, Math.max(0, e.hp), e.v, a.fade]); }
+  for (const d of dogs) { const a = ai.agent(d.aid); if (a) dg.push([d.aid, a.x, a.y, a.z, a.yaw, d.anim || a.anim || 'Idle', d.coat || 0]); }
+  return { nishi, dogs: dg, tgt: coopAITgt };
+}
+function coopHit(m) { // a teammate's bat or bumper on one of our Nishi
+  if (!net.isHost) return;
+  const e = enemyOf(m.nishi); if (!e || e.hp <= 0) return;
+  e.hp -= Math.max(0, +m.dmg || 0);
+  if (e.hp <= 0) { e.hp = 0; ai.kill(e.aid); e.ch?.once('Death'); nishiSound(e, 'death'); return; }
+  const R = remotes.get(m.from);
+  if (R && R.has) { const dx = e.x - R.s.x, dz = e.z - R.s.z, d = Math.hypot(dx, dz) || 1; ai.nudge(e.aid, dx / d * 2.2, dz / d * 2.2); }
+}
+// ---- the AI: everyone else draws the host's Nishi, hits them (the host applies it) and takes their blows
+function coopEnemies() { return coop() && !net.isHost ? [...rNishi.values()] : enemies; }
+function coopSwing(fx, fz) {
+  const n = performance.now();
+  for (const r of rNishi.values()) {
+    if (r.hpPred <= 0) continue;
+    const dx = r.x - player.x, dz = r.z - player.z, d = Math.hypot(dx, dz);
+    if (d < 2.7 && (dx * fx + dz * fz) / (d || 1) > 0.45) {
+      const dmg = game.bat + (perk('cricketer') ? 1 : 0); net.hit(r.id, dmg); sfx('hit'); r.hpPred -= dmg; r.predT = n;
+      if (r.hpPred <= 0) { game.kills++; r.ch?.once('Death'); say(t((NISHI_KIND[r.v] || NISHI_KIND.nishi).killed)); if (Math.random() < (r.v === 'daanob' ? 1 : .5)) { inv.scrap++; renderInv(); } }
+    }
+  }
+}
+function coopNishiBlow(r, yaw) { // the host's Nishi lands a blow: does it reach me?
+  if (game.downed || game.dead) return;
+  const v = player.veh, T = NISHI_TYPES[r.v] || NISHI_TYPES.nishi, K = NISHI_KIND[r.v] || NISHI_KIND.nishi;
+  const dx = player.x - r.x, dz = player.z - r.z, d = Math.hypot(dx, dz), reach = T.reach + (v ? VT[v.t].hw + 1.1 - 1.4 : 0) + 0.45;
+  const facing = d < 0.3 || (Math.sin(yaw) * dx + Math.cos(yaw) * dz) / d > 0.5;
+  if (r.v === 'daanob') nishiSound(r, 'slam');
+  if (d < reach && facing && Math.abs((v ? v.y || 0 : player.y) - r.y) < 2.5) { S.hp -= K.dmg * (v ? VT[v.t].protect : 1); hurtT = r.v === 'daanob' ? 0.8 : 0.5; sfx('hurt'); }
+}
+function coopRenderNishi(now, dt) {
+  const v = player.veh, D = drive;
+  for (const [id, e] of net.ai.nishi) {
+    let r = rNishi.get(id);
+    if (!r) {
+      const kind = NISHI_KIND[e.v] ? e.v : 'nishi', nc = charOK ? makeNishi(kind) : null, g = nc ? nc.root : new THREE.Group();
+      if (nc) nc.play('Float', 0, rand(0.85, 1.15) * (kind === 'chaya' ? 1.2 : 1));
+      else { const e1 = new THREE.Mesh(eyeGeo, eyeMat), e2 = new THREE.Mesh(eyeGeo, eyeMat); e1.position.set(-0.1, 1.75, 0.3); e2.position.set(0.1, 1.75, 0.3); g.add(new THREE.Mesh(eGeo, eMat), e1, e2); }
+      scene.add(g); r = { id, g, ch: nc, v: kind, x: 0, y: 0, z: 0, s: {}, ph: Math.random() * 6, anim: 'Float', hpPred: e.hp, predT: 0, hitT: 0, dmgAt: 0 }; rNishi.set(id, r);
+    }
+    const s = e.buf.sample(now, r.s); if (!s) continue;
+    r.x = s.x; r.y = s.y; r.z = s.z;
+    const dist = Math.hypot(player.x - r.x, player.z - r.z);
+    if (NISHI_KIND[r.v].hint && !nishiHinted.has(r.v) && r.v !== 'petni' && dist < 80) { nishiHinted.add(r.v); say(t(NISHI_KIND[r.v].hint)); }
+    if (now - r.predT > 1500 || e.hp < r.hpPred) r.hpPred = e.hp;
+    if (e.anim !== r.anim) {
+      if (e.anim === 'Attack') { r.ch?.once('Attack'); nishiSound(r, 'start'); r.dmgAt = now + (NISHI_TYPES[r.v]?.windup || 0) * 1000 + 60; }
+      else if (e.anim === 'Wail') { if (r.ch?.hasClip('Wail')) r.ch.play('Wail', 0.25); nishiSound(r, 'wail'); if (!nishiHinted.has('petni')) { nishiHinted.add('petni'); say(t(NISHI_KIND.petni.hint)); } }
+      else if (e.anim === 'Death') { r.ch?.once('Death'); nishiSound(r, 'death'); }
+      else if (e.anim === 'Float' && r.ch?.current() === 'Wail') r.ch.play('Float', 0.4);
+      r.anim = e.anim;
+    }
+    if (r.dmgAt && now >= r.dmgAt) { r.dmgAt = 0; coopNishiBlow(r, s.yaw); }
+    r.g.scale.setScalar(Math.max(0.01, e.fade));
+    if (r.ch) { if (r.v === 'chaya') r.ch.setOpacity((0.45 + 0.2 * Math.sin(r.ph * 3.1) * Math.sin(r.ph * 7.3) + (Math.random() < 0.04 ? -0.3 : 0)) * e.fade); if (dist < 120) r.ch.update(dt); }
+    r.ph += dt * (r.v === 'daanob' ? 1.6 : 3);
+    r.g.position.set(r.x, r.y + Math.sin(r.ph) * (r.v === 'daanob' ? 0.04 : 0.12) + 0.1 + (r.y < 1 ? weather.flood * 0.5 : 0), r.z); r.g.rotation.y = s.yaw;
+    r.hitT -= dt; // running one down
+    if (r.hpPred > 0 && r.hitT <= 0 && v && D && Math.abs(D.speed) > 4 && dist < VT[v.t].hl + 0.6 && Math.abs(r.y - (v.y || 0)) < 2) {
+      sfx('crash'); r.hitT = 1; const dmg = r.v === 'daanob' ? Math.floor(Math.abs(D.speed) / 2) : r.hpPred;
+      net.hit(r.id, dmg); r.hpPred -= dmg; r.predT = now;
+      if (r.hpPred <= 0) { game.kills++; r.ch?.once('Death'); say(t(NISHI_KIND[r.v].run)); }
+    }
+  }
+  for (const [id, r] of rNishi) if (!net.ai.nishi.has(id)) { scene.remove(r.g); rNishi.delete(id); }
+}
+function coopRenderDogs(now, dt) {
+  for (const [id, e] of net.ai.dogs) {
+    let r = rDogs.get(id);
+    if (!r) {
+      const [coat, patch] = DOG_COATS[e.coat] || DOG_COATS[0], ch = dogReady() ? makeDog(coat, patch) : null;
+      let g; if (ch) { g = ch.root; ch.play('Idle', 0); } else { const m = new THREE.MeshLambertMaterial({ color: coat }); g = new THREE.Group(); g.add(new THREE.Mesh(dogBox, m), new THREE.Mesh(dogHeadBox, m)); }
+      scene.add(g); r = { id, g, ch, s: {}, anim: 'Idle', px: 0, pz: 0, sp: 0 }; rDogs.set(id, r);
+    }
+    const s = e.buf.sample(now, r.s); if (!s) continue;
+    const d = Math.hypot(s.x - player.x, s.z - player.z);
+    r.sp += (Math.min(10, Math.hypot(s.x - r.px, s.z - r.pz) / Math.max(dt, 1e-3)) - r.sp) * Math.min(1, dt * 5); r.px = s.x; r.pz = s.z;
+    r.g.position.set(s.x, s.y, s.z); r.g.rotation.y = s.yaw;
+    if (e.anim === 'Bark' && r.anim !== 'Bark' && AC) { const k = clamp(1 - d / 45, 0.12, 1), lo = rand(0.9, 1.15); if (!playSnd('dog_bark', 0.4 * k, lo)) for (const dl of [0, 0.17]) { tone(190 * lo, 105 * lo, 0.09, 'square', 0.1 * k, dl); noiseBurst(0.07, 800, 0.22 * k, dl); } }
+    r.anim = e.anim;
+    if (r.ch && d < 90) { const p = e.anim; r.ch.play(p, 0.3, p === 'Walk' ? clamp(r.sp / 1.4, 0.6, 1.4) : p === 'Trot' ? clamp(r.sp / 3, 0.7, 1.4) : p === 'Run' ? clamp(r.sp / 6, 0.7, 1.3) : 1); r.ch.update(dt); }
+  }
+  for (const [id, r] of rDogs) if (!net.ai.dogs.has(id)) { scene.remove(r.g); rDogs.delete(id); }
+}
+
+// ---- remote players and the vehicles they drive
+function remoteAdd(p) {
+  const made = makePerson(p.look, p.name, pick('teammate', 'সঙ্গী')), root = made.root, ud = root.userData;
+  ud.bang.visible = ud.ask.visible = false;
+  const spk = new THREE.Sprite(spkMat); spk.scale.set(0.42, 0.42, 1); spk.position.y = 2.9; spk.renderOrder = 11; spk.visible = false; root.add(spk);
+  root.visible = false; scene.add(root);
+  const ids = [...net.players.keys()].sort((a, b) => a - b);
+  const R = { id: p.id, name: p.name, root, ch: made.ch, tag: ud.tag, spk, s: {}, has: false, anim: '', veh: null, px: 0, pz: 0, spd: 0, sub: null, bodyOn: true, ph: 0, col: PCOL[Math.max(0, ids.indexOf(p.id)) % PCOL.length] };
+  remotes.set(p.id, R); return R;
+}
+function remoteDrop(id) {
+  const R = remotes.get(id); if (!R) return;
+  if (R.veh) remoteVehRelease(R);
+  R.root.parent?.remove(R.root); remotes.delete(id);
+}
+function remoteBody(R, on) {
+  if (R.bodyOn === on) return; R.bodyOn = on;
+  const ud = R.root.userData;
+  for (const c of R.root.children) if (c !== R.tag && c !== R.spk && c !== ud.bang && c !== ud.ask) c.visible = on;
+}
+// Vehicle ids match across clients because the parking pass is seeded and reads only base.json (wr() never sees
+// which building tiles happen to be loaded). Still, a vehicle is linked only if the id, the type and the position
+// agree; otherwise the nearest parked one of that type is used, and failing that a free-standing copy is drawn.
+function remoteVeh(R, sv, dt) {
+  const key = sv.id + ':' + sv.t;
+  if (R.veh && R.veh.key !== key) remoteVehRelease(R);
+  if (!R.veh) {
+    let v = veh[sv.id];
+    const ok = w => w && w.t === sv.t && w !== player.veh && !(w.driven && w.remoteBy !== R.id) && !VT[w.t].static;
+    if (!(ok(v) && Math.hypot(v.x - sv.x, v.z - sv.z) < 40)) {
+      v = null; let bd = 12;
+      gQuery(vehGrid, sv.x, sv.z, 12, i => { const w = veh[i]; if (!ok(w)) return; const d = Math.hypot(w.x - sv.x, w.z - sv.z); if (d < bd) { bd = d; v = w; } });
+    }
+    if (v) { gDel(vehGrid, v.id, v.x, v.z); v.driven = true; v.remoteBy = R.id; v.moved = true; if (physParked.delete(v.id)) phys.removeParked(v.id); vehDirty = true; }
+    const m = makeDriven(v || { id: -1, t: sv.t, x: sv.x, z: sv.z, a: sv.a, color: sv.t === 'sedan' ? 0xf2f2ef : sv.t === 'cng' ? 0x2f8f3a : 0x19a7a0 });
+    for (const h of m.heads) { m.g.remove(h.target); m.g.remove(h); h.dispose?.(); } // no extra lights: adding lights recompiles every material
+    m.heads = []; m.interior.visible = true;
+    R.veh = { key, v, m };
+  }
+  const { v, m } = R.veh;
+  m.g.position.set(sv.x, sv.y || 0, sv.z); m.g.quaternion.setFromEuler(_eu.set(sv.roll || 0, sv.a, sv.pitch || 0, 'YZX'));
+  for (const w of m.wheels) { w.spin.rotation.z -= (sv.speed || 0) * dt / 0.32 * w.flip; }
+  for (const tl of m.tails) tl.material.color.setHex(sv.lights ? 0x9a0a0a : 0x400000);
+  if (v) { v.x = sv.x; v.y = sv.y || 0; v.z = sv.z; v.a = sv.a; }
+}
+function remoteVehRelease(R) {
+  const { v, m } = R.veh; R.veh = null;
+  if (R.root.parent === m.g) scene.add(R.root);
+  scene.remove(m.g);
+  if (v) { v.driven = false; v.remoteBy = null; v.pitch = v.roll = 0; v.checked = true; v.blocked = false; gAdd(vehGrid, v.id, v.x, v.z); vehDirty = true; } // parked where they left it
+}
+function remoteUpdate(R, now, dt) {
+  const s = net.sample(R.id, now, R.s);
+  if (!s) { R.root.visible = false; R.has = false; return; }
+  R.has = true;
+  const sv = s.veh && VT[s.veh.t] && !VT[s.veh.t].static ? s.veh : null;
+  if (sv) remoteVeh(R, sv, dt); else if (R.veh) remoteVehRelease(R);
+  if (R.veh) {
+    const g = R.veh.m.g; if (R.root.parent !== g) g.add(R.root);
+    if (sv.t === 'rick') R.root.position.set(0.15, 0.03, 0); else if (sv.t === 'cng') R.root.position.set(0.4, 0.4, 0); else R.root.position.set(-0.15, 0.35, 0.36);
+    R.root.rotation.set(0, Math.PI / 2, 0); remoteBody(R, sv.t !== 'sedan'); // a sedan driver is behind glass: only the tag shows
+  } else {
+    if (R.root.parent !== scene) scene.add(R.root);
+    R.root.position.set(s.x, s.y, s.z); R.root.rotation.set(0, s.yaw + Math.PI, 0); remoteBody(R, true);
+  }
+  const d = Math.hypot(s.x - player.x, s.z - player.z);
+  R.root.visible = d < 700;
+  const sp = Math.hypot(s.x - R.px, s.z - R.pz) / Math.max(dt, 1e-3); R.px = s.x; R.pz = s.z; R.spd += (Math.min(sp, 25) - R.spd) * Math.min(1, dt * 6);
+  const anim = s.anim;
+  if (R.ch) {
+    if (anim !== R.anim) { if (anim === 'Swing') R.ch.once('Swing'); else if (anim === 'Death') R.ch.once('Death'); R.anim = anim; }
+    if (anim !== 'Swing' && anim !== 'Death' && R.ch.current() !== 'Swing') R.ch.play(anim, 0.2, anim === 'Run' ? clamp(R.spd / 5.2, 0.6, 1.5) : anim === 'Pedal' ? clamp(Math.abs(sv ? sv.speed : 0) / 4, 0.05, 1.6) : 1);
+    if (d < 150) R.ch.update(dt);
+  } else { R.ph += dt * 7; animatePerson(R.root, R.ph, anim === 'Run' || anim === 'Walk' ? 0.8 : 0); }
+  const sub = anim === 'Death' ? pick('down: help!', 'পড়ে গেছে: সাহায্য!') : pick('teammate', 'সঙ্গী');
+  if (sub !== R.sub) { R.sub = sub; drawLabel(R.tag, R.name, sub); }
+  R.tag.visible = d > 2.5;
+  R.spk.visible = vchat.speaking(R.id);
+  // a far tag stays readable: grow with distance like the pin markers
+  const sc = clamp(d / 25, 1, 4); R.tag.scale.set(2.6 * sc, 0.65 * sc, 1); R.tag.position.y = 2.35 + (sc - 1) * 0.4; R.spk.position.y = R.tag.position.y + 0.55 * sc;
+}
+function coopMapPlayers() {
+  const out = [];
+  for (const R of remotes.values()) if (R.has) { const s = R.s, v = s.veh; out.push({ x: s.x, z: s.z, name: R.name, color: R.col, down: s.anim === 'Death', dir: v ? { x: Math.cos(v.a), z: -Math.sin(v.a) } : { x: -Math.sin(s.yaw), z: -Math.cos(s.yaw) } }); }
+  return out;
+}
+
+// ---- downed, back up, all down
+function coopDown() {
+  if (game.downed || game.dead) return;
+  game.downed = true; coopDownT = 10; metro.cancelRide();
+  if (player.veh && drive) { drive.speed = 0; exitVehicle(); }
+  playerChar?.once('Death'); sfx('die');
+  say(pick('You are down! A teammate has 10 seconds… you will get back up beside them.', 'আপনি পড়ে গেছেন! ১০ সেকেন্ড পরে কোনো সঙ্গীর পাশে আবার উঠে দাঁড়াবেন।'));
+}
+function coopAlive() { const a = []; for (const R of remotes.values()) if (R.has && R.s.anim !== 'Death') a.push(R); return a; }
+function coopRespawn(fresh) {
+  let at = null;
+  if (!fresh) { let bd = Infinity; for (const R of coopAlive()) { const d = Math.hypot(R.s.x - player.x, R.s.z - player.z); if (d < bd) { bd = d; at = { x: R.s.x + 1.4, z: R.s.z + 1.2, y: R.s.veh ? R.s.veh.y || 0 : R.s.y }; } } }
+  if (!at) at = { x: spawn.x, z: spawn.z, y: 0 };
+  const fp = at.y > 3 ? at : (freeSpot(at.x, at.z, 0.5) || at);
+  placePlayer(fp.x, groundAt(fp.x, fp.z, at.y), fp.z);
+  game.downed = false; game.dead = false; $('dead').style.display = 'none'; netUI.downed(null);
+  Object.assign(S, { hp: fresh ? 100 : 50, food: Math.max(S.food, fresh ? 85 : 40), water: Math.max(S.water, fresh ? 80 : 40), stam: 100 });
+  playerChar?.play('Idle', 0.1); hurtT = 0;
+  if (fresh) { game.paused = false; tryLock(); }
+  say(fresh ? pick('Back on your feet at Rahim Chacha\'s tea stall.', 'রহিম চাচার চায়ের দোকানে আবার উঠে দাঁড়ালেন।') : pick('Back on your feet. Stay close to your team.', 'আবার উঠে দাঁড়ালেন। দলের কাছাকাছি থাকুন।'));
+}
+function coopAllDown() {
+  game.downed = false; game.dead = true; netUI.downed(null); document.exitPointerLock?.();
+  $('deadT').textContent = pick('Everyone is down', 'সবাই পড়ে গেছে');
+  $('deadS').textContent = t('You survived until day {d}, broke {k} Nishi and helped {q} of 5 survivors.', { d: game.day, k: game.kills, q: game.q }) + ' ' + pick('The room keeps going: try again to get back up at Rahim Chacha\'s tea stall.', 'রুম চলতেই থাকবে: আবার চেষ্টা করলে রহিম চাচার চায়ের দোকানে উঠে দাঁড়াবেন।');
+  $('dead').style.display = 'grid';
+}
+
+// ---- every frame while in a room (also while paused: the room does not wait)
+function coopFrame(dt) {
+  const now = performance.now();
+  { // my pose (net.sendPose keeps it to 15 Hz)
+    const v = player.veh, P = coopPose;
+    P.anim = game.downed || game.dead ? 'Death' : v ? (v.t === 'rick' ? 'Pedal' : 'Sit') : swingT > 0.15 ? 'Swing' : myMove.moving ? (player.y < 1 && (inWater(player.x, player.z) || weather.flood > 0.3) ? 'Walk' : 'Run') : 'Idle';
+    P.x = player.x; P.y = player.y; P.z = player.z; P.yaw = player.yaw; P.pitch = player.pitch; P.veh = null;
+    if (v && drive) { const q = drive.pv.pose(); P.veh = { id: v.id, t: v.t, x: q.x, y: q.y, z: q.z, a: q.a, pitch: q.pitch, roll: q.roll, speed: drive.speed, lights: drive.lightsOn }; }
+    net.sendPose(P);
+  }
+  if (net.isHost && now - coopAISend > 95) { coopAISend = now; net.sendAI(coopAISnapshot()); }
+  for (const [id, p] of net.players) remoteUpdate(remotes.get(id) || remoteAdd(p), now, dt);
+  for (const id of [...remotes.keys()]) if (!net.players.has(id)) remoteDrop(id);
+  if (!net.isHost) { coopRenderNishi(now, dt); coopRenderDogs(now, dt); }
+  if (game.downed && !game.dead) {
+    coopDownT -= dt;
+    const alive = coopAlive();
+    if (!alive.length && coopDownT < 9.4) coopAllDown();
+    else if (coopDownT <= 0) coopRespawn(false);
+    else {
+      let nm = '', bd = Infinity; for (const R of alive) { const d = Math.hypot(R.s.x - player.x, R.s.z - player.z); if (d < bd) { bd = d; nm = R.name; } }
+      netUI.downed(pick('You are down', 'আপনি পড়ে গেছেন'), tpl(pick('Back up beside {n} in {s} s', '{s} সেকেন্ডে {n}-এর পাশে উঠে দাঁড়াবেন'), { n: nm || '…', s: digits(Math.max(1, Math.ceil(coopDownT))) }));
+    }
+  }
+  vchat.update(camera);
+  if ((coopUIT -= dt) <= 0) {
+    coopUIT = 0.25; const ms = net.rttMs;
+    netUI.chip(tpl(pick('Room {c} · {n} players{ms}{h}', 'রুম {c} · {n} জন{ms}{h}'), { c: net.code || '', n: digits(net.players.size + 1), ms: ms ? ' · ' + digits(ms) + ' ms' : '', h: net.isHost ? pick(' · host', ' · হোস্ট') : '' }), vchat.talking);
+  }
+  if ((coopSpkT -= dt) <= 0) { coopSpkT = 0.15; const m = new Map([[net.id, vchat.talking && vchat.localLevel > 0.02]]); for (const id of net.players.keys()) m.set(id, vchat.speaking(id)); netUI.speaking(m); }
+}
+function coopTrimBarrels() { while (barrels.length > 32) { const b = barrels.shift(); scene.remove(b.g); if (b.light) b.light.intensity = 0; } refreshSafe(); }
+
 // ================================================================ start
 await stage('Drawing the city map…', 90);
 const fuelSt = loot.filter(l => l.k === 'p').map(l => ({ x: l.x, z: l.z, en: l.name, bn: l.bn }));
@@ -2063,7 +2594,7 @@ function mapState() {
     player: { x: player.x, z: player.z, y: player.y, dir: playerDir() },
     inVehicle: !!v, pins: game.pins, activePin: activePin()?.n ?? null, route, objective: objective(),
     npcs: Object.values(npcObjs).map(n => ({ x: n.x, z: n.z, name: npcName(n), role: pick(n.role, n.roleBn), current: n.id === curNpc })),
-    vehicles: vs, fuel: fuelSt, barrels, loot: lt, enemies: enemies.filter(e => Math.hypot(e.x - player.x, e.z - player.z) < 45),
+    vehicles: vs, fuel: fuelSt, barrels, loot: lt, enemies: coopEnemies().filter(e => Math.hypot(e.x - player.x, e.z - player.z) < 45), players: coop() ? coopMapPlayers() : [],
     ghat: { x: GHAT.x, z: GHAT.z, name: t('Sadarghat launch') }, starter: starter && !starter.driven ? { x: starter.x, z: starter.z } : null,
   };
 }
@@ -2098,8 +2629,10 @@ function frame() {
     if (fpsT > 4) { const fps = fpsN / fpsT; fpsN = 0; fpsT = 0; if (fps < 24 && gfx > 0) { setQuality(gfx - 1); playT = 4; say(t('Graphics lowered to {q} for smoother play (G to change).', { q: t(['low', 'medium', 'high'][gfx]) })); } else tuned = true; }
   }
   pollPad(dt);
-  const running = !game.paused && !game.dead && !cityMap.isOpen();
+  const running = coop() ? true : !game.paused && !game.dead && !cityMap.isOpen();
+  if (coop() && (game.paused || game.dead || game.downed || cityMap.isOpen())) coopNoInput();
   if (running) { update(dt); applyHead(); saveT -= dt; if (saveT <= 0) { saveT = 20; saveGame(); } }
+  if (coop()) coopFrame(dt, raw);
   hudT -= dt; if (hudT <= 0) { hudT = 0.1; hud(); }
   if (creatorOpen) renderPreview();
   if (++shadowTick % 4 === 0) renderer.shadowMap.needsUpdate = true; // the sun barely moves: refresh shadows every 4th frame
@@ -2107,7 +2640,7 @@ function frame() {
   requestAnimationFrame(frame);
 }
 frame();
-addEventListener('pagehide', saveGame);
+addEventListener('pagehide', () => { saveGame(); if (coop()) net.leave(); });
 document.addEventListener('visibilitychange', () => { if (document.hidden) saveGame(); });
 
 function begin() { $('start').style.display = 'none'; $('create').style.display = 'none'; audioInit(); game.paused = false; tryLock(); }
@@ -2123,10 +2656,10 @@ $('cont').onclick = () => enterArea(async () => {
   begin(); say(t('Welcome back. Your progress was restored.'));
 });
 $('go').onclick = () => openCreator();
-$('cStart').onclick = () => enterArea(async () => { creatorOpen = false; cur.name = ($('cName').value || '').trim().slice(0, 18) || cur.name; clearSave(); newGame({ ...cur }); await prepareArea(player.x, player.z); begin(); say(t('Dhaka is silent. Find Rahim Chacha: follow the gold light.')); say(t('Crates mark real shops. Press E beside one. F gets into vehicles.')); if (starter) say(t('Your white sedan is parked nearby (75% fuel). Cars show as white boxes on the minimap. Walk up to one and press F.')); });
+$('cStart').onclick = () => netUI.mode !== 'single' ? coopEnter() : enterArea(async () => { creatorOpen = false; cur.name = ($('cName').value || '').trim().slice(0, 18) || cur.name; clearSave(); newGame({ ...cur }); await prepareArea(player.x, player.z); begin(); say(t('Dhaka is silent. Find Rahim Chacha: follow the gold light.')); say(t('Crates mark real shops. Press E beside one. F gets into vehicles.')); if (starter) say(t('Your white sedan is parked nearby (75% fuel). Cars show as white boxes on the minimap. Walk up to one and press F.')); });
 $('resume').onclick = () => { pause(false); audioInit(); tryLock(); };
 $('headBtn').onclick = () => head.toggle(); // the camera permission prompt needs a click like this one
-$('again').onclick = () => enterArea(async () => { newGame(); await prepareArea(player.x, player.z); $('dead').style.display = 'none'; game.paused = false; tryLock(); });
+$('again').onclick = () => coop() ? coopRespawn(true) : enterArea(async () => { newGame(); await prepareArea(player.x, player.z); $('dead').style.display = 'none'; game.paused = false; tryLock(); });
 console.log('[load] total', Math.round(performance.now() - T0), 'ms');
 const readyText = () => { $('progt').textContent = t('Dhaka is ready: {b} buildings, {v} vehicles, {s} shops.', { b: fmtN(BUILDING_COUNT), v: fmtN(veh.length), s: fmtN(loot.length) }); };
 readyText();
@@ -2134,14 +2667,15 @@ function refreshLang() {
   for (const n of Object.values(npcObjs)) drawLabel(n.g.userData.tag, npcName(n), pick(n.role, n.roleBn));
   for (const b of document.querySelectorAll('.langBtn')) b.textContent = lang === 'bn' ? 'English' : 'বাংলা';
   readyText(); contText(); renderInv(); cityMap.refreshLang(); props.refreshText(); hud(); if (creatorOpen) { renderCreator(); }
+  netUI?.refreshLang(); coopRefreshTags();
 }
 for (const b of document.querySelectorAll('.langBtn')) b.onclick = () => { setLang(lang === 'bn' ? 'en' : 'bn'); refreshLang(); };
 refreshLang();
 $('prog').firstChild.style.width = '100%';
 $('go').disabled = false;
-window.__game = { head, voices, scape, barks, get AC() { return AC; }, get dayNow() { return dayNow; }, player, S, inv, get game() { return game; }, get gfx() { return gfx; }, setQuality, camera, planTiles: (x, z) => world.update(x, z), world, prepareArea, weather, veh, enemies, dogs, ai, get aiMs() { return aiMs; }, spawnNishi: (variant, x = player.x + 30, z = player.z) => spawnNishi(variant || 'nishi', x, z), loot, npcObjs, setTime: t => { game.t = t; }, get cityMap() { return cityMap; }, roads, props, metro, moveVehicle(v, x, z, y, a) {
+window.__game = { head, voices, scape, barks, get AC() { return AC; }, get dayNow() { return dayNow; }, player, S, inv, get game() { return game; }, get gfx() { return gfx; }, setQuality, camera, renderer, scene, planTiles: (x, z) => world.update(x, z), world, prepareArea, weather, veh, enemies, dogs, ai, get aiMs() { return aiMs; }, spawnNishi: (variant, x = player.x + 30, z = player.z) => spawnNishi(variant || 'nishi', x, z), loot, npcObjs, setTime: t => { game.t = t; }, get cityMap() { return cityMap; }, roads, props, metro, moveVehicle(v, x, z, y, a) {
   if (v.driven && drive && drive.v === v) { Object.assign(v, { x, z, y: y || 0, a }); drive.pv.teleport(x, y || 0, z, a); drive.dry = { x, y: y || 0, z, a }; player.x = x; player.z = z; player.y = y || 0; return; }
   gDel(vehGrid, v.id, v.x, v.z); Object.assign(v, { x, z, y, a, pitch: 0, roll: 0 }); gAdd(vehGrid, v.id, x, z);
   if (physParked.has(v.id)) phys.addParked(v.id, v.t, x, y || 0, z, a); // addParked replaces the old body
   refreshVehicles(player.x, player.z);
-}, enterVehicle, exitVehicle, phys, pc, placePlayer };
+}, enterVehicle, exitVehicle, phys, pc, placePlayer, net, get vchat() { return vchat; }, coopRemotes: () => remotes };

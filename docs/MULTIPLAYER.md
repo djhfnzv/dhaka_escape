@@ -52,3 +52,19 @@ Names and chat are always displayed with `textContent`, never `innerHTML`.
   - Positional audio: a PannerNode at each remote player, so friends sound nearer or further.
   - Limitation: some strict networks need a TURN server, which isn't included; voice then fails gracefully while text keeps working.
 - **Offline:** single player must keep working exactly as now. All networking is skipped if no room is joined.
+
+
+## As built (December 2026)
+
+The protocol above was extended during implementation. `game/netroom.js` is the reference; `server/netroom.js` re-exports it.
+
+- `room.loot` and `loot` events carry seconds left (`left`, 900 s), not timestamps; looting an empty crate gets a resync.
+- `room` includes `chat`, the last 30 messages.
+- `barrel` events carry `drop: [[x, z]…]`, barrels removed by the cap (4 per player, 32 per room), rounded to 0.1 m.
+- New `clock { clock: {t, day, rate} }` every 10 s and on day change; new `weather { rain, target, left, flood, did1 }`.
+- The quest stage only moves forward (current or current + 1); otherwise `error` and a `quest` resync.
+- `rtc` messages may be up to 16 KB (SDP); everything else 4 KB.
+- Rate limits: chat burst 5 then 1/s, loot burst 6 then 1/s, barrels 0.5 s apart, `hello` within 20 s.
+- `leave` also sends `left {id: you}` to the leaver. Player ids are server-assigned integers.
+- Transports: `ws` (Node server, `/ws`) is tried first; without it the browser hosts over WebRTC (`p2p`, DataChannels `rel`, `pose`, `sig`), with signalling through `api/` on Vercel or `?signal=local` between tabs.
+- No TURN relay yet: players behind strict NATs cannot join p2p rooms.

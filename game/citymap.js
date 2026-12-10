@@ -645,11 +645,11 @@ export function createCityMap({ M, buildings = null, world = null, getState, act
     sp = { c, S }; sprites.set(key, sp); return sp;
   }
   const drawSprite = (kind, x, y) => { const sp = sprite(kind); g.drawImage(sp.c, x - sp.S / 2, y - sp.S / 2, sp.S, sp.S); };
-  function drawArrow(ctx, x, y, dir, sz) { // the player: navy arrow with a white rim and a soft halo
+  function drawArrow(ctx, x, y, dir, sz, fill = '#141634') { // the player: navy arrow with a white rim and a soft halo (co-op teammates: their colour, no halo)
     ctx.save(); ctx.translate(x, y);
-    ctx.fillStyle = 'rgba(232,49,122,0.16)'; ctx.beginPath(); ctx.arc(0, 0, sz * 1.9, 0, TAU); ctx.fill();
+    if (fill === '#141634') { ctx.fillStyle = 'rgba(232,49,122,0.16)'; ctx.beginPath(); ctx.arc(0, 0, sz * 1.9, 0, TAU); ctx.fill(); }
     ctx.rotate(Math.atan2(dir?.z ?? -1, dir?.x ?? 0) + Math.PI / 2);
-    ctx.fillStyle = '#141634'; ctx.strokeStyle = '#fff'; ctx.lineWidth = 2.5; ctx.lineJoin = 'round';
+    ctx.fillStyle = fill; ctx.strokeStyle = '#fff'; ctx.lineWidth = 2.5; ctx.lineJoin = 'round';
     ctx.beginPath(); ctx.moveTo(0, -sz); ctx.lineTo(sz * 0.72, sz * 0.75); ctx.lineTo(0, sz * 0.38); ctx.lineTo(-sz * 0.72, sz * 0.75); ctx.closePath(); ctx.fill(); ctx.stroke();
     ctx.restore();
   }
@@ -893,6 +893,7 @@ export function createCityMap({ M, buildings = null, world = null, getState, act
       }
     }
     if (sel) { const x = X(sel.x), y = Y(sel.z); if (vis(x, y, 40)) drawPin(x, y, '#141634', '', 0.9); }
+    for (const q of st.players || []) { const x = X(q.x), y = Y(q.z); if (!vis(x, y, 40)) continue; drawArrow(g, x, y, q.dir, 9, q.color || '#19a7a0'); g.textAlign = 'center'; g.textBaseline = 'alphabetic'; halo(q.name || '', x, y - 14, '600 12px "Hind Siliguri", sans-serif', q.down ? '#ff9a9a' : '#ffffff', '#141634', 3); } // co-op teammates
     if (st.player) drawArrow(g, X(st.player.x), Y(st.player.z), st.player.dir, 11);
     // scale bar and north arrow
     const maxM = 110 / s, pow = 10 ** Math.floor(Math.log10(maxM)), nice = [5, 2, 1].map(f => f * pow).find(v => v <= maxM) || pow, bw = nice * s;
@@ -1059,7 +1060,7 @@ export function createCityMap({ M, buildings = null, world = null, getState, act
     }
     if (now - pollT > 200) { // cheap change detection: redraw when the world moved under the map
       pollT = now; const st = getState() || {}, p = st.player || { x: 0, z: 0, dir: {} };
-      const sg = [Math.round(p.x * 2), Math.round(p.z * 2), Math.round((p.dir?.x || 0) * 20), Math.round((p.dir?.z || 0) * 20), (st.vehicles || []).length, (st.pins || []).length, st.activePin, st.route ? st.route.len | 0 : -1].join();
+      const sg = [Math.round(p.x * 2), Math.round(p.z * 2), Math.round((p.dir?.x || 0) * 20), Math.round((p.dir?.z || 0) * 20), (st.vehicles || []).length, (st.pins || []).length, st.activePin, st.route ? st.route.len | 0 : -1, ...(st.players || []).map(q => Math.round(q.x / 4) + ':' + Math.round(q.z / 4))].join();
       if (sg !== sig) { sig = sg; dirty = true; }
       if (follow && !anim && !drag && (Math.abs(view.cx - p.x) > 0.2 || Math.abs(view.cz - p.z) > 0.2)) { view.cx = p.x; view.cz = p.z; dirty = true; }
     }
@@ -1126,6 +1127,7 @@ export function createCityMap({ M, buildings = null, world = null, getState, act
     };
     if (st.objective) edge(st.objective.x, st.objective.z, '#f6b93b', '', true);
     if (act) edge(act.x, act.z, '#e8317a', digits(act.n));
+    for (const q of st.players || []) { const [x, y] = P(q.x, q.z); if (inside(x, y, 6)) drawArrow(ctx, x, y, q.dir, 6.5, q.color || '#19a7a0'); } // co-op teammates
     drawArrow(ctx, R, R, p.dir, 8);
     ctx.fillStyle = '#141634'; ctx.beginPath(); ctx.arc(R, 11, 9, 0, TAU); ctx.fill();
     ctx.fillStyle = '#f6b93b'; ctx.font = '800 12px "Baloo Da 2", sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(pick('N', 'উ'), R, 12);
