@@ -3009,7 +3009,7 @@ addEventListener('pagehide', () => { saveGame(); if (coop()) net.leave(); });
 document.addEventListener('visibilitychange', () => { if (document.hidden) saveGame(); });
 
 function begin() { $('start').style.display = 'none'; $('create').style.display = 'none'; audioInit(); game.paused = false; tryLock(); }
-const saved = readSave();
+let saved = readSave(); // re-read when the player quits to the menu
 const contText = () => { if (saved) $('cont').textContent = t('Continue · day {d}, {h}:00', { d: saved.game.day, h: digits(String(Math.floor(saved.game.t)).padStart(2, '0')) }); };
 if (saved) { $('cont').style.display = 'inline-block'; contText(); }
 let preparing = false; // one area load at a time (double clicks, quick restarts)
@@ -3025,6 +3025,34 @@ $('cStart').onclick = () => netUI.mode !== 'single' ? coopEnter() : enterArea(as
 $('resume').onclick = () => { pause(false); audioInit(); tryLock(); };
 $('headBtn').onclick = () => head.toggle(); // the camera permission prompt needs a click like this one
 $('again').onclick = () => coop() ? coopRespawn(true) : enterArea(async () => { newGame(); await prepareArea(player.x, player.z); $('dead').style.display = 'none'; game.paused = false; tryLock(); });
+// ---- restart and quit (pause screen; quit also on the death screen)
+function leaveVehicles() { if (ride) leaveRide(false); if (player.veh && drive) { drive.speed = 0; exitVehicle(); } }
+// a button that wipes progress asks once more: the first press shows "Sure? Press again" for 3 s
+function confirmTap(btn, en, bn, fn) {
+  const back = () => { btn.dataset.sure = ''; btn.innerHTML = lang === 'bn' ? btn.dataset.bn : (btn.dataset.en ?? btn.innerHTML); };
+  if (btn.dataset.sure === '1') { clearTimeout(btn._t); back(); return fn(); }
+  btn.dataset.sure = '1'; btn.textContent = pick(en, bn);
+  clearTimeout(btn._t); btn._t = setTimeout(back, 3000);
+}
+function restartGame() {
+  if (coop()) { leaveVehicles(); $('pause').style.display = 'none'; coopRespawn(true); return; } // co-op: only you start over, at the tea stall
+  enterArea(async () => {
+    leaveVehicles(); clearSave(); newGame(); await prepareArea(player.x, player.z);
+    $('pause').style.display = 'none'; $('dead').style.display = 'none'; game.paused = false; tryLock();
+    say(t('Dhaka is silent. Find Rahim Chacha: follow the gold light.'));
+  });
+}
+function quitToMenu() {
+  if (coop() || coopUsed) { net.leave(); location.reload(); return; } // co-op: leave the room and start clean
+  if (!game.dead) saveGame();
+  leaveVehicles(); game.paused = true; document.exitPointerLock?.();
+  $('pause').style.display = 'none'; $('dead').style.display = 'none'; $('create').style.display = 'none'; $('start').style.display = '';
+  saved = readSave();
+  if (saved) { $('cont').style.display = 'inline-block'; contText(); } else $('cont').style.display = 'none';
+}
+$('restartBtn').onclick = e => confirmTap(e.currentTarget, 'Sure? Your progress is lost. Press again', 'নিশ্চিত? অগ্রগতি মুছে যাবে। আবার চাপুন', restartGame);
+$('quitBtn').onclick = e => (coop() ? confirmTap(e.currentTarget, 'Leave the room? Press again', 'রুম ছাড়বেন? আবার চাপুন', quitToMenu) : quitToMenu());
+$('deadQuit').onclick = () => quitToMenu();
 console.log('[load] total', Math.round(performance.now() - T0), 'ms');
 const readyText = () => { $('progt').textContent = t('Dhaka is ready: {b} buildings, {v} vehicles, {s} shops.', { b: fmtN(BUILDING_COUNT), v: fmtN(veh.length), s: fmtN(loot.length) }); };
 readyText();

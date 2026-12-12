@@ -49,7 +49,7 @@ Limitation: some strict networks (some mobile carriers and offices) block direct
 | Z, G | Minimap zoom, graphics quality (High, Medium, Low) |
 | Enter, B | Co-op text chat, push-to-talk voice |
 
-Single player saves to the browser's local storage every 20 seconds and whenever you pause.
+Single player saves to the browser's local storage every 20 seconds and whenever you pause. The pause screen (Esc, or ☰ → Pause on a phone) has **↻ Restart** (a new game from the tea stall; press twice to confirm, because it wipes the save; in co-op only you start over) and **⏏ Quit to menu** (saves, then back to the start screen, where Continue picks up again; in co-op it leaves the room). The death screen has Quit to menu too.
 
 **Phones and tablets** get their own touch layout (the start screen's 📱 Mobile / 🖥 Desktop button switches and remembers it; a phone starts on Mobile, a computer on Desktop). Hold the phone sideways. A thumb anywhere on the left half is a joystick (walk; in a vehicle up = throttle, down = brake or reverse, sideways = steer); drag on the right half to look. Only the buttons the thumbs need stay on screen: on foot hit, jump (hold), run, E, F; in a vehicle handbrake (hold), horn, E, F; in co-op also talk (hold). Everything else is in the ☰ menu: map, camera, light, fire barrel or fuel can, `goto` console, chat and give, full screen, pause. Tap the minimap to open the city map; on the map, drag to pan and pinch with two fingers to zoom. Tap an item at the bottom to use it. Every menu screen (start, character, pause) fits one window or one phone screen without scrolling. `game/dev/phone.html` previews the game at 844 × 390.
 

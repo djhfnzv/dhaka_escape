@@ -52,7 +52,7 @@ body.touch #log{top:86px;bottom:auto;left:52%;right:auto;transform:translateX(-5
 body.touch #veh{bottom:50px;left:38%;font-size:12px;padding:4px 10px}
 body.touch #veh small{display:none}
 body.touch #prompt{bottom:auto;top:26%;font-size:14px}
-body.touch #cross{display:none}
+body.touch #cross,body.touch #headBtn{display:none}
 body.tmap #inv,body.touch:not(.tgame) #inv{display:none}
 `;
 // [id, icon, label en, label bn, modes, position (CSS, or 'menu' for the ☰ menu), kind ('tap' | 'hold' | 'toggle'), key
