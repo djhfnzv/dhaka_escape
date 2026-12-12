@@ -992,7 +992,8 @@ export function createCityMap({ M, buildings = null, world = null, getState, act
   }
   cv.addEventListener('pointerdown', e => {
     if (input === document.activeElement) input.blur();
-    cv.setPointerCapture?.(e.pointerId); ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    try { cv.setPointerCapture(e.pointerId); } catch { /* a pointer the browser no longer tracks */ }
+    ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
     anim = null; inertia = null;
     if (ptrs.size === 1) drag = { x: e.clientX, y: e.clientY, cx: view.cx, cz: view.cz, moved: false, btn: e.button, samples: [[performance.now(), e.clientX, e.clientY]] };
     else if (ptrs.size === 2) {

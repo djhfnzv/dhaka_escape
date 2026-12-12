@@ -91,7 +91,7 @@ export function createNetUI(cb = {}) {
   const room1 = roomBox(false); roomEls.push(room1);
   const lobby = el('div', { class: 'mp' }, [title, el('div', { class: 'mp-modes', role: 'group' }, [mSingle, mHost, mJoin]), row, st1, room1.root]);
   const note = [...startPanel.querySelectorAll('p')].pop();
-  startPanel.insertBefore(lobby, note);
+  (note.parentNode || startPanel).insertBefore(lobby, note); // above the save note, wherever the layout put it
 
   // ---- creator strip
   const createPanel = $('create').querySelector('.panel');

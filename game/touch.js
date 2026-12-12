@@ -8,10 +8,10 @@
 //   Left half of the screen   joystick (appears under the thumb): walk; in a vehicle up = throttle, down = brake or
 //                             reverse, sideways = steer
 //   Right half                drag to look around
-//   Buttons                   on foot: attack, jump (hold), run (toggle), E use, F vehicle, T torch, C fire barrel
-//                             in a vehicle: F get out, handbrake (hold), H horn or bell, T headlights, R fuel can
-//                             always: camera (Tab), map (M), console (`), pause, full screen; co-op: chat, talk (hold B),
-//                             give (Y)
+//   Buttons                   on foot: attack, jump (hold), run (toggle), E use, F vehicle; in a vehicle: handbrake
+//                             (hold), horn or bell, E, F; co-op: talk (hold B). The minimap opens the city map.
+//   ☰ menu                    map, camera, light, fire barrel or fuel can, goto console, chat and give (co-op), full
+//                             screen, pause
 //
 // API: const touch = createTouch({ onLook(dx, dy), onSwing(), onPause() });
 //      touch.update(ctx) once per frame, ctx = { screen: 'game'|'map'|other, inVehicle, riding, coop }
@@ -29,6 +29,10 @@ const CSS = `
 #touch .tb{display:none}
 #touch.m-foot .w-foot,#touch.m-veh .w-veh,#touch.m-ride .w-ride,#touch.m-map .w-map{display:flex}
 #touch:not(.coop) .w-coop{display:none!important}
+#tmenu{position:absolute;right:62px;top:136px;z-index:3;display:none;grid-template-columns:repeat(3,60px);gap:8px;padding:10px;background:#141634ee;border:2px solid #f6b93b;border-radius:16px;box-shadow:0 6px 20px #0008}
+#tmenu.open{display:grid}
+#tmenu .tb{position:relative;width:60px;height:54px;border-radius:12px;font-size:20px}
+#touch .tb[data-id=menu].on{background:#f6b93b;color:#141634}
 #tjoy{position:absolute;width:128px;height:128px;margin:-64px;border-radius:50%;border:2px solid #ffffff66;background:#14163455;display:none;pointer-events:none}
 #tjoy i{position:absolute;left:50%;top:50%;width:56px;height:56px;margin:-28px;border-radius:50%;background:#f6b93bcc;box-shadow:0 2px 8px #0008}
 #tjoyHint{position:absolute;left:70px;bottom:90px;width:96px;height:96px;border-radius:50%;border:2px dashed #ffffff40;pointer-events:none}
@@ -49,9 +53,11 @@ body.touch #veh{bottom:50px;left:38%;font-size:12px;padding:4px 10px}
 body.touch #veh small{display:none}
 body.touch #prompt{bottom:auto;top:26%;font-size:14px}
 body.touch #cross{display:none}
+body.tmap #inv,body.touch:not(.tgame) #inv{display:none}
 `;
-// [id, icon, label en, label bn, modes, position (CSS), kind ('tap' | 'hold' | 'toggle'), key or action, size]
-const BTN = [ // bottom-right: the thumb cluster; under the minimap: utility buttons (second row in co-op)
+// [id, icon, label en, label bn, modes, position (CSS, or 'menu' for the ☰ menu), kind ('tap' | 'hold' | 'toggle'), key
+// or action, size]. On screen only what the thumbs need all the time; everything else waits in the ☰ menu.
+const BTN = [
   ['atk', '🏏', 'Hit', 'আঘাত', 'w-foot', 'right:20px;bottom:20px', 'tap', 'swing', 'big'],
   ['jump', '⤒', 'Jump', 'লাফ', 'w-foot', 'right:112px;bottom:12px', 'hold', 'Space'],
   ['run', '🏃', 'Run', 'দৌড়', 'w-foot', 'right:30px;bottom:112px', 'toggle', 'run'],
@@ -59,17 +65,18 @@ const BTN = [ // bottom-right: the thumb cluster; under the minimap: utility but
   ['veh', 'F', 'Vehicle', 'গাড়ি', 'w-foot w-veh w-ride', 'right:178px;bottom:40px', 'tap', 'KeyF'],
   ['hb', '⛔', 'Brake', 'হ্যান্ডব্রেক', 'w-veh', 'right:20px;bottom:20px', 'hold', 'Space', 'big'],
   ['horn', '📯', 'Horn', 'হর্ন', 'w-veh', 'right:30px;bottom:112px', 'tap', 'KeyH'],
-  ['lights', '💡', 'Light', 'আলো', 'w-foot w-veh', 'right:182px;bottom:112px', 'tap', 'KeyT', 'sm'],
-  ['fuel', '⛽', 'Fuel', 'জ্বালানি', 'w-veh', 'right:234px;bottom:96px', 'tap', 'KeyR', 'sm'],
-  ['fire', '🔥', 'Fire', 'আগুন', 'w-foot', 'right:234px;bottom:96px', 'tap', 'KeyC', 'sm'],
-  ['map', '🗺', 'Map', 'ম্যাপ', 'w-foot w-veh w-ride w-map', 'right:10px;top:138px', 'tap', 'KeyM', 'sm'],
-  ['cam', '🎥', 'View', 'ক্যামেরা', 'w-foot w-veh w-ride', 'right:58px;top:138px', 'tap', 'Tab', 'sm'],
-  ['con', '⌨', 'goto', 'goto', 'w-foot w-veh w-ride', 'right:106px;top:138px', 'tap', 'Backquote', 'sm'],
-  ['pause', '⏸', 'Pause', 'বিরতি', 'w-foot w-veh w-ride', 'right:154px;top:138px', 'tap', 'pause', 'sm'],
-  ['full', '⛶', 'Full', 'পূর্ণ', 'w-foot w-veh w-ride', 'right:202px;top:138px', 'tap', 'full', 'sm'],
-  ['chat', '💬', 'Chat', 'চ্যাট', 'w-foot w-veh w-ride w-coop', 'right:106px;top:186px', 'tap', 'Enter', 'sm'],
-  ['talk', '🎙', 'Talk', 'কথা', 'w-foot w-veh w-ride w-coop', 'right:154px;top:186px', 'hold', 'KeyB', 'sm'],
-  ['give', '🎁', 'Give', 'দিন', 'w-foot w-ride w-coop', 'right:202px;top:186px', 'tap', 'KeyY', 'sm'],
+  ['menu', '☰', 'Menu', 'মেনু', 'w-foot w-veh w-ride', 'right:10px;top:136px', 'tap', 'menu', 'sm'],
+  ['talk', '🎙', 'Talk', 'কথা', 'w-foot w-veh w-ride w-coop', 'right:58px;top:136px', 'hold', 'KeyB', 'sm'],
+  ['map', '🗺', 'Map', 'ম্যাপ', 'w-foot w-veh w-ride', 'menu', 'tap', 'KeyM'],
+  ['cam', '🎥', 'View', 'ক্যামেরা', 'w-foot w-veh w-ride', 'menu', 'tap', 'Tab'],
+  ['lights', '💡', 'Light', 'আলো', 'w-foot w-veh', 'menu', 'tap', 'KeyT'],
+  ['fire', '🔥', 'Fire', 'আগুন', 'w-foot', 'menu', 'tap', 'KeyC'],
+  ['fuel', '⛽', 'Fuel', 'জ্বালানি', 'w-veh', 'menu', 'tap', 'KeyR'],
+  ['con', '⌨', 'goto', 'goto', 'w-foot w-veh w-ride', 'menu', 'tap', 'Backquote'],
+  ['chat', '💬', 'Chat', 'চ্যাট', 'w-foot w-veh w-ride w-coop', 'menu', 'tap', 'Enter'],
+  ['give', '🎁', 'Give', 'দিন', 'w-foot w-ride w-coop', 'menu', 'tap', 'KeyY'],
+  ['full', '⛶', 'Full', 'পূর্ণ', 'w-foot w-veh w-ride', 'menu', 'tap', 'full'],
+  ['pause', '⏸', 'Pause', 'বিরতি', 'w-foot w-veh w-ride', 'menu', 'tap', 'pause'],
 ];
 
 export function createTouch({ onLook = () => {}, onSwing = () => {}, onPause = () => {}, lang = () => 'bn' } = {}) {
@@ -78,7 +85,9 @@ export function createTouch({ onLook = () => {}, onSwing = () => {}, onPause = (
   const root = document.createElement('div'); root.id = 'touch';
   const joy = document.createElement('div'); joy.id = 'tjoy'; joy.appendChild(document.createElement('i'));
   const hint = document.createElement('div'); hint.id = 'tjoyHint';
-  root.append(hint, joy);
+  const menu = document.createElement('div'); menu.id = 'tmenu';
+  root.append(hint, joy, menu);
+  const menuOpen = on => { menu.classList.toggle('open', on); btns.get('menu')?.b.classList.toggle('on', on); };
   const rot = document.createElement('div'); rot.id = 'trotate';
   document.body.append(root, rot);
   const btns = new Map(), held = new Set();
@@ -93,9 +102,9 @@ export function createTouch({ onLook = () => {}, onSwing = () => {}, onPause = (
     else if (document.fullscreenElement) document.exitFullscreen?.();
   }
   for (const [id, icon, en, bn, modes, pos, kind, act, size] of BTN) {
-    const b = document.createElement('div'); b.className = `tb ${modes} ${size || ''}`; b.style.cssText = pos; b.dataset.id = id;
+    const b = document.createElement('div'); b.className = `tb ${modes} ${size || ''}`; if (pos !== 'menu') b.style.cssText = pos; b.dataset.id = id;
     b.innerHTML = `<span>${icon}</span><small></small>`; b.dataset.en = en; b.dataset.bn = bn;
-    root.appendChild(b); btns.set(id, { b, kind, act });
+    (pos === 'menu' ? menu : root).appendChild(b); btns.set(id, { b, kind, act });
   }
   function refreshLabels() { drawMode(); for (const { b } of btns.values()) b.querySelector('small').textContent = lang() === 'bn' ? b.dataset.bn : b.dataset.en; rot.textContent = lang() === 'bn' ? 'খেলতে ফোনটি আড়াআড়ি ঘোরান ↻' : 'Turn your phone sideways to play ↻'; }
 
@@ -112,8 +121,15 @@ export function createTouch({ onLook = () => {}, onSwing = () => {}, onPause = (
   }
   root.addEventListener('pointerdown', e => {
     e.preventDefault(); try { root.setPointerCapture(e.pointerId); } catch { /* a pointer the browser no longer tracks */ }
-    const el = e.target.closest('.tb');
+    const el = e.target.closest('.tb'), wasOpen = menu.classList.contains('open');
+    if (wasOpen && (!el || !menu.contains(el))) { menuOpen(false); if (!el || el.dataset.id === 'menu') return; } // a tap outside closes the menu
+    if (!el) { // the minimap opens the city map
+      const mr = document.getElementById('mini')?.getBoundingClientRect();
+      if (mr && e.clientX >= mr.left && e.clientX <= mr.right && e.clientY >= mr.top && e.clientY <= mr.bottom) { tap('KeyM'); return; }
+    }
     if (el) {
+      if (el.dataset.id === 'menu') { menuOpen(true); return; }
+      if (menu.contains(el)) setTimeout(() => menuOpen(false), 120);
       const B = btns.get(el.dataset.id); el.classList.add('dn'); fingers.set(e.pointerId, { kind: 'btn', id: el.dataset.id });
       if (B.kind === 'hold') hold(B.act, true);
       else if (B.kind === 'toggle') { state.sprint = !state.sprint; el.classList.toggle('on', state.sprint); }
@@ -142,7 +158,7 @@ export function createTouch({ onLook = () => {}, onSwing = () => {}, onPause = (
   function releaseAll() {
     for (const c of [...held]) hold(c, false);
     for (const [id, f] of fingers) if (f.kind === 'btn') btns.get(f.id).b.classList.remove('dn');
-    fingers.clear(); joy.style.display = 'none'; hint.style.display = '';
+    fingers.clear(); joy.style.display = 'none'; hint.style.display = ''; menuOpen(false);
     Object.assign(state, { mx: 0, mz: 0, steer: 0, thr: 0, brk: 0, sprint: false }); btns.get('run').b.classList.remove('on');
   }
   function enable() {
@@ -170,13 +186,11 @@ export function createTouch({ onLook = () => {}, onSwing = () => {}, onPause = (
     const m = ctx.screen === 'game' ? (ctx.riding ? 'ride' : ctx.inVehicle ? 'veh' : 'foot') : ctx.screen === 'map' ? 'map' : '';
     if (m !== mode) {
       if (mode && (m === '' || m === 'map' || (mode === 'veh') !== (m === 'veh'))) releaseAll();
-      mode = m; root.className = m ? 'm-' + m : ''; root.style.display = m ? 'block' : 'none'; if (coopOn) root.classList.add('coop');
+      mode = m; root.className = m ? 'm-' + m : ''; document.body.classList.toggle('tmap', m === 'map'); document.body.classList.toggle('tgame', m !== '' && m !== 'map'); root.style.display = m ? 'block' : 'none'; if (coopOn) root.classList.add('coop');
       if (m === 'map') root.style.pointerEvents = 'none'; else root.style.pointerEvents = '';
     }
     if (ctx.coop !== coopOn) { coopOn = ctx.coop; root.classList.toggle('coop', !!coopOn); }
   }
   if (mode === '') root.style.display = 'none';
-  // the map button stays tappable over the map (the rest of the layer lets the map have the fingers)
-  btns.get('map').b.style.pointerEvents = 'auto';
   return { state, update, refreshLabels, releaseAll, enable, disable };
 }
