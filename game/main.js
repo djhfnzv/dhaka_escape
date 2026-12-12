@@ -5,6 +5,8 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { FXAAShader } from 'three/addons/shaders/FXAAShader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
@@ -41,7 +43,7 @@ const VIEW_R = 200, VIEW_SCALE = [0.8, 1, 1.3], VIEW_MAX = VIEW_R * VIEW_SCALE[2
 // medium (low for software renderers), others at high. The frame loop then adapts the resolution to hold 60 fps.
 const GPU = (() => { try { const gl = document.createElement('canvas').getContext('webgl2'); const x = gl?.getExtension('WEBGL_debug_renderer_info'); const s = x ? gl.getParameter(x.UNMASKED_RENDERER_WEBGL) : ''; gl?.getExtension('WEBGL_lose_context')?.loseContext(); return String(s || ''); } catch { return ''; } })();
 const START_GFX = (() => {
-  try { const q = localStorage.getItem('nishiGfx'); if (q !== null) return Math.max(0, Math.min(2, +q | 0)); } catch { /* no storage */ }
+  try { const q = localStorage.getItem('nishiGfx2'); if (q !== null) return Math.max(0, Math.min(2, +q | 0)); } catch { /* no storage */ }
   if (/SwiftShader|llvmpipe|Software|Basic Render/i.test(GPU)) return 0;
   if (/Intel|UHD|Iris|HD Graphics|Mali|Adreno|PowerVR|Apple GPU|Radeon\(TM\) Graphics|Vega \d+ Graphics/i.test(GPU)) return 1;
   return 2;
@@ -115,6 +117,8 @@ const composer = new EffectComposer(renderer);
 composer.addPass(new RenderPass(scene, camera));
 const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.6, 0.55, 0.78);
 composer.addPass(bloom); composer.addPass(new OutputPass());
+// FXAA smooths edges on Low and Medium, which have no MSAA (one cheap full-screen pass, after the sRGB output)
+const fxaa = new ShaderPass(FXAAShader); fxaa.enabled = false; composer.addPass(fxaa);
 // a soft hazy sky as the reflection environment for glass and car paint
 const envTex = (() => {
   const pm = new THREE.PMREMGenerator(renderer), es = new THREE.Scene();
@@ -1508,7 +1512,7 @@ addEventListener('keydown', e => {
   if (e.code === 'KeyR') useFuel();
   if (e.code === 'KeyC') buildBarrel();
   if (e.code === 'KeyQ' || e.code === 'Tab') { game.tp = !game.tp; say(t(game.tp ? 'Third-person view.' : 'First-person view.')); if (drive) drive.interior.visible = !game.tp; }
-  if (e.code === 'KeyG') { setQuality((gfx + 2) % 3); fpsN = 0; fpsT = 0; frameMs.length = 0; tuned = true; say(t('Graphics: {q}.', { q: t(['low', 'medium', 'high'][gfx]) })); }
+  if (e.code === 'KeyG') { fxaaWait = 0; setQuality((gfx + 2) % 3); fpsN = 0; fpsT = 0; frameMs.length = 0; tuned = true; say(t('Graphics: {q}.', { q: t(['low', 'medium', 'high'][gfx]) })); }
   if (e.code === 'KeyK') head.toggle();
   if (e.code === 'KeyJ') { if (e.shiftKey) { head.flip(); say(t('Head tracking direction reversed.')); } else { head.recenter(); say(t('Head tracking recentred.')); } }
   if (e.code === 'KeyN') { scape.setMusic(!scape.music); say(t(scape.music ? 'Music on.' : 'Music off.')); }
@@ -1539,7 +1543,7 @@ document.addEventListener('pointerlockchange', () => {
 });
 function tryLock() { if (TC.active) return; /* touch screens have nothing to lock */ try { const p = $('c').requestPointerLock(); lockWorked = true; if (p && p.catch) p.catch(() => { lockWorked = false; }); } catch { lockWorked = false; } }
 function pause(on) { game.paused = on; $('pause').style.display = on ? 'grid' : 'none'; if (on) saveGame(); }
-addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
+addEventListener('resize', () => { applyRes(); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
 
 // ================================================================ actions
 function nearestLoot(maxD, kind) {
@@ -1730,24 +1734,27 @@ function loadGame(d) {
 let gfx = START_GFX, roadWet = 0, roadWetShown = 0, dayNow = 1;
 // Adaptive resolution: the frame loop scales the pixel ratio (resScale x the quality's basePR) to hold about 60 fps.
 let basePR = 1, resScale = 1;
-const RES_MIN = 0.55;
+// It never drops below 0.7 of the screen's CSS pixels: lower looked blocky and jagged.
+const RES_MIN = 0.8;
 function applyRes() {
-  const pr = Math.max(0.4, basePR * resScale);
+  const pr = Math.max(0.7, basePR * resScale);
   renderer.setPixelRatio(pr); composer.setPixelRatio(pr); renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight);
+  fxaa.material.uniforms.resolution.value.set(1 / (innerWidth * pr), 1 / (innerHeight * pr));
 }
 function setQuality(q, remember = true) {
   gfx = q;
   VR = VIEW_R * VIEW_SCALE[q]; camera.far = VR + 250; camera.updateProjectionMatrix(); sky.scale.setScalar(VR + 200); // pools pick VR up on their next refresh
   wallMats = q === 2 ? wallStd : wallLam;
   world.setMaterials({ wall: wallMats }); // loaded tiles now, new tiles from here on
-  basePR = q === 2 ? Math.min(devicePixelRatio, 1.5) : q === 1 ? 0.9 : 0.75; resScale = 1; applyRes();
+  basePR = q === 2 ? Math.min(devicePixelRatio, 1.5) : q === 1 ? Math.min(devicePixelRatio, 1) : 0.85; resScale = 1; fxaa.enabled = q < 2; applyRes();
   // Shadows: high has soft 2048 shadows over 180 m; medium has plain PCF at 1024 over 110 m (most of the shadow cost is
   // per pixel, so the cheaper filter matters more than the map size); low has none.
   const st = q === 2 ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap, ext = q === 2 ? 90 : 55;
   if (renderer.shadowMap.type !== st) { renderer.shadowMap.type = st; scene.traverse(o => { const m = o.material; if (m) for (const x of Array.isArray(m) ? m : [m]) x.needsUpdate = true; }); }
   Object.assign(sun.shadow.camera, { left: -ext, right: ext, top: ext, bottom: -ext }); sun.shadow.camera.updateProjectionMatrix();
   sun.castShadow = q > 0; sun.shadow.mapSize.set(q === 2 ? 2048 : 1024, q === 2 ? 2048 : 1024); sun.shadow.map?.dispose(); sun.shadow.map = null; renderer.shadowMap.needsUpdate = true;
-  if (remember) try { localStorage.setItem('nishiGfx', q); } catch { /* not saved */ }
+  fxaa.enabled = q < 2;
+  if (remember) try { localStorage.setItem('nishiGfx2', q); } catch { /* not saved */ } // (v2: an automatic drop used to be saved as the player's choice)
 }
 
 // ================================================================ crows and city ambience
@@ -2066,6 +2073,37 @@ function rebuildPlayerModel() {
     bat.add(blade, grip); bat.position.y = 0.08; playerChar.handR.add(bat); playerChar.bat = bat;
   }
 }
+// ---- directional locomotion for the rigged characters: forward (Walk, Jog, Run, Sprint), backward (WalkBack, RunBack)
+// and sideways (StrafeL, StrafeR) clips, chosen from how the body really moves relative to where it looks, and played at
+// that speed (the export records each clip's own speed) so the feet don't slide. The legs turn toward the movement, at
+// most about 60 degrees off their clip's direction, and the chest turns back toward the view (characters.js: twist).
+// Fast sideways movement runs with the legs turned (a side-step clip only goes about 1 m/s). L: { spd, lx, lz, a, sec, off }.
+const CLIP_V = { Walk: 1.4, Jog: 3, Run: 5, Sprint: 7.5, WalkBack: 1.3, RunBack: 3, StrafeL: 0.8, StrafeR: 0.8, Wade: 1.6 }; // when the export has no speed
+const clipV = (ch, k) => { const sp = ch.speeds && ch.speeds[k]; return (sp && Math.hypot(sp[0], sp[1])) || CLIP_V[k] || 1; };
+const wrapA = a => Math.atan2(Math.sin(a), Math.cos(a));
+function locomote(ch, L, x, z, yaw, dt, wade, still) {
+  let dx = x - L.lx, dz = z - L.lz; L.lx = x; L.lz = z;
+  if (still || Math.hypot(dx, dz) > 4) dx = dz = 0; // carried (train) or teleported: not a step
+  const v = Math.hypot(dx, dz) / Math.max(dt, 1e-3);
+  L.spd += (Math.min(v, 9) - L.spd) * Math.min(1, dt * 8);
+  let clip = 'Idle', ts = 1, off = 0;
+  if (L.spd > 0.45) {
+    if (v > 0.3) { const f = -(dx * Math.sin(yaw) + dz * Math.cos(yaw)), r = dx * Math.cos(yaw) - dz * Math.sin(yaw); L.a = Math.atan2(r, f); } // 0 ahead, + right
+    const a = L.a || 0, A = Math.abs(a), sg = a < 0 ? -1 : 1, sp = L.spd, F = 1.18, B = 1.96, h = 0.15; // 67.5 / 112.5 degrees
+    let sec = A < F ? 0 : A > B ? 2 : 1; // 0 forward, 1 sideways, 2 backward (a little hysteresis at the borders)
+    if (L.sec !== undefined && sec !== L.sec && ((L.sec === 0 && A < F + h) || (L.sec === 2 && A > B - h) || (L.sec === 1 && A > F - h && A < B + h))) sec = L.sec;
+    L.sec = sec;
+    if (wade) { clip = ch.actions.Wade ? 'Wade' : 'Walk'; off = sec === 2 ? wrapA(a - Math.PI * sg) : a; }
+    else if (sec === 0 || (sec === 1 && sp > 1.8)) { clip = sp < 2.4 ? 'Walk' : sp < 3.8 ? 'Jog' : sp < 6 ? 'Run' : 'Sprint'; off = a; }
+    else if (sec === 2) { clip = sp < 1.5 ? 'WalkBack' : 'RunBack'; off = wrapA(a - Math.PI * sg); }
+    else { clip = sg > 0 ? 'StrafeR' : 'StrafeL'; off = a - sg * Math.PI / 2; }
+    if (!ch.actions[clip]) { clip = 'Run'; off = a; } // an older export without the directional clips
+    ts = clamp(sp / clipV(ch, clip), 0.55, 1.8);
+  }
+  L.off = (L.off || 0) + wrapA(off - (L.off || 0)) * Math.min(1, dt * 10);
+  return { clip, ts, off: L.off };
+}
+const myLoco = { spd: 0, lx: 0, lz: 0 };
 function updatePlayerModel(dt, moving, sprint) {
   myMove.moving = !!moving; myMove.sprint = !!sprint; // for the co-op pose
   const m = playerModel, v = player.veh; if (!m) return;
@@ -2084,9 +2122,12 @@ function updatePlayerModel(dt, moving, sprint) {
     if (m.parent !== scene) scene.add(m);
     m.visible = game.tp && !v;
     m.position.set(player.x, player.y, player.z); m.rotation.set(0, player.yaw + Math.PI, 0);
-    if (playerChar) { // the game moves at a jog: run cycle scaled to speed; walk when wading
+    if (playerChar) { // walk, run or sprint forward, backpedal, side-step, wade: from the real movement (locomote)
       const slow = player.y < 1 && (inWater(player.x, player.z) || weather.flood > 0.3);
-      if (playerChar.current() !== 'Swing' && playerChar.current() !== 'Death') playerChar.play(!moving ? 'Idle' : slow ? 'Walk' : 'Run', 0.2, !moving ? 1 : slow ? 1.2 : sprint ? 1.45 : 0.9);
+      const lo = locomote(playerChar, myLoco, player.x, player.z, player.yaw, dt, slow, metro.riding());
+      const busy = playerChar.current() === 'Swing' || playerChar.current() === 'Death';
+      if (!busy) playerChar.play(lo.clip, 0.2, lo.ts);
+      playerChar.twist = busy ? 0 : clamp(lo.off, -1.1, 1.1); m.rotation.y = player.yaw + Math.PI - lo.off;
       if (playerChar.bat) playerChar.bat.visible = !metro.riding();
       playerChar.update(dt);
     } else { walkPh += dt * (sprint ? 11 : 7) * (moving ? 1 : 0); animatePerson(m, walkPh, moving ? (sprint ? 1.2 : 0.8) : 0); }
@@ -2573,7 +2614,15 @@ function remoteUpdate(R, now, dt) {
   const anim = s.anim;
   if (R.ch) {
     if (anim !== R.anim) { if (anim === 'Swing') R.ch.once('Swing'); else if (anim === 'Death') R.ch.once('Death'); R.anim = anim; }
-    if (anim !== 'Swing' && anim !== 'Death' && R.ch.current() !== 'Swing') R.ch.play(anim, 0.2, anim === 'Run' ? clamp(R.spd / 5.2, 0.6, 1.5) : anim === 'Pedal' ? clamp(Math.abs(sv ? sv.speed : 0) / 4, 0.05, 1.6) : 1);
+    const L = R.L || (R.L = { spd: 0, lx: s.x, lz: s.z });
+    if (!R.veh && !seatO && (anim === 'Idle' || anim === 'Run' || anim === 'Walk')) { // on foot: the same directional clips as the local player
+      const lo = locomote(R.ch, L, s.x, s.z, s.yaw, dt, anim === 'Walk' && R.spd < 2.5);
+      if (R.ch.current() !== 'Swing') R.ch.play(lo.clip, 0.2, lo.ts);
+      R.ch.twist = R.ch.current() === 'Swing' ? 0 : clamp(lo.off, -1.1, 1.1); R.root.rotation.y = s.yaw + Math.PI - lo.off;
+    } else {
+      R.ch.twist = 0; L.lx = s.x; L.lz = s.z;
+      if (anim !== 'Swing' && anim !== 'Death' && R.ch.current() !== 'Swing') R.ch.play(anim, 0.2, anim === 'Run' ? clamp(R.spd / 5.2, 0.6, 1.5) : anim === 'Pedal' ? clamp(Math.abs(sv ? sv.speed : 0) / 4, 0.05, 1.6) : 1);
+    }
     if (d < 150) R.ch.update(dt);
   } else { R.ph += dt * 7; animatePerson(R.root, R.ph, anim === 'Run' || anim === 'Walk' ? 0.8 : 0); }
   const sub = anim === 'Death' ? pick('down: help!', 'পড়ে গেছে: সাহায্য!') : pick('teammate', 'সঙ্গী');
@@ -2960,7 +3009,7 @@ await prepareArea(player.x, player.z); // buildings within 400 m and roads withi
 streamBusy = world.stats().pending > 0;
 const clock = new THREE.Clock();
 const frameMs = [];
-let fpsN = 0, fpsT = 0, tuned = false, slowWins = 0, fastWins = 0, calm = 0, saveT = 20, shadowTick = 0, playT = 0;
+let fpsN = 0, fpsT = 0, tuned = false, slowWins = 0, fastWins = 0, calm = 0, fxaaWait = 0, saveT = 20, shadowTick = 0, playT = 0;
 renderer.shadowMap.autoUpdate = false; renderer.shadowMap.needsUpdate = true;
 setQuality(gfx, false);
 async function warmShaders() { // compile the night and day light setups up front (see setNightLights)
@@ -2976,8 +3025,8 @@ function applyHead() {
 function frame() {
   const raw = clock.getDelta(), dt = Math.min(0.05, raw);
   if (!game.paused && !game.dead) playT += raw;
-  // Hold about 60 fps: every second, lower the render resolution if frames were slow, raise it back after a run of
-  // full-speed seconds. Only when resolution is already at its floor and frames stay slow does the quality step down
+  // Hold about 60 fps: every second, if frames were slow, first switch off FXAA (Low and Medium), then lower the render
+  // resolution; after a run of full-speed seconds raise the resolution back, then FXAA (retried a minute after a drop). Only when resolution is already at its floor and frames stay slow does the quality step down
   // (once, and never after the player picked a quality with G). Skipped while paused, on the map or while tiles load.
   if (playT > 3 && !game.paused && !cityMap.isOpen() && !streamBusy && raw < 0.2) {
     fpsN++; fpsT += raw; if (frameMs.length < 240) frameMs.push(raw * 1000);
@@ -2985,11 +3034,14 @@ function frame() {
       frameMs.sort((a, b) => a - b); const fps = 1000 / frameMs[frameMs.length >> 1]; fpsN = 0; fpsT = 0; frameMs.length = 0;
       if (fps < 55) {
         fastWins = 0; calm = 10;
-        if (resScale > RES_MIN) { resScale = Math.max(RES_MIN, resScale - (fps < 45 ? 0.12 : 0.06)); applyRes(); slowWins = 0; }
-        else if (fps < 45 && ++slowWins >= 4 && !tuned && gfx > 0) { tuned = true; slowWins = 0; setQuality(gfx - 1); say(t('Graphics lowered to {q} for smoother play (G to change).', { q: t(['low', 'medium', 'high'][gfx]) })); }
+        if (fxaa.enabled && gfx < 2) { fxaa.enabled = false; fxaaWait = 60; } // smooth edges go first, resolution second
+        else if (resScale > RES_MIN) { resScale = Math.max(RES_MIN, resScale - (fps < 45 ? 0.12 : 0.06)); applyRes(); slowWins = 0; }
+        else if (fps < 45 && ++slowWins >= 4 && !tuned && gfx > 0) { tuned = true; slowWins = 0; setQuality(gfx - 1, false); say(t('Graphics lowered to {q} for smoother play (G to change).', { q: t(['low', 'medium', 'high'][gfx]) })); }
       } else {
         slowWins = 0; if (calm > 0) calm--;
+        if (fxaaWait > 0) fxaaWait--;
         if (fps >= 58 && ++fastWins >= 4 && calm === 0 && resScale < 1) { resScale = Math.min(1, resScale + 0.05); applyRes(); fastWins = 0; }
+        else if (fps >= 58 && fastWins >= 4 && calm === 0 && resScale >= 1 && gfx < 2 && !fxaa.enabled && fxaaWait === 0) { fxaa.enabled = true; fastWins = 0; calm = 10; } // headroom: edges smooth again (retried a minute after it was too slow)
       }
     }
   }
@@ -3001,7 +3053,7 @@ function frame() {
   hudT -= dt; if (hudT <= 0) { hudT = 0.1; hud(); }
   if (creatorOpen) renderPreview();
   if (++shadowTick % 4 === 0) renderer.shadowMap.needsUpdate = true; // the sun barely moves: refresh shadows every 4th frame
-  if (bloom.enabled) composer.render(); else renderer.render(scene, camera);
+  if (bloom.enabled || fxaa.enabled) composer.render(); else renderer.render(scene, camera);
   requestAnimationFrame(frame);
 }
 frame();
@@ -3072,4 +3124,4 @@ window.__game = { head, voices, scape, barks, get AC() { return AC; }, get dayNo
   gDel(vehGrid, v.id, v.x, v.z); Object.assign(v, { x, z, y, a, pitch: 0, roll: 0 }); gAdd(vehGrid, v.id, x, z);
   if (physParked.has(v.id)) phys.addParked(v.id, v.t, x, y || 0, z, a); // addParked replaces the old body
   refreshVehicles(player.x, player.z);
-}, enterVehicle, exitVehicle, phys, pc, placePlayer, net, get vchat() { return vchat; }, coopRemotes: () => remotes };
+}, enterVehicle, exitVehicle, phys, pc, placePlayer, get playerChar() { return playerChar; }, myLoco, net, get vchat() { return vchat; }, coopRemotes: () => remotes };

@@ -40,9 +40,11 @@ export function makeCharacter(look) {
   const src = look.female ? assets.f : assets.m;
   const root = SkeletonUtils.clone(src.scene);
   const show = visibleSet(look), mats = new Map();
-  let handR = null;
+  let handR = null, spine = null, chest = null;
   root.traverse(o => {
     if (o.isBone && (o.name === 'HandR' || o.name === 'Hand.R')) handR = o;
+    if (o.isBone && o.name === 'Spine') spine = o;
+    if (o.isBone && o.name === 'Chest') chest = o;
     if (MESH_NAMES.has(o.name) && !o.isBone) o.visible = show.has(o.name);
     if (o.isMesh) {
       o.castShadow = true; o.frustumCulled = false;
@@ -55,7 +57,9 @@ export function makeCharacter(look) {
   col('Skin', look.skin ?? 0x8d5a3b); col('Hair', look.hair ?? 0x1a1512); col('Top', look.shirt ?? 0x3b6ea5);
   col('Bottom', look.lower ?? 0x2f5d3a); col('Accent', look.lower ?? 0x2f5d3a); col('Shoe', 0x6b4a32);
   col('Hat', look.hat === 'tupi' ? (look.cap ?? 0xf4f4f0) : look.hat === 'cap' ? 0x1d4f9c : look.hat === 'gamchha' ? 0xc0392b : 0xffffff);
-  return wrapAnimated(root, src.animations, { handR, mats });
+  // each locomotion clip's own speed (m/s forward, left) from the export, to play it at the speed the player moves
+  const speeds = {}; for (const [k, v] of Object.entries(src.scene.userData?.clips || {})) if (Array.isArray(v.speed)) speeds[k] = v.speed;
+  return wrapAnimated(root, src.animations, { handR, mats, spine, chest, speeds });
 }
 
 // Nishi variants: nishi (balanced), chaya (shadow: thin, fast, fragile), petni (pale wailing spirit), daanob (brute).
@@ -145,7 +149,14 @@ function wrapAnimated(root, clips, extra) {
       }
     },
     current: () => current && current.getClip().name,
-    update(dt) { mixer.update(dt); },
+    twist: 0, // radians: the upper body turns back by this much over Spine and Chest (legs face the movement, the chest the view)
+    update(dt) {
+      mixer.update(dt);
+      if (api.twist) for (const b of [api.spine, api.chest]) { // only on top of a pose the mixer just wrote (never piling up)
+        if (!b || (b.userData.tw && b.quaternion.equals(b.userData.tw))) continue;
+        b.rotateY(api.twist * 0.45); (b.userData.tw ||= b.quaternion.clone()).copy(b.quaternion);
+      }
+    },
   };
   return api;
 }

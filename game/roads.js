@@ -20,7 +20,7 @@
 //   => {
 //     tiles,                      [{ cx, cz, meshes }] (1-3 meshes each, in the scene); live list when lazy
 //     setVisibleAround(x, z, R, budgetMs = tileBudgetMs)
-//                                 show tiles whose centre is within R of (x, z). Lazy: also builds missing ones within
+//                                 show tiles whose square comes within R of (x, z). Lazy: also builds missing ones within
 //                                 R for up to budgetMs (call it with a big budget once before spawning), drops tiles
 //                                 beyond R + dropMargin, and returns how many tiles within R are still unbuilt
 //     lazyStats(),                { built, live, pending, buildMs, meshes, triangles }
@@ -1432,7 +1432,7 @@ function* build({ THREE, scene, M, createCanvas = () => document.createElement('
       }
       for (const [a, b] of K) {
         n = stations(R, a, b);
-        strip(n, 2, oc - h2, oc + h2, MED_TOP, MED_TOP, 0, 0, UP, C.kerb, BI.solid, WHITE, 1, 2);
+        strip(n, 2, oc - h2, oc + h2, MED_TOP, MED_TOP, 0, 0, UP, C.concrete, BI.solid, PAVE_SIDE, 1, 4); // plain grey concrete on top: striped tops read as a zebra
         strip(n, 2, oc + h2, oc + h2, 0, MED_TOP, 0, 0, LEFT, C.kerb, BI.solid, WHITE, 1, 2);
         strip(n, 2, oc - h2, oc - h2, 0, MED_TOP, 0, 0, RIGHT, C.kerb, BI.solid, WHITE, 1, 2);
         cap(2, R, a, oc - h2, oc + h2, 0, MED_TOP, -1, WHITE, C.kerb, false); cap(2, R, b, oc - h2, oc + h2, 0, MED_TOP, 1, WHITE, C.kerb, false);
@@ -1885,16 +1885,19 @@ function* build({ THREE, scene, M, createCanvas = () => document.createElement('
   // lazy mode: build missing tiles within R (nearest first, about tileBudgetMs per call), drop tiles beyond R + dropMargin
   const built = new Map(); let work = null, workKey = -1, buildMs = 0, builtCount = 0;
   const dropTile = T => { for (const m of T.meshes) { if (m.parent && m.parent.remove) m.parent.remove(m); else if (scene && scene.remove) scene.remove(m); if (m.geometry.dispose) m.geometry.dispose(); tris -= m.geometry.index.count / 3; verts -= m.geometry.attributes.position.count; meshes--; } const i = tiles.indexOf(T); if (i >= 0) tiles.splice(i, 1); };
+  // distances to a tile's square (FT m), not its centre: a 600 m tile's centre can be 424 m from a point inside it, so a
+  // centre test with a 300 m view radius skipped the very tile under the player near its corners
+  const tileD2 = (t, x, z) => { const dx = Math.max(0, Math.abs(t.cx - x) - FT / 2), dz = Math.max(0, Math.abs(t.cz - z) - FT / 2); return dx * dx + dz * dz; };
   function setVisibleAround(x, z, R, budgetMs = tileBudgetMs) {
     const r2 = R * R;
-    if (!lazy) { for (const t of tiles) { const v = (t.cx - x) ** 2 + (t.cz - z) ** 2 < r2; for (const m of t.meshes) m.visible = v; } return 0; }
+    if (!lazy) { for (const t of tiles) { const v = tileD2(t, x, z) < r2; for (const m of t.meshes) m.visible = v; } return 0; }
     const far2 = (R + dropMargin) ** 2;
     for (const [key, T] of built) {
-      const d2 = (T.cx - x) ** 2 + (T.cz - z) ** 2;
+      const d2 = tileD2(T, x, z);
       if (d2 > far2) { if (T.meshes) dropTile(T); built.delete(key); } else if (T.meshes) { const v = d2 < r2; for (const m of T.meshes) m.visible = v; }
     }
-    if (work) { const e = byTile.get(workKey); if ((e.cx - x) ** 2 + (e.cz - z) ** 2 > far2) { work = null; tileMap.delete(workKey); TF = -1; } }
-    const want = []; for (const e of byTile.values()) { if (built.has(e.key) || e.key === workKey && work) continue; const d2 = (e.cx - x) ** 2 + (e.cz - z) ** 2; if (d2 < r2) want.push([d2, e]); }
+    if (work) { const e = byTile.get(workKey); if (tileD2(e, x, z) > far2) { work = null; tileMap.delete(workKey); TF = -1; } }
+    const want = []; for (const e of byTile.values()) { if (built.has(e.key) || e.key === workKey && work) continue; const d2 = tileD2(e, x, z); if (d2 < r2) want.push([d2 + ((e.cx - x) ** 2 + (e.cz - z) ** 2) * 1e-6, e]); } // the tile underfoot first
     want.sort((a, b) => a[0] - b[0]);
     const t0 = now(); let wi = 0;
     while (now() - t0 < budgetMs) {
@@ -1902,7 +1905,7 @@ function* build({ THREE, scene, M, createCanvas = () => document.createElement('
       const r = work.next();
       if (r.done) {
         const T = r.value || { cx: byTile.get(workKey).cx, cz: byTile.get(workKey).cz, meshes: null };
-        if (T.meshes) { tiles.push(T); const v = (T.cx - x) ** 2 + (T.cz - z) ** 2 < r2; for (const m of T.meshes) m.visible = v; }
+        if (T.meshes) { tiles.push(T); const v = tileD2(T, x, z) < r2; for (const m of T.meshes) m.visible = v; }
         built.set(workKey, T); builtCount++; work = null; workKey = -1;
       }
     }
@@ -1929,6 +1932,7 @@ function* build({ THREE, scene, M, createCanvas = () => document.createElement('
     stats: { phases, clashes, buildMs: Math.round(T1 - T0), tiles: tiles.length, meshes, triangles: tris, vertices: verts, runs: runs.length, chains: chains.length, clusters: clusters.length, junctions: junctions.length, majorJunctions: junctions.filter(j => j.major).length, pillars: pillars.length, bumps: BUMPB.n, barriers: NBAR, get pedestrian() { const o = {}; for (const k in PSTAT) o[k] = Math.round(PSTAT[k]); return o; } },
     debug: {
       pillars, clusters,
+      tileIndex: () => [...byTile.values()].map(e => ({ key: e.key, cx: e.cx, cz: e.cz, runs: e.runs.length, built: built.has(e.key), meshes: built.get(e.key)?.meshes?.length ?? null })), // (map survey)
       get BAR() { const out = []; for (let i = 0; i < NBAR; i++) { const o = i * 13, t = BA[o]; out.push(t === 1 ? { t, x: BA[o + 1], z: BA[o + 2], r: BA[o + 3], top: BA[o + 4] } : t === 0 ? { t, ax: BA[o + 1], az: BA[o + 2], bx: BA[o + 3], bz: BA[o + 4], ht: BA[o + 5] } : { t, ax: BA[o + 1], az: BA[o + 2], bx: BA[o + 3], bz: BA[o + 4], ha: BA[o + 5], hb: BA[o + 6], nx: BA[o + 7], nz: BA[o + 8], lo: BA[o + 9], hi: BA[o + 10], th: BA[o + 11], ch: BA[o + 12] }); } return out; },
       get PAV() { const out = []; for (let i = 0; i < PAVB.n; i++) { const o = i * 8; out.push({ ax: PA[o], az: PA[o + 1], bx: PA[o + 2], bz: PA[o + 3], lo: Math.max(PA[o + 4], PA[o + 6]), hi: Math.min(PA[o + 5], PA[o + 7]) }); } return out; }, // (the narrower end of a tapering piece)
       sidewalks: SIDEWALKS, xings: XZ, get BUMP() { const out = []; for (let i = 0; i < BUMPB.n; i++) { const o = i * 5; out.push({ x: BU[o], z: BU[o + 1], ux: BU[o + 2], uz: BU[o + 3], hw: BU[o + 4] }); } return out; }, runs: runs.length, roads: { PX, PH, W, CLS, FL, ORIG } }, // roads: final internal records (heights after clash fixes)

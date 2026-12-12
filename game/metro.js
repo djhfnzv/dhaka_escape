@@ -1268,7 +1268,10 @@ export async function createMetroAsync({ THREE, scene, M, roads, insideBuilding 
   }
 
   // ---------------------------------------------------------------- per-frame
-  function setVisibleAround(x, z, Rv) { viewR = Rv; const r2 = Rv * Rv; for (const t of tiles) { const v = (t.cx - x) ** 2 + (t.cz - z) ** 2 < r2; for (const m of t.meshes) m.visible = v; } }
+  function setVisibleAround(x, z, Rv) { // by distance to each tile's square (a centre test hid the tile underfoot near its corners)
+    viewR = Rv; const r2 = Rv * Rv;
+    for (const t of tiles) { const dx = Math.max(0, Math.abs(t.cx - x) - FT / 2), dz = Math.max(0, Math.abs(t.cz - z) - FT / 2), v = dx * dx + dz * dz < r2; for (const m of t.meshes) m.visible = v; }
+  }
   function update(dt, state) {
     if (state) { if (state.x != null) px = state.x; if (state.z != null) pz = state.z; }
     clock += Math.min(Math.max(dt || 0, 0), 0.5);
