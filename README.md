@@ -51,6 +51,8 @@ Limitation: some strict networks (some mobile carriers and offices) block direct
 
 Single player saves to the browser's local storage every 20 seconds and whenever you pause.
 
+**Phones and tablets** get their own touch layout (the start screen's 📱 Mobile / 🖥 Desktop button switches and remembers it; a phone starts on Mobile, a computer on Desktop). Hold the phone sideways. A thumb anywhere on the left half is a joystick (walk; in a vehicle up = throttle, down = brake or reverse, sideways = steer); drag on the right half to look. On foot: hit, jump (hold), run, E, F, light, fire barrel. In a vehicle: handbrake (hold), horn, light, fuel, E, F. Under the minimap: map, camera, `goto` console, pause, full screen, and in co-op chat, talk (hold) and give. Tap an item at the bottom to use it. `game/dev/phone.html` previews the touch layout at 844 × 390.
+
 **Console** (` or ~; `help` lists everything, ↑ ↓ recall earlier lines):
 
 - `goto <place>`: travel to any named area, road, shop, park or metro station (`goto farmgate`, `goto gulshan 1`, `goto agargaon metro`). Also `goto <x> <z>`, `goto home` (Rahim Chacha's tea stall), `goto car`, `goto waypoint`, a story person (`goto babul`, `goto ghat`) or a teammate's name. In a vehicle, the vehicle comes along.

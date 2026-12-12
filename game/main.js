@@ -13,6 +13,7 @@ import { loadCharacterAssets, makeCharacter, makeNishi, makeDog, dogReady } from
 import { t, pick, lang, setLang, applyStatic, digits, fmtN } from './i18n.js';
 import { createCityMap, buildSearchIndex, searchPlaces } from './citymap.js';
 import { createGamepad } from './gamepad.js';
+import { createTouch } from './touch.js';
 import { createVoices } from './voices.js';
 import { createSoundscape } from './soundscape.js';
 import { createHeadTrack } from './headtrack.js';
@@ -1242,7 +1243,7 @@ phys.onImpact(e => {
 // before phys.step: fuel, flood, stall and stamina decide what reaches the physics vehicle
 function driveInput(dt) {
   const v = player.veh, T = VT[v.t], D = drive;
-  const thr = Math.max(keys.KeyW ? 1 : 0, GP.throttle), brk = Math.max(keys.KeyS ? 1 : 0, GP.brake), st = clamp((keys.KeyA ? 1 : 0) - (keys.KeyD ? 1 : 0) - GP.mx, -1, 1);
+  const thr = Math.max(keys.KeyW ? 1 : 0, GP.throttle, TC.thr), brk = Math.max(keys.KeyS ? 1 : 0, GP.brake, TC.brk), st = clamp((keys.KeyA ? 1 : 0) - (keys.KeyD ? 1 : 0) - GP.mx - TC.steer, -1, 1);
   let power = thr, scale = (v.t === 'rick' && perk('rickshaw') ? 1.25 : 1) * (1 - Math.min(0.7, weather.flood * 1.1));
   const flooded = weather.flood > T.flood && (v.y || 0) < 1, noFuel = T.fuelUse > 0 && v.fuel <= 0;
   if (v.t === 'rick') { if (thr) S.stam = Math.max(0, S.stam - (perk('rickshaw') ? 3.5 : 7) * dt); if (S.stam <= 0) { power *= 0.35; scale *= 0.5; } }
@@ -1460,9 +1461,25 @@ const padCtx = {
     else if (which === 'dead') click('again');
   },
 };
+// phones and tablets (touch.js): joystick and buttons; looking by dragging on the right half of the screen
+const touch = createTouch({
+  onLook: (dx, dy) => {
+    if (game.paused || game.dead || cityMap.isOpen()) return;
+    if (player.veh || ride) { camState.yaw -= dx * 0.006; camState.pitch = clamp(camState.pitch - dy * 0.004, -0.3, 0.8); }
+    else { player.yaw -= dx * 0.005; player.pitch = clamp(player.pitch - dy * 0.005, -1.4, 1.4); }
+  },
+  onSwing: () => padCtx.swing(), onPause: () => pause(true), lang: () => lang,
+});
+const TC = touch.state;
+$('inv').addEventListener('click', e => { // touch: the item slots are buttons
+  const s = TC.active && e.target.closest('.slot'); if (!s) return;
+  const code = ['Digit1', 'Digit2', 'Digit3', 'KeyR', null, 'KeyV'][[...$('inv').children].indexOf(s)];
+  if (code) { dispatchEvent(new KeyboardEvent('keydown', { code })); dispatchEvent(new KeyboardEvent('keyup', { code })); }
+});
 function pollPad(dt) {
   padCtx.screen = padScreen(); padCtx.inVehicle = !!player.veh;
   pad.poll(padCtx);
+  touch.update({ screen: padCtx.screen, inVehicle: !!player.veh, riding: !!ride, coop: coop() });
   if (!GP.active || padCtx.screen !== 'game') return;
   if (player.veh || ride) { camState.yaw -= GP.lookX * 2.4 * dt; camState.pitch = clamp(camState.pitch - GP.lookY * 1.2 * dt, -0.3, 0.8); }
   else { player.yaw -= GP.lookX * 2.8 * dt; player.pitch = clamp(player.pitch - GP.lookY * 2 * dt, -1.4, 1.4); }
@@ -1520,7 +1537,7 @@ document.addEventListener('pointerlockchange', () => {
   locked = document.pointerLockElement === $('c');
   if (!locked && !game.dead && !game.paused && !cityMap.isOpen() && lockWorked && !netUI?.chatOpen && !conOpen) pause(true);
 });
-function tryLock() { try { const p = $('c').requestPointerLock(); lockWorked = true; if (p && p.catch) p.catch(() => { lockWorked = false; }); } catch { lockWorked = false; } }
+function tryLock() { if (TC.active) return; /* touch screens have nothing to lock */ try { const p = $('c').requestPointerLock(); lockWorked = true; if (p && p.catch) p.catch(() => { lockWorked = false; }); } catch { lockWorked = false; } }
 function pause(on) { game.paused = on; $('pause').style.display = on ? 'grid' : 'none'; if (on) saveGame(); }
 addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
 
@@ -1827,11 +1844,11 @@ function update(dt) {
   } else {
     let mx = 0, mz = 0;
     if (keys.KeyW) mz -= 1; if (keys.KeyS) mz += 1; if (keys.KeyA) mx -= 1; if (keys.KeyD) mx += 1;
-    mx += GP.mx; mz += GP.mz; // gamepad left stick (0 when none)
+    mx += GP.mx + TC.mx; mz += GP.mz + TC.mz; // gamepad left stick, touch joystick (0 when none)
     if (keys.ArrowLeft) player.yaw += dt * 2.2; if (keys.ArrowRight) player.yaw -= dt * 2.2;
     if (keys.ArrowUp) player.pitch = Math.min(1.4, player.pitch + dt * 1.5); if (keys.ArrowDown) player.pitch = Math.max(-1.4, player.pitch - dt * 1.5);
     const moving = mx || mz; wet = player.y < 1 && inWater(player.x, player.z);
-    sprint = (keys.ShiftLeft || GP.sprint) && moving && S.stam > 1 && !wet;
+    sprint = (keys.ShiftLeft || GP.sprint || TC.sprint) && moving && S.stam > 1 && !wet;
     const speed = (sprint ? (perk('cricketer') ? 8.4 : 7.5) : 4.4) * (wet ? 0.45 : 1) * (S.hp < 25 ? 0.75 : 1) * (W.flood > 0.2 ? 1 - W.flood * 0.6 : 1);
     if (rodeTrain) { rodeTrain = false; pc.teleport(player.x, player.y, player.z); } // off the train (any way): the walker starts here
     let dx = 0, dz = 0;
@@ -2334,7 +2351,7 @@ function coopKey(e) {
   if (e.code === 'KeyB') { keys.KeyB = false; if (!e.repeat) { if (!vchat.enabled) coopVoiceToggle(); else vchat.setPTT(true); } return true; }
   return false;
 }
-function coopNoInput() { for (const k in keys) keys[k] = false; if (GP) { GP.mx = GP.mz = GP.throttle = GP.brake = GP.lookX = GP.lookY = 0; GP.sprint = false; } }
+function coopNoInput() { touch.releaseAll(); for (const k in keys) keys[k] = false; if (GP) { GP.mx = GP.mz = GP.throttle = GP.brake = GP.lookX = GP.lookY = 0; GP.sprint = false; } }
 function coopChat(text) { const n = performance.now(); if (n - coopLastChat < 350) return; coopLastChat = n; net.chat(text); }
 function coopVoiceToggle() {
   if (vchat.enabled) { vchat.disable(); return; }
@@ -2729,8 +2746,12 @@ function giveTo(R, item, n = 1) {
 }
 let givePanel = null;
 function giveDraw() {
-  if (!givePanel) { givePanel = document.createElement('div'); givePanel.style.cssText = 'position:fixed;left:50%;bottom:200px;transform:translateX(-50%);background:rgba(14,16,40,.88);color:#fff;padding:10px 16px;border-radius:10px;font:15px/1.6 system-ui,sans-serif;z-index:30;border:1px solid #f6b93b;text-align:center;pointer-events:none'; document.body.appendChild(givePanel); }
-  givePanel.innerHTML = `<b>${esc(tpl(pick('Give to {n}', '{n}-কে দিন'), { n: giveR.name }))}</b><br>` + GIVE_ITEMS.map((k, i) => `<span style="margin:0 7px;opacity:${inv[k] ? 1 : 0.4}"><kbd style="background:#f6b93b;color:#141634;border-radius:4px;padding:0 5px">${i + 1}</kbd> ${esc(itemName(k))} ×${digits(inv[k] | 0)}</span>`).join('') + `<br><small style="opacity:.75">${esc(pick('Shift + number gives 5 · Y closes', 'Shift + নম্বর: ৫টি দিন · Y: বন্ধ'))}</small>`;
+  if (!givePanel) {
+    givePanel = document.createElement('div'); givePanel.style.cssText = 'position:fixed;left:50%;bottom:200px;transform:translateX(-50%);background:rgba(14,16,40,.88);color:#fff;padding:10px 16px;border-radius:10px;font:15px/1.6 system-ui,sans-serif;z-index:30;border:1px solid #f6b93b;text-align:center;pointer-events:auto';
+    givePanel.addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); const k = e.target.closest('[data-k]'); if (k && giveR) { if (k.dataset.k === 'x') giveClose(); else giveTo(giveR, k.dataset.k, 1); } }); // taps on phones
+    document.body.appendChild(givePanel);
+  }
+  givePanel.innerHTML = `<b>${esc(tpl(pick('Give to {n}', '{n}-কে দিন'), { n: giveR.name }))}</b><br>` + GIVE_ITEMS.map((k, i) => `<span data-k="${k}" style="display:inline-block;margin:2px 4px;padding:2px 6px;border-radius:6px;background:#ffffff14;cursor:pointer;opacity:${inv[k] ? 1 : 0.4}"><kbd style="background:#f6b93b;color:#141634;border-radius:4px;padding:0 5px">${i + 1}</kbd> ${esc(itemName(k))} ×${digits(inv[k] | 0)}</span>`).join('') + `<br><small style="opacity:.75">${esc(TC.active ? pick('Tap an item to give one', 'একটি দিতে জিনিসে চাপুন') : pick('Shift + number gives 5 · Y closes', 'Shift + নম্বর: ৫টি দিন · Y: বন্ধ'))}</small> <span data-k="x" style="cursor:pointer;margin-left:8px">✕</span>`;
   givePanel.style.display = 'block';
 }
 function giveOpen() {
@@ -2761,11 +2782,15 @@ function conBuild() {
   conIn = document.createElement('input'); conIn.type = 'text'; conIn.spellcheck = false; conIn.autocomplete = 'off';
   conIn.style.cssText = 'background:#141634;color:#fff;border:0;border-top:1px solid #333a66;padding:8px 12px;font:inherit;outline:none';
   conIn.placeholder = pick('Type a command: help, goto <place>, find <name>…', 'কমান্ড লিখুন: help, goto <জায়গা>, find <নাম>…');
-  conEl.append(conLog, conIn); document.body.appendChild(conEl);
+  const conX = document.createElement('button'); conX.textContent = '✕'; conX.title = pick('Close', 'বন্ধ');
+  conX.style.cssText = 'position:absolute;right:8px;top:6px;width:36px;height:36px;border-radius:50%;border:1px solid #f6b93b;background:#141634;color:#fff;font-size:18px;z-index:1';
+  conX.onclick = () => closeConsole();
+  conEl.append(conX, conLog, conIn); document.body.appendChild(conEl);
   conIn.addEventListener('keydown', e => {
     e.stopPropagation();
-    if (e.code === 'Backquote' || e.key === '`' || e.key === '~' || e.code === 'Escape') { e.preventDefault(); closeConsole(); return; }
-    if (e.code === 'Enter' || e.code === 'NumpadEnter') { const line = conIn.value.trim(); conIn.value = ''; if (line) { conHist.push(line); conHi = conHist.length; conRun(line); } return; }
+    if (e.code === 'Backquote' || e.key === '`' || e.key === '~' || e.key === 'Escape') { e.preventDefault(); closeConsole(); return; }
+    if (e.key === 'Enter') { // e.key: phone keyboards often send no code
+      e.preventDefault(); const line = conIn.value.trim(); conIn.value = ''; if (line) { conHist.push(line); conHi = conHist.length; conRun(line); } return; }
     if (e.code === 'ArrowUp' && conHist.length) { e.preventDefault(); conHi = Math.max(0, conHi - 1); conIn.value = conHist[conHi]; }
     if (e.code === 'ArrowDown') { e.preventDefault(); conHi = Math.min(conHist.length, conHi + 1); conIn.value = conHist[conHi] || ''; }
   });
@@ -3004,6 +3029,7 @@ console.log('[load] total', Math.round(performance.now() - T0), 'ms');
 const readyText = () => { $('progt').textContent = t('Dhaka is ready: {b} buildings, {v} vehicles, {s} shops.', { b: fmtN(BUILDING_COUNT), v: fmtN(veh.length), s: fmtN(loot.length) }); };
 readyText();
 function refreshLang() {
+  touch.refreshLabels();
   for (const n of Object.values(npcObjs)) drawLabel(n.g.userData.tag, npcName(n), pick(n.role, n.roleBn));
   for (const b of document.querySelectorAll('.langBtn')) b.textContent = lang === 'bn' ? 'English' : 'বাংলা';
   readyText(); contText(); renderInv(); cityMap.refreshLang(); props.refreshText(); hud(); if (creatorOpen) { renderCreator(); }
