@@ -104,7 +104,8 @@ test('messages: shapes, rounding and the 4 KB limit', () => {
   assert.deepEqual(Object.keys(p), ['t', 'x', 'y', 'z', 'yaw', 'pitch', 'anim', 'veh', 'ride', 'ts']);
   assert.equal(p.ride, null);
   assert.equal(net.msg.pose({ x: 0, y: 0, z: 0, yaw: 0, ride: '12:3' }).ride, '12:3');
-  assert.equal(net.msg.pose({ x: 0, y: 0, z: 0, yaw: 0, ride: '12:9' }).ride, null); // seats 0-3 only
+  assert.equal(net.msg.pose({ x: 0, y: 0, z: 0, yaw: 0, ride: '12:4' }).ride, '12:4'); // the sedan's fifth seat
+  assert.equal(net.msg.pose({ x: 0, y: 0, z: 0, yaw: 0, ride: '12:9' }).ride, null); // seats 0-4 only
   assert.deepEqual(net.msg.give(5, 'med', 80), { t: 'give', to: 5, item: 'med', n: 50 });
   assert.equal(net.msg.give(5, 'gold', 1).item, '');
   assert.equal(p.x, 1.23); assert.equal(p.yaw, 3.142); assert.equal(p.anim, 'Idle'); assert.equal(p.veh.speed, 3.33); assert.equal(p.veh.lights, true);

@@ -133,6 +133,9 @@ body.touch .keysBox summary{font-size:0}body.touch .keysBox summary::after{conte
   .sw button{width:28px;height:28px;min-height:28px;border-width:2px}
   .bgs button{min-height:30px;font-size:12px;padding:3px 6px}
 }
+/* first person in a vehicle: the dashboard shows the speed; the speed box and the road chip leave it clear */
+body.incarfp #veh{bottom:auto;top:10px;font-size:13px;padding:4px 12px}body.incarfp #veh small{display:none}
+body.incarfp .cm-chip{bottom:auto!important;top:52px}
 </style>
 <script type="importmap">
 {"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",

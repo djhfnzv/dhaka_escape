@@ -56,6 +56,154 @@ function plates(list) { // [[x,y,z,facing(+1/-1)]]
   return mergeGeometries(list.map(([x, y, z, f]) => new THREE.PlaneGeometry(0.52, 0.13).rotateY(f > 0 ? Math.PI / 2 : -Math.PI / 2).translate(x, y, z)));
 }
 
+// ------------------------------------------------------------------ sedan cabin (for the converted sedan)
+// A right-hand-drive compact's interior after a typical Toyota of the 2000s: grey dashboard with four vents and a
+// glovebox, centre stack with a lit screen, gauge cluster behind a three-spoke wheel on the right (+z), console with the
+// gear lever, light grey cloth seats (two in front, a bench for three), grey door cards with armrests, A-pillar trims,
+// headliner and visors. Car space: +x forward, y up, z sideways; seat cushions top out at y 0.46, the floor at 0.3.
+// Returns a Group: one vertex-coloured mesh (one draw call) plus the lit gauge cluster and screen.
+function cabinTexture(w, h, draw) { const c = document.createElement('canvas'); c.width = w; c.height = h; draw(c.getContext('2d'), w, h); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t; }
+export function sedanCabin() {
+  const parts = [], B = (w, h, d, x, y, z, hex, rx = 0, ry = 0, rz = 0) => parts.push(box(w, h, d, x, y, z, hex, rx, ry, rz));
+  const DASH = 0x6c6f74, DASH_TOP = 0x3c3e42, DARK = 0x1c1d1f, PLAST = 0x55585c, CARPET = 0x2c2e31, SEAT = 0x6f7278, SEAT_D = 0x5d6066, DOOR = 0x63666b, ROOF = 0xb3b0a8;
+  const roof = [], Rf = (w, h, d, x, y, z, hex) => roof.push(box(w, h, d, x, y, z, hex)); // the ceiling: lit evenly (it only gets light from below)
+  // floor, firewall, footwell sides
+  B(2.55, 0.03, 1.44, -0.3, 0.29, 0, CARPET); B(0.05, 0.5, 1.44, 1.1, 0.53, 0, CARPET);
+  for (const s of [-1, 1]) B(0.42, 0.42, 0.03, 0.86, 0.5, s * 0.715, 0x4b4e52);
+  for (const z of [0.37, -0.37]) B(0.55, 0.012, 0.42, 0.45, 0.308, z, 0x18191b); // floor mats
+  // dashboard: face, top pad, knee panel, glovebox, vents
+  B(0.06, 0.36, 1.44, 0.73, 0.8, 0, DASH); B(0.42, 0.06, 1.44, 0.93, 1.0, 0, DASH_TOP, 0, 0, -0.12);
+  B(0.3, 0.1, 1.44, 0.86, 0.6, 0, PLAST);
+  B(0.02, 0.15, 0.44, 0.695, 0.69, -0.37, 0x7a7d81); B(0.015, 0.015, 0.1, 0.684, 0.745, -0.37, DARK);
+  for (const z of [-0.62, -0.1, 0.1, 0.62]) { B(0.02, 0.075, 0.12, 0.694, 0.89, z, DARK); for (let k = -1; k <= 1; k++) B(0.022, 0.006, 0.11, 0.692, 0.89 + k * 0.022, z, 0x3a3b3e); }
+  // centre stack, climate controls, console, gear lever, armrest
+  B(0.05, 0.36, 0.27, 0.71, 0.72, 0, 0x2a2b2e); B(0.016, 0.035, 0.21, 0.684, 0.8, 0, 0x151617);
+  B(1.12, 0.24, 0.23, 0.12, 0.42, 0, 0x3a3c40); B(0.3, 0.08, 0.2, -0.3, 0.58, 0, 0x5f6266); B(0.14, 0.02, 0.1, 0.33, 0.545, 0, 0x151617);
+  B(0.02, 0.15, 0.02, 0.33, 0.62, 0, 0x202123); B(0.045, 0.045, 0.045, 0.33, 0.705, 0, 0x2b2b2d);
+  // instrument hood over the cluster (the dials are a lit plane, below)
+  B(0.18, 0.05, 0.44, 0.74, 1.115, 0.37, 0x2a2b2e); B(0.03, 0.16, 0.44, 0.755, 1.02, 0.37, 0x232426); // hood above the dash line, dials seen through the wheel
+  // steering column and wheel (three spokes and a hub), tilted toward the driver
+  const wheel = [new THREE.TorusGeometry(0.175, 0.024, 8, 28).rotateY(Math.PI / 2)];
+  wheel.push(new THREE.CylinderGeometry(0.06, 0.07, 0.06, 16).rotateZ(Math.PI / 2));
+  for (const a of [0, Math.PI, -Math.PI / 2]) wheel.push( // spokes at 3, 9 and 6 o'clock: the dials show above the hub
+   new THREE.BoxGeometry(0.02, 0.03, 0.15).translate(0, 0, 0.09).rotateX(-a));
+  for (const g of wheel) { g.rotateZ(-0.38); g.translate(0.5, 0.86, 0.37); parts.push(tint(g, 0x1d1d1f)); }
+  parts.push(tint(new THREE.CylinderGeometry(0.035, 0.04, 0.3, 10).rotateZ(Math.PI / 2 - 0.38).translate(0.64, 0.82, 0.37), 0x26272a));
+  // seats: cushion with side bolsters, backrest, headrest, base; front pair and the rear bench
+  const seat = (x, z, w, back, lean) => {
+    B(0.5, 0.13, w, x, 0.395, z, SEAT); for (const s of [-1, 1]) B(0.48, 0.05, 0.06, x, 0.48, z + s * (w / 2 - 0.03), SEAT_D);
+    B(0.11, back, w, x - 0.31, 0.46 + back / 2 - 0.01, z, SEAT, 0, 0, lean);
+    for (const s of [-1, 1]) B(0.12, back * 0.8, 0.06, x - 0.3, 0.46 + back * 0.42, z + s * (w / 2 - 0.03), SEAT_D, 0, 0, lean);
+  };
+  for (const z of [0.37, -0.37]) { seat(-0.15, z, 0.5, 0.64, 0.18); B(0.08, 0.17, 0.26, -0.57, 1.2, z, SEAT, 0, 0, 0.18); B(0.4, 0.09, 0.38, -0.15, 0.3, z, DARK); }
+  seat(-0.98, 0, 1.36, 0.58, 0.24); for (const z of [0.45, 0, -0.45]) B(0.08, 0.13, 0.24, -1.37, 1.08, z, SEAT, 0, 0, 0.24);
+  // doors: card, armrest, sill, inner handle; window switches on the driver's door
+  for (const s of [-1, 1]) {
+    B(2.15, 0.44, 0.04, -0.3, 0.57, s * 0.73, DOOR); B(0.55, 0.05, 0.09, -0.05, 0.72, s * 0.69, PLAST); B(0.45, 0.05, 0.08, -0.95, 0.72, s * 0.69, PLAST);
+    B(2.15, 0.05, 0.06, -0.3, 0.86, s * 0.715, 0x5b5e62); B(0.08, 0.025, 0.02, 0.18, 0.8, s * 0.705, 0x9a9da1);
+    // A-pillar trim, from the dash to the roof
+    const ax0 = 1.08, ay0 = 1.03, ax1 = 0.3, ay1 = 1.37, L = Math.hypot(ax1 - ax0, ay1 - ay0);
+    B(L, 0.06, 0.05, (ax0 + ax1) / 2, (ay0 + ay1) / 2, s * 0.665, 0x8d9095, 0, 0, Math.atan2(ay1 - ay0, ax1 - ax0) - Math.PI);
+  }
+  for (let k = 0; k < 4; k++) B(0.04, 0.012, 0.03, -0.02 + k * 0.05, 0.75, 0.665, DARK);
+  // headliner, sun visors, parcel shelf
+  Rf(1.3, 0.02, 1.36, -0.35, 1.37, 0, ROOF); for (const z of [0.35, -0.35]) Rf(0.17, 0.02, 0.36, 0.2, 1.345, z, 0x9c998f); B(0.28, 0.02, 1.3, -1.55, 0.98, 0, 0x2a2b2e);
+  const grp = new THREE.Group();
+  grp.add(new THREE.Mesh(merge(parts), new THREE.MeshLambertMaterial({ vertexColors: true, emissive: 0x0e0e0e })));
+  grp.add(new THREE.Mesh(merge(roof), new THREE.MeshBasicMaterial({ vertexColors: true })));
+  cabinLit(grp); return grp;
+}
+// the lit parts of either cabin: two dials (speed, revs) in the hood behind the wheel, and the centre screen
+let screenTex = null;
+// the dials: speed (0-180 km/h) and revs (0-8 x1000) with red needles; redrawn when the values move
+function drawGauges(c, w, h, kmh, rpm) {
+  c.fillStyle = '#0b0c0e'; c.fillRect(0, 0, w, h);
+  for (const [cx, frac, label, max, step] of [[70, Math.min(1, kmh / 180), 'km/h', 180, 20], [186, Math.min(1, rpm / 8000), 'x1000', 8, 1]]) {
+    c.strokeStyle = '#e8edf2'; c.lineWidth = 2; c.beginPath(); c.arc(cx, 54, 38, Math.PI * 0.75, Math.PI * 2.25); c.stroke();
+    c.fillStyle = '#e8edf2'; c.font = 'bold 8px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
+    for (let k = 0, n = max / step; k <= n; k++) {
+      const a = Math.PI * 0.75 + k / n * Math.PI * 1.5; c.lineWidth = 2; c.beginPath(); c.moveTo(cx + Math.cos(a) * 31, 54 + Math.sin(a) * 31); c.lineTo(cx + Math.cos(a) * 38, 54 + Math.sin(a) * 38); c.stroke();
+      if (k % (label === 'km/h' ? 2 : 1) === 0) c.fillText(String(k * step), cx + Math.cos(a) * 24, 54 + Math.sin(a) * 24);
+    }
+    if (label === 'x1000') { c.strokeStyle = '#d93a2b'; c.lineWidth = 3; c.beginPath(); c.arc(cx, 54, 36, Math.PI * 0.75 + Math.PI * 1.5 * 0.78, Math.PI * 2.25); c.stroke(); }
+    c.fillStyle = '#9aa3aa'; c.fillText(label, cx, 72);
+    const a = Math.PI * 0.75 + frac * Math.PI * 1.5;
+    c.strokeStyle = '#ff5a3c'; c.lineWidth = 3; c.beginPath(); c.moveTo(cx - Math.cos(a) * 6, 54 - Math.sin(a) * 6); c.lineTo(cx + Math.cos(a) * 33, 54 + Math.sin(a) * 33); c.stroke();
+    c.fillStyle = '#2a2b2e'; c.beginPath(); c.arc(cx, 54, 5, 0, 7); c.fill();
+  }
+  c.fillStyle = '#ff9d3c'; c.font = 'bold 12px monospace'; c.textAlign = 'center'; c.fillText(String(Math.round(kmh)), 128, 52);
+  c.fillStyle = '#3ad1c7'; c.fillRect(118, 20, 20, 6); c.fillStyle = '#f6b93b'; c.fillRect(118, 74, 20, 5);
+}
+// the lit parts of either cabin: the dials in the hood behind the wheel (grp.userData.setGauges(kmh, rpm)) and the screen
+function cabinLit(grp) {
+  if (!screenTex) screenTex = cabinTexture(128, 80, (c, w, h) => {
+    c.fillStyle = '#10223a'; c.fillRect(0, 0, w, h); const cols = ['#19a7a0', '#f6b93b', '#e8317a', '#3fa9e0', '#46b04a', '#7c5cff'];
+    for (let k = 0; k < 6; k++) { c.fillStyle = cols[k]; c.fillRect(8 + (k % 3) * 40, 14 + Math.floor(k / 3) * 32, 32, 24); }
+    c.fillStyle = '#e8edf2'; c.fillRect(8, 4, 60, 5);
+  });
+  const cv = document.createElement('canvas'); cv.width = 256; cv.height = 96; const cx = cv.getContext('2d');
+  drawGauges(cx, 256, 96, 0, 0); const gt = new THREE.CanvasTexture(cv); gt.colorSpace = THREE.SRGBColorSpace;
+  let shown = [0, 0];
+  grp.userData.setGauges = (kmh, rpm) => {
+    if (Math.abs(kmh - shown[0]) < 0.8 && Math.abs(rpm - shown[1]) < 120) return;
+    shown = [kmh, rpm]; drawGauges(cx, 256, 96, kmh, rpm); gt.needsUpdate = true;
+  };
+  const lit = (tex, w, h, x, y, z) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map: tex })); m.rotation.y = -Math.PI / 2; m.position.set(x, y, z); grp.add(m); };
+  lit(gt, 0.33, 0.112, 0.75, 1.003, 0.37); lit(screenTex, 0.17, 0.105, 0.672, 0.66, 0);
+}
+// the Blender-built cabin (tools/blender/make_sedan_cabin.py): returns a maker of cabin Groups, or null if missing
+export async function loadCabinGLB(url, loader) {
+  let gltf; try { gltf = await loader.loadAsync(url); } catch (e) { console.warn('sedan cabin GLB unavailable, using the built-in one', e); return null; }
+  gltf.scene.updateMatrixWorld(true);
+  const rgb = g => { const c = g.attributes.color; if (c && c.itemSize === 4) { const a = new Float32Array(c.count * 3); for (let i = 0; i < c.count; i++) { a[i * 3] = c.getX(i); a[i * 3 + 1] = c.getY(i); a[i * 3 + 2] = c.getZ(i); } g.setAttribute('color', new THREE.BufferAttribute(a, 3)); } return g; };
+  let geo = null, wheel = null;
+  gltf.scene.traverse(o => {
+    if (!o.isMesh) return;
+    if (o.name.startsWith('Wheel')) { const p = new THREE.Vector3(), q = new THREE.Quaternion(); o.matrixWorld.decompose(p, q, new THREE.Vector3()); wheel = { geo: rgb(o.geometry.clone()), p, q }; }
+    else if (!geo) geo = rgb(o.geometry.clone().applyMatrix4(o.matrixWorld));
+  });
+  if (!geo) return null;
+  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0, envMapIntensity: 0.12 });
+  return () => {
+    const g = new THREE.Group(), m = new THREE.Mesh(geo, mat); m.receiveShadow = true; g.add(m); cabinLit(g);
+    if (wheel) { // the steering wheel turns about its own axis (local x): grp.userData.steer(radians)
+      const pivot = new THREE.Object3D(); pivot.position.copy(wheel.p); pivot.quaternion.copy(wheel.q); g.add(pivot);
+      const w = new THREE.Mesh(wheel.geo, mat); pivot.add(w); g.userData.steer = a => { w.rotation.x = a; };
+    }
+    return g;
+  };
+}
+
+// ------------------------------------------------------------------ sedan from a GLB (tools/blender/convert_sedan.py)
+// The GLB holds Paint (white, recoloured per car), Trim, Glass, Head and Tail (COLOR_0 per face), in three.js axes (+x forward,
+// y up, wheels on y = 0); the scene extras give the wheels, lamps and plates. Returns the same shape as buildSedan(),
+// or null if the file is missing or not in that form (the game then keeps the procedural sedan).
+export async function loadSedanGLB(url, loader) {
+  let gltf; try { gltf = await loader.loadAsync(url); } catch (e) { console.warn('sedan GLB unavailable, using the built-in sedan', e); return null; }
+  const raw = gltf.scene.userData && gltf.scene.userData.dhaka_sedan, ex = typeof raw === 'string' ? JSON.parse(raw) : raw;
+  if (!ex || !ex.wheelPos) { console.warn('sedan GLB has no wheel data'); return null; }
+  gltf.scene.updateMatrixWorld(true);
+  const geo = {};
+  gltf.scene.traverse(o => {
+    if (!o.isMesh) return;
+    let g = o.geometry.clone().applyMatrix4(o.matrixWorld); if (g.index) g = g.toNonIndexed();
+    const n = g.attributes.position.count, col = new Float32Array(n * 3), src = g.attributes.color;
+    for (let i = 0; i < n; i++) { col[i * 3] = src ? src.getX(i) : 1; col[i * 3 + 1] = src ? src.getY(i) : 1; col[i * 3 + 2] = src ? src.getZ(i) : 1; }
+    for (const k of Object.keys(g.attributes)) if (k !== 'position' && k !== 'normal') g.deleteAttribute(k);
+    if (!g.attributes.normal) g.computeVertexNormals();
+    g.setAttribute('color', new THREE.BufferAttribute(col, 3)); geo[o.name] = g;
+  });
+  if (!geo.Paint || !geo.Trim) { console.warn('sedan GLB needs meshes Paint and Trim'); return null; }
+  const wheel = wheelGeo(ex.wheelR, ex.wheelW), wheelPos = ex.wheelPos;
+  // parked cars: one static mesh (glass and lamps in their own colours); a driven car draws glass and lamps apart
+  // (see-through glass, lamps that light up: main.js makeDriven)
+  return {
+    paint: geo.Paint, trim: geo.Trim, glass: geo.Glass || null, headLamp: geo.Head || null, tailLamp: geo.Tail || null,
+    trimStatic: merge([geo.Trim, geo.Glass, geo.Head, geo.Tail, ...placeWheels(wheel, wheelPos)]), wheel, wheelPos, steerWheels: 2,
+    plates: plates(ex.plates), lights: { head: ex.head, tail: ex.tail }, bounds: ex.bounds, fromGLB: true,
+  };
+}
+
 // ------------------------------------------------------------------ sedan (lofted body)
 const lt = (T, x) => { for (let i = 1; i < T.length; i++) if (x <= T[i][0]) { const [x0, y0] = T[i - 1], [x1, y1] = T[i]; return y0 + (y1 - y0) * (x - x0) / (x1 - x0); } return T[T.length - 1][1]; };
 export function buildSedan() {

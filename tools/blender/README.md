@@ -63,6 +63,26 @@ This writes `game/assets/characters/nishi_{nishi,chaya,petni,daanob}.glb` and `d
   - `daanob`: hulking and hunched, horns, heavy arms, red-brown. 1,454 triangles.
 - **Clips:** `Float` loops; `Attack` and `Death` (0.8 s, a dissolve) are one-shot. Petni also has `Wail` (a 2 s loop). Daanob's `Attack` is 1.5 s: a 0.8 s wind-up with the arms overhead, then the slam. The game lands the blow at 0.8 s.
 
+## Sedan (`convert_sedan.py`)
+
+The game's sedan body comes from a downloaded Blender model ("Compact Car (Generic)", Free3D), kept outside the repository in `data/asset_downloads/free3d_compact_car/`. The script keeps the visible car meshes, applies their modifiers with subdivision off, splits the triangles into `Paint` (the body, recoloured per car) and `Trim` (everything else, coloured from its materials), scales the car to 4.38 m, decimates it to about 3,600 triangles and writes `game/assets/vehicles/sedan.glb`. Wheel size and places, lamps and plates go in the scene extras; the game draws its own wheels there and sizes the physics wheels to match.
+
+```
+"C:\Program Files\Blender Foundation\Blender 5.3\blender.exe" -b --factory-startup --disable-autoexec "D:\gameBuild\data\asset_downloads\free3d_compact_car\unzipped\202009122216-2.blend" --python D:\gameBuild\tools\blender\convert_sedan.py
+```
+
+If the GLB is missing, the game falls back to the procedural sedan in `models.js`.
+
+## Sedan cabin (`make_sedan_cabin.py`)
+
+Builds the interior fitted to `sedan.glb` and writes `game/assets/vehicles/sedan_cabin.glb`: the cabin (one vertex-coloured mesh, about 14,200 triangles: a charcoal two-tone dashboard with a moulded binnacle, silver-ringed vents and the hazard switch between the centre vents) and the steering wheel as its own mesh, its node at the hub, which the game turns with the front wheels. The dials are drawn live (speed, revs). Its shell is the car body itself: the panels around the cabin are copied, pushed 2.5 cm inward and turned to face inside, then coloured by zone (headliner and pillars, sills, door cards, lower trim), so there are no gaps around the pillars, roof or doors. Inside it are a lofted, bevelled dashboard with vents, glovebox, centre stack and instrument hood; a three-spoke wheel on the right with column and stalks; pedals; a console with gear lever, handbrake and cupholders; cloth seats with bolsters and headrests (two in front, a bench for three); door armrests, handles and speakers; seat belts; visors, mirror and dome light. The game adds the lit dials and screen. Run it after `convert_sedan.py`:
+
+```
+"C:\Program Files\Blender Foundation\Blender 5.3\blender.exe" -b --factory-startup --python D:\gameBuild\tools\blender\make_sedan_cabin.py [-- --preview D:\path\cabin.png]
+```
+
+If the GLB is missing, the game uses the simpler built-in cabin (`sedanCabin` in `models.js`).
+
 ## Checking a GLB
 
 ```

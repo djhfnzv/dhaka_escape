@@ -52,7 +52,7 @@ const CODE_RE = /^[A-HJ-NP-Z2-9]{5}$/;
 const DAY_SECONDS = 600; // main.js: one in-game day = 10 real minutes
 const ANIM_RE = /^[A-Za-z_]{1,16}$/;
 const VEH_T_RE = /^[a-z_]{1,12}$/;
-const RIDE_RE = /^\d{1,10}:[0-3]$/; // passenger seat in a teammate's vehicle: 'driverId:seat'
+const RIDE_RE = /^\d{1,10}:[0-4]$/; // passenger seat in a teammate's vehicle: 'driverId:seat'
 const GIVE_ITEMS = new Set(['food', 'water', 'med', 'fuel', 'scrap']);
 const KEY_RE = /^[A-Za-z_][A-Za-z0-9_]{0,23}$/;
 const BAD_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
