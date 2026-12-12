@@ -49,7 +49,7 @@ export const fmtDist = m => m >= 1000 ? digits((m / 1000).toFixed(m >= 10000 ? 0
 /** Road class label [en, bn] for the chip, cards and search rows. */
 export function roadClassName(cls, flags = 0, deck = false) {
   if (cls === 7) return flags & 16 ? ['Steps', 'সিঁড়ি'] : deck ? ['Foot overbridge', 'ফুট ওভারব্রিজ'] : ['Footpath', 'পায়ে চলার পথ'];
-  if (cls === 8) return ['Under construction', 'নির্মাণাধীন রাস্তা'];
+  if (cls === 8) return deck ? ['Expressway', 'এক্সপ্রেসওয়ে'] : ['New road', 'নতুন রাস্তা']; // mapped as construction, open in the game
   if (cls === 0) return flags & 4 ? ['Expressway link', 'এক্সপ্রেসওয়ের সংযোগ'] : ['Expressway', 'এক্সপ্রেসওয়ে'];
   if (flags & 8) return ['Underpass', 'আন্ডারপাস'];
   if (deck) return flags & 4 ? ['Flyover link', 'ফ্লাইওভারের সংযোগ'] : ['Flyover', 'ফ্লাইওভার'];

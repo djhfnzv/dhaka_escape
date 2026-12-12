@@ -91,8 +91,8 @@ export function createGamepad({ onConnect, onDisconnect } = {}) {
     if (down(STD.DOWN)) tap('Digit3');
     if (down(STD.LEFT)) tap(ctx.inVehicle ? 'KeyR' : 'KeyV');
     if (down(STD.START)) ctx.pause();
-    if (ctx.inVehicle) { if (down(STD.RB)) tap('KeyH'); }
-    else {
+    hold('KeyH', ctx.inVehicle && b(STD.RB)); // the horn sounds while RB is held
+    if (!ctx.inVehicle) {
       const rt = val(STD.RT) > 0.5;
       if (down(STD.RB) || (rt && !rtWas)) ctx.swing();
       rtWas = rt;

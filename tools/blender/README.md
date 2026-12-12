@@ -28,6 +28,51 @@ Options go after `--`:
 
 A full run with previews takes about 45 s. At the end it prints a contract report from `check_glb.py`.
 
+## Realistic bodies (MPFB)
+
+The shipped `human_m.glb` and `human_f.glb` carry realistic MakeHuman bodies made with `make_mpfb_characters.py`, on top of
+the procedural characters above: it keeps their rig, all 42 clips, the clothing and the material names (so the game's
+character creator works unchanged) and swaps the body. An MPFB human (MPFB 2.0.18, the MakeHuman add-on for Blender, with
+the CC0 MakeHuman system assets: skin, low-poly eyes, eyebrows, eyelashes, short02 / long01 hair) is posed and stretched
+onto the game rig's rest pose, its weights are folded onto the 19 game bones, the body is decimated to about 7000
+triangles, and the skin under the fitted garments (shirt, kameez, pants, salwar) is drawn in under them and takes their
+weights, so nothing shows through when they move; the skin every top covers is removed, and the tops bend with the
+body's own weights around the shoulders (arms can rise without tearing). Loose garments are pushed out of the new skin;
+the orna and hijab lie over the kameez (its weights, the kameez drawn in under them); each hat is slid and scaled over
+the scalp, and a copy of the hair without what lies under it or pokes through (`HairShort_Tupi` etc.) is shown while it
+is worn; a hijab hides the hair. The lungi gets new tube-skirt weights (`closed_skirt`): the cloth over each leg follows that leg, the
+middle follows both, the back hem hangs from the shins and the front below the knee too, so it stays closed while walking
+(it used to part into a front and a back panel). A knee-length copy, `LungiShort`, is the lungi hitched up to run: `characters.js` shows it
+during Jog, Run, Sprint and RunBack (a closed ankle-length tube cannot hold a sprinting stride). The lungi's part under
+the shirt moves with the shirt, so the waistband does not show through when the body bends. The skin and
+hair textures carry their average colour in the scene extras (`skinAvg`, `hairAvg`): `characters.js` divides the
+chosen tone by it, so the tint lands on that tone.
+
+One-time setup (everything goes under `data/mpfb/`, which is not committed):
+
+```
+mkdir data\mpfb\dl
+rem MPFB from https://extensions.blender.org/add-ons/mpfb/  -> data\mpfb\dl\mpfb-2.0.18.zip
+rem MakeHuman system assets (CC0) from https://static.makehumancommunity.org/assets/assetpacks/makehuman_system_assets.html
+rem   -> data\mpfb\dl\makehuman_system_assets_cc0.zip
+set BLENDER_USER_RESOURCES=D:\gameBuild\data\mpfb\blender_res
+"C:\Program Files\Blender Foundation\Blender 5.3\blender.exe" -b --factory-startup --command extension install-file -r user_default -e D:\gameBuild\data\mpfb\dl\mpfb-2.0.18.zip
+rem unzip the asset pack into data\mpfb\blender_res\extensions\.user\user_default\mpfb\data
+```
+
+`BLENDER_USER_RESOURCES` keeps MPFB in a project-local Blender profile, so your own Blender settings are untouched.
+Build (the first run copies the procedural GLBs to `data/mpfb/src/` and builds from those; to rebuild from new
+procedural characters, run `make_characters.py` and delete `data/mpfb/src/`):
+
+```
+set BLENDER_USER_RESOURCES=D:\gameBuild\data\mpfb\blender_res
+"C:\Program Files\Blender Foundation\Blender 5.3\blender.exe" -b --python D:\gameBuild\tools\blender\make_mpfb_characters.py -- [--only m,f]
+```
+
+`preview_characters.py` renders a contact sheet of any character GLBs in chosen clips and frames (Workbench, front and
+side): `blender -b --factory-startup --python tools\blender\preview_characters.py -- out.png human_m.glb human_f.glb
+--poses Idle:0,Walk:8,Swing:9 [--outfit lungi|pants|saree|none] [--zoom 0.6 --cz 1.4]`.
+
 ## Stray dog (`make_dogs.py`)
 
 ```

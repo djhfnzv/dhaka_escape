@@ -10,7 +10,8 @@ centre stack, three-spoke wheel on the right, pedals, console with gear lever an
 and headrests (two in front, a bench for three), door armrests, handles and speakers, visors, mirror, seat belts,
 floor and parcel shelf. All shapes are bevelled and smoothed.
 
-GLB: mesh 'Cabin' (COLOR_0 per vertex) and mesh 'Wheel' (its node at the hub, spun about its local x by the game);
+GLB: mesh 'Cabin' (COLOR_0 per vertex), mesh 'Wheel' (its node at the hub, spun about its local x by the game) and
+'WheelPad' (the horn pad with its symbol, same pivot: the game turns it with the wheel and presses it in);
 the game adds the lit dials and screen (models.js).
 Axes in the GLB (three.js): +x forward, y up, z sideways, the driver's side at +z. About 20k triangles.
 """
@@ -135,23 +136,24 @@ bpy.ops.mesh.primitive_uv_sphere_add(radius=1, segments=32, ring_count=16); dome
 bm = bmesh.new(); bm.from_mesh(dome.data)
 bmesh.ops.delete(bm, geom=[v for v in bm.verts if v.co.z < -0.02], context='VERTS'); bm.to_mesh(dome.data); bm.free()
 dome.scale = (0.115, 0.245, 0.075); bpy.ops.object.transform_apply(scale=True)    # Blender x = forward, y = side, z = up
-dome.location = B(0.83, 1.062, 0.37)
+dome.location = B(0.77, 1.062, 0.37)
 sol = dome.modifiers.new('sol', 'SOLIDIFY'); sol.thickness = 0.012
 finish(dome, TOP)
-finish(cube('Recess', (0.05, 0.125, 0.42), (0.78, 1.0, 0.37)), RECESS, bevel=0.015, seg=2)
+finish(cube('Recess', (0.045, 0.13, 0.42), (0.708, 0.976, 0.37)), RECESS, bevel=0.015, seg=2)  # a pod in front of the dash face, seen through the wheel
 
 # ---------------------------------------------------------------- steering: column, wheel (rim, hub, three spokes), stalks
-WC, TILT = (0.52, 0.775, 0.37), math.radians(26)   # wheel centre; leaning back toward the driver
+WC, TILT = (0.52, 0.94, 0.37), math.radians(26)   # the dials show through the upper opening, between rim and pad   # wheel centre; leaning back toward the driver
 # the wheel is its own object (rim, hub, three spokes) so the game can turn it: built round the origin with its axis along
 # three.js x, then placed by the object's transform (the game spins it about that local x axis)
-bpy.ops.mesh.primitive_torus_add(major_radius=0.178, minor_radius=0.023, major_segments=48, minor_segments=12)
+bpy.ops.mesh.primitive_torus_add(major_radius=0.185, minor_radius=0.027, major_segments=56, minor_segments=14)
 rim = bpy.context.object; rim.rotation_euler = (0, math.pi / 2, 0); bpy.ops.object.transform_apply(rotation=True)
-hub = cyl('Hub', 0.072, 0.07, (0, 0, 0), 'x', 24); spokes = []
-for a in (0, math.pi, -math.pi / 2):   # 3, 9 and 6 o'clock: the dials show above the hub
-    sp = cube('Spoke', (0.02, 0.045, 0.125), (0, 0, 0)); sp.location = B(0, math.sin(a) * 0.105, math.cos(a) * 0.105)
+hub = cyl('Hub', 0.06, 0.05, (0.012, 0, 0), 'x', 24); spokes = []
+# a modern wheel: side spokes at 3 and 9 o'clock and a wide lower V (about 5 and 7 o'clock), the dials above the pad
+for a, L, Wd in ((0, 0.13, 0.05), (math.pi, 0.13, 0.05), (-math.pi / 2 - 0.62, 0.135, 0.07), (-math.pi / 2 + 0.62, 0.135, 0.07)):
+    sp = cube('Spoke', (0.024, Wd, L), (0, 0, 0)); sp.location = B(0.008, math.sin(a) * 0.115, math.cos(a) * 0.115)
     sp.rotation_euler = (a, 0, 0); spokes.append(sp)
 wparts = []
-for ob, hexc, bv in [(rim, 0x18181a, 0), (hub, 0x202123, 0.015)] + [(sp, 0x2a2b2e, 0.01) for sp in spokes]:
+for ob, hexc, bv in [(rim, 0x1b1c1e, 0), (hub, 0x202123, 0.012)] + [(sp, 0x2c2d30, 0.014) for sp in spokes]:
     bpy.ops.object.select_all(action='DESELECT'); ob.select_set(True); bpy.context.view_layer.objects.active = ob
     bpy.ops.object.transform_apply(location=True, rotation=True)
     finish(ob, hexc, bevel=bv, seg=3); parts.remove(ob); wparts.append(ob)
@@ -159,9 +161,17 @@ bpy.ops.object.select_all(action='DESELECT')
 for ob in wparts: ob.select_set(True)
 bpy.context.view_layer.objects.active = wparts[0]; bpy.ops.object.join(); wheelObj = bpy.context.object; wheelObj.name = 'Wheel'
 wheelObj.location = B(*WC); wheelObj.rotation_euler = (0, TILT, 0)   # Blender Y = three.js -z: the top leans toward the dash
+# the horn pad (the airbag cover) with a horn symbol: its own object, on the same pivot, so the game can press it in
+pad = cube('Pad', (0.05, 0.125, 0.19), (-0.012, -0.02, 0)); finish(pad, 0x26272a, bevel=0.033, seg=4); parts.remove(pad)
+bell = cyl('HornBell', 0.013, 0.03, (-0.04, -0.02, 0.006), 'z', 14, r2=0.004); finish(bell, 0x7d8085); parts.remove(bell)
+tube = cube('HornTube', (0.006, 0.007, 0.024), (-0.04, -0.02, -0.02)); finish(tube, 0x7d8085); parts.remove(tube)
+bpy.ops.object.select_all(action='DESELECT')
+for ob in (pad, bell, tube): ob.select_set(True)
+bpy.context.view_layer.objects.active = pad; bpy.ops.object.join(); padObj = bpy.context.object; padObj.name = 'WheelPad'
+padObj.location = B(*WC); padObj.rotation_euler = (0, TILT, 0)
 col = cyl('Column', 0.04, 0.32, (0, 0, 0), 'x', 16, r2=0.05)
-col.data.transform(Matrix.Rotation(TILT, 4, 'Y')); col.data.transform(Matrix.Translation(B(0.67, 0.72, 0.37))); finish(col, 0x26272a)
-for k in (-1, 1): finish(cube('Stalk', (0.12, 0.014, 0.014), (0.62, 0.765, 0.37 + k * 0.07), (0, 0, -0.3)), 0x202123)
+col.data.transform(Matrix.Rotation(TILT, 4, 'Y')); col.data.transform(Matrix.Translation(B(0.67, 0.885, 0.37))); finish(col, 0x26272a)
+for k in (-1, 1): finish(cube('Stalk', (0.12, 0.014, 0.014), (0.62, 0.93, 0.37 + k * 0.07), (0, 0, -0.3)), 0x202123)
 for i, z in enumerate((0.27, 0.37, 0.47)):   # pedals
     finish(cube('Pedal', (0.02, 0.07 if i else 0.09, 0.06 if i else 0.09), (0.98, 0.42, z), (0, 0, 0.5)), 0x303134, bevel=0.005)
 
@@ -214,7 +224,7 @@ for o in parts: o.select_set(True)
 bpy.context.view_layer.objects.active = parts[0]; bpy.ops.object.join(); cab = bpy.context.object; cab.name = 'Cabin'
 print('cabin triangles', sum(len(p.vertices) - 2 for p in cab.data.polygons))
 cab.matrix_world = Matrix.Identity(4)
-bpy.ops.object.select_all(action='DESELECT'); cab.select_set(True); wheelObj.select_set(True)
+bpy.ops.object.select_all(action='DESELECT'); cab.select_set(True); wheelObj.select_set(True); padObj.select_set(True)
 bpy.ops.export_scene.gltf(filepath=OUT, export_format='GLB', use_selection=True, export_yup=True, export_apply=True, export_materials='NONE',
                           export_vertex_color='ACTIVE', export_normals=True)
 print('wrote', OUT)

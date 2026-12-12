@@ -64,7 +64,7 @@ const BTN = [
   ['use', 'E', 'Use', 'ব্যবহার', 'w-foot w-veh', 'right:112px;bottom:80px', 'tap', 'KeyE'],
   ['veh', 'F', 'Vehicle', 'গাড়ি', 'w-foot w-veh w-ride', 'right:178px;bottom:40px', 'tap', 'KeyF'],
   ['hb', '⛔', 'Brake', 'হ্যান্ডব্রেক', 'w-veh', 'right:20px;bottom:20px', 'hold', 'Space', 'big'],
-  ['horn', '📯', 'Horn', 'হর্ন', 'w-veh', 'right:30px;bottom:112px', 'tap', 'KeyH'],
+  ['horn', '📯', 'Horn', 'হর্ন', 'w-veh', 'right:30px;bottom:112px', 'hold', 'KeyH'],
   ['menu', '☰', 'Menu', 'মেনু', 'w-foot w-veh w-ride', 'right:10px;top:136px', 'tap', 'menu', 'sm'],
   ['talk', '🎙', 'Talk', 'কথা', 'w-foot w-veh w-ride w-coop', 'right:58px;top:136px', 'hold', 'KeyB', 'sm'],
   ['map', '🗺', 'Map', 'ম্যাপ', 'w-foot w-veh w-ride', 'menu', 'tap', 'KeyM'],
@@ -75,6 +75,7 @@ const BTN = [
   ['con', '⌨', 'goto', 'goto', 'w-foot w-veh w-ride', 'menu', 'tap', 'Backquote'],
   ['chat', '💬', 'Chat', 'চ্যাট', 'w-foot w-veh w-ride w-coop', 'menu', 'tap', 'Enter'],
   ['give', '🎁', 'Give', 'দিন', 'w-foot w-ride w-coop', 'menu', 'tap', 'KeyY'],
+  ['mute', '🔇', 'Mute', 'শব্দ', 'w-foot w-veh w-ride', 'menu', 'tap', 'KeyU'],
   ['full', '⛶', 'Full', 'পূর্ণ', 'w-foot w-veh w-ride', 'menu', 'tap', 'full'],
   ['pause', '⏸', 'Pause', 'বিরতি', 'w-foot w-veh w-ride', 'menu', 'tap', 'pause'],
 ];

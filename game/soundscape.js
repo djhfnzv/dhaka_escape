@@ -8,8 +8,15 @@
 // The tune: a tanpura drone with a bansuri melody in a Bhairavi-like scale; sparse and hopeful by day, low and slow
 // at night, with long silences between phrases. N toggles it.
 //
-// const sc = createSoundscape({ getAC, playSnd, SND });
+// const sc = createSoundscape({ getAC, playSnd, SND, getOut });   getOut() -> { amb, music } mixer buses (else the speakers)
 // sc.update(dt, { day, rain, playerName, nishiDir: {x, z} | null (unit vector to the nearest lurking Nishi), onCall(text) })
+//   threat: 0..1 how close the nearest Nishi is (0 = none near, 1 = on top of you), threatPan: -1..1 where it is;
+//   drives the Nishi score (below). sc.stinger(): a sharp hit when one lunges (rate-limited).
+//
+// The Nishi score: a horror cue that rises with the threat, on the music bus. A low breathing drone first; then a
+// dissonant cluster (D, E-flat, A-flat: a minor second and a tritone) wavering in and out, and glassy gliding tones that
+// ring in a cave of reverb; closer still a heartbeat that quickens from 60 to 130 a minute; when one lunges, a stinger.
+// The tanpura tune steps aside while it plays.
 // sc.setMusic(on), sc.music
 
 const SCALE = [0, 1, 3, 5, 7, 8, 10]; // Sa re(komal) ga(komal) ma Pa dha(komal) ni(komal)
@@ -34,18 +41,20 @@ function toLatin(name) {
   return out.replace(/(^|\s)\S/g, m => m.toUpperCase());
 }
 
-export function createSoundscape({ getAC, playSnd, SND }) {
+export function createSoundscape({ getAC, playSnd, SND, getOut = () => null }) {
   let ready = false, AC = null, master, musicBus, windGain, windBP, noiseBuf;
   let music = true;
   try { music = localStorage.getItem('nishiMusic') !== '0'; } catch { /* default on */ }
   const T = { phrase: 6, tanpura: 0, day: 30, night: 20, call: 50, gust: 0 };
   let tanStep = 0, callSeries = 0, callX = 0, callZ = 0;
+  let score = null, threat = 0, lastStinger = -99;
   const rnd = (a, b) => a + Math.random() * (b - a);
 
   function init() {
     AC = getAC(); if (!AC) return false;
-    master = AC.createGain(); master.gain.value = 1; master.connect(AC.destination);
-    musicBus = AC.createGain(); musicBus.gain.value = music ? 1 : 0; musicBus.connect(master);
+    const out = getOut();
+    master = AC.createGain(); master.gain.value = 1; master.connect(out ? out.amb : AC.destination);
+    musicBus = AC.createGain(); musicBus.gain.value = music ? 1 : 0; musicBus.connect(out ? out.music : master);
     const n = AC.sampleRate * 3; noiseBuf = AC.createBuffer(1, n, AC.sampleRate); const d = noiseBuf.getChannelData(0);
     let last = 0; for (let i = 0; i < n; i++) { last = (last + 0.02 * (Math.random() * 2 - 1)) / 1.02; d[i] = last * 3.5; } // brown noise
     const src = AC.createBufferSource(); src.buffer = noiseBuf; src.loop = true;
@@ -144,6 +153,82 @@ export function createSoundscape({ getAC, playSnd, SND }) {
     onCall?.(name);
   }
 
+  // ---- the Nishi score
+  function initScore() {
+    const t = AC.currentTime, out = AC.createGain(); out.gain.value = 1; out.connect(musicBus);
+    // a cave: a generated 3.5 s impulse (decaying noise, darker as it fades)
+    const len = AC.sampleRate * 3.5 | 0, ir = AC.createBuffer(2, len, AC.sampleRate);
+    for (let c = 0; c < 2; c++) { const d = ir.getChannelData(c); let lp = 0; for (let i = 0; i < len; i++) { const k = i / len; lp += (Math.random() * 2 - 1 - lp) * (0.5 - 0.42 * k); d[i] = lp * Math.pow(1 - k, 2.2); } }
+    const verb = AC.createConvolver(); verb.buffer = ir; const wet = AC.createGain(); wet.gain.value = 0.9; verb.connect(wet); wet.connect(out);
+    // drone: D1 and a beating neighbour through a breathing low-pass
+    const dA = AC.createOscillator(), dB = AC.createOscillator(), dF = AC.createBiquadFilter(), dG = AC.createGain(), br = AC.createOscillator(), brG = AC.createGain();
+    dA.type = dB.type = 'sawtooth'; dA.frequency.value = 36.7; dB.frequency.value = 37.25; dF.type = 'lowpass'; dF.frequency.value = 120; dF.Q.value = 4;
+    br.frequency.value = 0.11; brG.gain.value = 70; br.connect(brG); brG.connect(dF.frequency);
+    dA.connect(dF); dB.connect(dF); dF.connect(dG); dG.gain.value = 0; dG.connect(out); dG.connect(verb);
+    // cluster: D3, E-flat 3, A-flat 3, each swelling at its own slow rate
+    const cG = AC.createGain(); cG.gain.value = 0; const cF = AC.createBiquadFilter(); cF.type = 'bandpass'; cF.frequency.value = 600; cF.Q.value = 0.8; cF.connect(cG); cG.connect(out); cG.connect(verb);
+    const sweep = AC.createOscillator(), swG = AC.createGain(); sweep.frequency.value = 0.05; swG.gain.value = 380; sweep.connect(swG); swG.connect(cF.frequency); sweep.start(t);
+    for (const [f, r] of [[146.83, 0.13], [155.56, 0.19], [207.65, 0.08], [311.13, 0.23]]) {
+      const o = AC.createOscillator(), g = AC.createGain(), l = AC.createOscillator(), lg = AC.createGain();
+      o.type = 'triangle'; o.frequency.value = f; o.detune.value = (Math.random() - 0.5) * 14; l.frequency.value = r; lg.gain.value = 0.5; g.gain.value = 0.5;
+      l.connect(lg); lg.connect(g.gain); o.connect(g); g.connect(cF); o.start(t); l.start(t);
+    }
+    dA.start(t); dB.start(t); br.start(t);
+    score = { out, verb, dG, cG, cF, nextBeat: 0, nextGlass: 2, nextWhoosh: 6 };
+  }
+  // one heartbeat: lub-dub, a felt thump more than a sound
+  function beat(t, vol) {
+    for (const [dt, k] of [[0, 1], [0.17, 0.7]]) {
+      const o = AC.createOscillator(), g = AC.createGain(); o.type = 'sine';
+      o.frequency.setValueAtTime(62, t + dt); o.frequency.exponentialRampToValueAtTime(34, t + dt + 0.16);
+      o.connect(g); g.connect(score.out); env(g, t + dt, 0.012, 0.03, 0.18, vol * k); o.start(t + dt); o.stop(t + dt + 0.3);
+    }
+  }
+  // a glassy glide: a sine sliding between two dissonant pitches, with a slow vibrato, ringing in the reverb
+  function glass(vol, pan) {
+    const t = AC.currentTime + 0.05, o = AC.createOscillator(), vib = AC.createOscillator(), vg = AC.createGain(), g = AC.createGain(), p = panner(pan);
+    const base = [587.3, 622.3, 830.6, 932.3, 1244.5][Math.random() * 5 | 0], dur = rnd(2.5, 5);
+    o.type = 'sine'; o.frequency.setValueAtTime(base, t); o.frequency.exponentialRampToValueAtTime(base * (Math.random() < 0.5 ? 0.94 : 1.06), t + dur);
+    vib.frequency.value = rnd(4, 7); vg.gain.value = base * 0.006; vib.connect(vg); vg.connect(o.frequency);
+    o.connect(g); g.connect(p); p.connect(score.verb); p.connect(score.out);
+    env(g, t, dur * 0.4, dur * 0.2, dur * 0.5, vol); o.start(t); vib.start(t); o.stop(t + dur * 1.2); vib.stop(t + dur * 1.2);
+  }
+  // a breath drawn in: noise swelling through a rising band
+  function whoosh(vol, pan) {
+    const t = AC.currentTime + 0.05, s = AC.createBufferSource(), f = AC.createBiquadFilter(), g = AC.createGain(), p = panner(pan), d = rnd(1.4, 2.4);
+    s.buffer = noiseBuf; f.type = 'bandpass'; f.Q.value = 3; f.frequency.setValueAtTime(300, t); f.frequency.exponentialRampToValueAtTime(2400, t + d);
+    s.connect(f); f.connect(g); g.connect(p); p.connect(score.verb); p.connect(score.out);
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + d * 0.92); g.gain.exponentialRampToValueAtTime(0.0001, t + d + 0.12);
+    s.start(t, Math.random()); s.stop(t + d + 0.2);
+  }
+  // the stinger: a dissonant stab with a falling sub and a burst of air
+  function stinger() {
+    if (!ready || !score || AC.currentTime - lastStinger < 10) return;
+    lastStinger = AC.currentTime; const t = AC.currentTime + 0.02;
+    for (const f of [73.4, 77.8, 110, 155.6, 233.1, 466.2]) {
+      const o = AC.createOscillator(), g = AC.createGain(); o.type = 'sawtooth'; o.frequency.setValueAtTime(f, t); o.frequency.exponentialRampToValueAtTime(f * 0.97, t + 1.6);
+      o.connect(g); g.connect(score.out); g.connect(score.verb); env(g, t, 0.008, 0.08, 1.5, 0.035); o.start(t); o.stop(t + 1.8);
+    }
+    const sub = AC.createOscillator(), sg = AC.createGain(); sub.type = 'sine'; sub.frequency.setValueAtTime(80, t); sub.frequency.exponentialRampToValueAtTime(28, t + 1.2);
+    sub.connect(sg); sg.connect(score.out); env(sg, t, 0.005, 0.1, 1.1, 0.22); sub.start(t); sub.stop(t + 1.4);
+    const n = AC.createBufferSource(), nf = AC.createBiquadFilter(), ng = AC.createGain(); n.buffer = noiseBuf; nf.type = 'highpass'; nf.frequency.value = 900;
+    n.connect(nf); nf.connect(ng); ng.connect(score.verb); env(ng, t, 0.005, 0.05, 0.6, 0.12); n.start(t); n.stop(t + 0.8);
+  }
+  function updateScore(dt, s) {
+    const want = Math.max(0, Math.min(1, s.threat || 0));
+    threat += (want - threat) * Math.min(1, dt * (want > threat ? 1.2 : 0.35)); // swells in fast, lingers going out
+    if (threat < 0.01 && !score) return;
+    if (!score) initScore();
+    const t = AC.currentTime, k = threat;
+    score.dG.gain.setTargetAtTime(0.08 * Math.pow(k, 0.6), t, 0.3);
+    score.cG.gain.setTargetAtTime(0.035 * Math.max(0, (k - 0.2) / 0.8) ** 1.3, t, 0.4);
+    if (k > 0.35 && (score.nextBeat -= dt) <= 0) { // the heartbeat, quickening
+      const bpm = 60 + 70 * (k - 0.35) / 0.65; score.nextBeat = 60 / bpm; beat(t + 0.02, 0.1 + 0.14 * k);
+    }
+    if (k > 0.15 && (score.nextGlass -= dt) <= 0) { score.nextGlass = rnd(2.5, 6) / (0.5 + k); glass(0.012 + 0.02 * k, (s.threatPan || 0) * 0.7 + rnd(-0.3, 0.3)); }
+    if (k > 0.5 && (score.nextWhoosh -= dt) <= 0) { score.nextWhoosh = rnd(5, 11); whoosh(0.03 + 0.04 * k, s.threatPan || 0); }
+  }
+
   function update(dt, s) {
     if (!ready && !init()) return;
     const day = s.day, night = day < 0.15, rainy = 1 - Math.min(0.8, s.rain);
@@ -153,22 +238,24 @@ export function createSoundscape({ getAC, playSnd, SND }) {
       windGain.gain.cancelScheduledValues(t); windGain.gain.setTargetAtTime(base * rainy * rnd(0.5, 1.6), t, rnd(0.8, 2.5));
       windBP.frequency.setTargetAtTime(night ? rnd(220, 380) : rnd(350, 650), t, 1.5);
     }
+    if (music) updateScore(dt, s);
+    const hush = threat > 0.15; // the tune steps aside for the Nishi score
     // the tune
-    if (music && (T.phrase -= dt) <= 0) {
+    if (music && !hush && (T.phrase -= dt) <= 0) {
       const len = s.rain > 0.7 ? 0 : playPhrase(!night);
       T.phrase = len + (night ? rnd(14, 30) : rnd(10, 24));
     }
-    if (music && (T.tanpura -= dt) <= 0) { // Pa Sa Sa Sa(low), round and round, quieter at night
+    if (music && !hush && (T.tanpura -= dt) <= 0) { // Pa Sa Sa Sa(low), round and round, quieter at night
       const f = [SA * 1.5 / 2, SA, SA, SA / 2][tanStep++ % 4]; pluck(f, AC.currentTime + 0.02, (night ? 0.018 : 0.022) * rainy); T.tanpura = night ? 1.6 : 1.25;
     }
     // day: a vacant city, and the few who are left
     if (!night && (T.day -= dt) <= 0) {
       T.day = rnd(25, 60) / Math.max(0.3, day);
       const r = Math.random(), pan = rnd(-0.9, 0.9);
-      if (r < 0.3) playSnd('bell_rickshaw', 0.025 * rainy, rnd(0.85, 1));
+      if (r < 0.3) playSnd('bell_rickshaw', 0.025 * rainy, rnd(0.85, 1), 0, 'amb');
       else if (r < 0.5) clank(pan, 0.012 * rainy);
-      else if (r < 0.65) playSnd('dog_bark', 0.03 * rainy, rnd(0.8, 0.95));
-      else if (r < 0.75) playSnd('horn_beep', 0.012 * rainy, rnd(0.9, 1));
+      else if (r < 0.65) playSnd('dog_bark', 0.03 * rainy, rnd(0.8, 0.95), 0, 'amb');
+      else if (r < 0.75) playSnd('horn_beep', 0.012 * rainy, rnd(0.9, 1), 0, 'amb');
       else creak(pan, 0.01 * rainy);
     }
     // night: a different place
@@ -192,5 +279,5 @@ export function createSoundscape({ getAC, playSnd, SND }) {
     if (musicBus) musicBus.gain.setTargetAtTime(on ? 1 : 0, AC.currentTime, 0.3);
   }
 
-  return { update, setMusic, get music() { return music; } };
+  return { update, setMusic, stinger, get music() { return music; }, get threat() { return threat; } };
 }

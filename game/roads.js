@@ -573,6 +573,54 @@ function* resolveClashes(L, log) { // a generator, so createRoadsAsync can breat
     for (const [i, P, H] of moved) { L[i].P = P; L[i].H = H; }
     return after.every(c => c.sev <= 0.15 || (key(c) !== key(pr) && before.has(key(c)) && c.sev <= before.get(key(c)) + 0.15));
   };
+  // steps: OSM joins decks of different layers end to end (the Elevated Expressway's 7 m pieces onto its 20.5 m
+  // spans, flyover arms onto a higher level), each drawn at its own level, so the road ends in a cliff. The road that
+  // ends there eases to the other's height (7 %, else 12 %) over its own length, lifting the lower first
+  {
+    const steps = [];
+    for (const [k, lst] of keyAll) {
+      if (lst.length < 2) continue;
+      const at = [];
+      for (const i of lst) { const R = L[i]; if (!R || !R.H || R.cls === 7) continue; const P = R.P, n = P.length / 2; for (let j = 0; j < n; j++) if (vk(P[2 * j], P[2 * j + 1]) === k) { at.push({ i, j, h: R.H[j], end: j === 0 || j === n - 1 }); break; } }
+      if (at.length < 2) continue;
+      for (const e of at) {
+        if (!e.end || e.h < 0.3 || at.some(o => o !== e && Math.abs(o.h - e.h) < 1)) continue;
+        const o = at.filter(q => q !== e && q.h > 0.3).sort((a, b) => Math.abs(a.h - e.h) - Math.abs(b.h - e.h))[0]; if (!o) continue;
+        steps.push({ e, o });
+      }
+    }
+    let stitched = 0, failed = 0; const seen = new Set(), why = { ease: 0, clash: 0 };
+    // lifts first, the biggest steps first (an end-to-end pair appears twice: whichever moves first settles both)
+    steps.sort((a, b) => (a.e.h < a.o.h ? 0 : 1) - (b.e.h < b.o.h ? 0 : 1) || Math.abs(b.o.h - b.e.h) - Math.abs(a.o.h - a.e.h));
+    for (const { e, o } of steps) {
+      yield;
+      const R = L[e.i]; if (!R || !L[o.i]) continue;
+      // (an earlier ease may have resampled it: take its end again)
+      const P = R.P, n = P.length / 2, j = e.j === 0 ? 0 : n - 1, xe = P[2 * j], ze = P[2 * j + 1];
+      const he = R.H[j], ho = heightOfAt(o.i, xe, ze); if (Math.abs(he - ho) < 1 || ho < 0.3) continue; // already settled
+      const key = vk(xe, ze); if (seen.has(key + ':' + e.i)) continue; seen.add(key + ':' + e.i);
+      const ms = [{ s: j === 0 ? 0 : arcOf(P, n - 2, 1) }], dir = ho > he ? 1 : -1;
+      let ok = false;
+      // kept only if it adds no clash (a lifted ramp must not rise into a deck above it)
+      for (const g of [0.07, 0.12, 0.18]) { const m = ease(e.i, o.i, ms, ho, dir, g, 6); if (!m) { why.ease++; continue; } if (clean(m, { a: -1, b: -1 })) { ok = true; break; } why.clash++; revert(m); }
+      // two ends that cannot meet either way: both ease to the middle height
+      if (!ok && o.end) {
+        const RO = L[o.i], no = RO.P.length / 2, jo = o.j === 0 ? 0 : no - 1;
+        if (vk(RO.P[2 * jo], RO.P[2 * jo + 1]) === key) {
+          const mid = (he + ho) / 2, mso = [{ s: jo === 0 ? 0 : arcOf(RO.P, no - 2, 1) }];
+          for (const g of [0.07, 0.12, 0.18]) {
+            const m1 = ease(e.i, o.i, ms, mid, mid > he ? 1 : -1, g, 6); if (!m1) continue;
+            const m2 = ease(o.i, e.i, mso, mid, mid > ho ? 1 : -1, g, 6); if (!m2) { revert(m1); continue; }
+            const both = { keys: [...new Set([...m1.keys, ...m2.keys])], saved: new Map([...m2.saved, ...m1.saved]), box: [Math.min(m1.box[0], m2.box[0]), Math.max(m1.box[1], m2.box[1]), Math.min(m1.box[2], m2.box[2]), Math.max(m1.box[3], m2.box[3])] };
+            if (clean(both, { a: -1, b: -1 })) { ok = true; break; }
+            revert(m2); revert(m1);
+          }
+        }
+      }
+      if (ok) stitched++; else failed++;
+    }
+    log.stitch = { found: steps.length, stitched, failed, why };
+  }
   let pairs = null, again = true; const tried = new Set(), changed = new Set();
   for (let round = 0; ; round++) {
     // first round: everything; later rounds: keep untouched pairs and re-check only what moved or was cut

@@ -599,7 +599,7 @@ export function createNet({ now = () => (globalThis.performance ? performance.no
 // own connection signalled with `rtc` messages through the room. The microphone is asked for only on enable().
 // Remote audio: MediaStreamSource -> analyser (speaking level) -> gain (mute) -> PannerNode at the player -> speakers,
 // on the game's AudioContext; the AudioListener follows the camera (update()).
-export function createVoice({ net, getAC, getPos, onStatus = () => {}, onChange = () => {}, iceServers = ICE_SERVERS, RTC = globalThis.RTCPeerConnection } = {}) {
+export function createVoice({ net, getAC, getPos, onStatus = () => {}, onChange = () => {}, iceServers = ICE_SERVERS, RTC = globalThis.RTCPeerConnection, getOut = () => null } = {}) {
   const peers = new Map();  // player id -> { pc?, neg?, link?, sender?, stream?, nodes?, el?, level, muted }
   const muted = new Set();
   let local = null, track = null, openMic = false, ptt = false, enabling = null, localAn = null, localLevel = 0, buf = null;
@@ -700,7 +700,7 @@ export function createVoice({ net, getAC, getPos, onStatus = () => {}, onChange 
       const src = AC.createMediaStreamSource(p.stream), an = AC.createAnalyser(), gain = AC.createGain(), pan = AC.createPanner();
       an.fftSize = 512; gain.gain.value = muted.has(p.id) ? 0 : 1;
       pan.panningModel = 'HRTF'; pan.distanceModel = 'inverse'; pan.refDistance = 4; pan.maxDistance = 120; pan.rolloffFactor = 1.1;
-      src.connect(an); src.connect(gain); gain.connect(pan); pan.connect(AC.destination);
+      src.connect(an); src.connect(gain); gain.connect(pan); pan.connect(getOut() || AC.destination); // (the mixer's voice bus)
       p.nodes = { src, an, gain, pan }; onChange();
     } catch (e) { console.warn('[voice] audio graph', e); }
   }

@@ -77,7 +77,7 @@ export function loadRapier(url = RAPIER_URL) {
   return rapierP;
 }
 
-const H = 1 / 60, CS = 125, D2R = Math.PI / 180;
+const H = 1 / 60, CS = 125, D2R = Math.PI / 180, SPLIT = 40; // SPLIT: longest deck / parapet piece filed in one cell (m)
 // collision groups: (membership << 16) | filter
 export const GROUPS = { STATIC: 1, VEH: 2, PARKED: 4, PROP: 8, CHAR: 16, QUERY: 32 };
 const { STATIC, VEH, PARKED, PROP, CHAR, QUERY } = GROUPS;
@@ -221,8 +221,16 @@ export async function createPhysics({ THREE = null, roads = null, gravity = -14,
       for (let k = 0; k < n - 1; k++) {
         const ha = +Hh[k] || 0, hb = +Hh[k + 1] || 0; if (Math.max(ha, hb) < 0.05) continue;
         const ax = P[2 * k], az = P[2 * k + 1], bx = P[2 * k + 2], bz = P[2 * k + 3];
-        put((ax + bx) / 2, (az + bz) / 2, T_DECK << 24 | ds.length / 12);
-        ds.push(ax, az, bx, bz, ha, hb, mx[k], mz[k], mx[k + 1], mz[k + 1], th, fb ? 1 : 0);
+        // long segments (the expressway has spans of 700 m between vertices) in pieces of at most SPLIT m, each filed in
+        // the cell of its own middle: filed whole, a span was solid only while the cell of its midpoint was streamed in,
+        // and a car arriving from one end drove onto a deck that was drawn but not there
+        const m = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az) / SPLIT));
+        for (let q = 0; q < m; q++) {
+          const t0 = q / m, t1 = (q + 1) / m, L = (a, b, t) => a + (b - a) * t;
+          const x0 = L(ax, bx, t0), z0 = L(az, bz, t0), x1 = L(ax, bx, t1), z1 = L(az, bz, t1);
+          put((x0 + x1) / 2, (z0 + z1) / 2, T_DECK << 24 | ds.length / 12);
+          ds.push(x0, z0, x1, z1, L(ha, hb, t0), L(ha, hb, t1), L(mx[k], mx[k + 1], t0), L(mz[k], mz[k + 1], t0), L(mx[k], mx[k + 1], t1), L(mz[k], mz[k + 1], t1), th, fb ? 1 : 0);
+        }
       }
     }
     // deck cover: medians, pavements and speed breakers under a low deck (0.02-5 m: a ramp leaving the ground)
@@ -249,7 +257,13 @@ export async function createPhysics({ THREE = null, roads = null, gravity = -14,
     const BAR = D && D.BAR, PAV = D && D.PAV, BUMP = D && D.BUMP; // (getters: read each once)
     if (BAR) {
       for (const b of BAR) {
-        if (b.t === 2) { put((b.ax + b.bx) / 2, (b.az + b.bz) / 2, T_WALL << 24 | wl.length / 11); wl.push(b.ax, b.az, b.bx, b.bz, b.ha, b.hb, b.nx, b.nz, b.lo, b.hi, b.th); }
+        if (b.t === 2) { // parapets: split like the decks
+          const m = Math.max(1, Math.ceil(Math.hypot(b.bx - b.ax, b.bz - b.az) / SPLIT));
+          for (let q = 0; q < m; q++) {
+            const t0 = q / m, t1 = (q + 1) / m, x0 = b.ax + (b.bx - b.ax) * t0, z0 = b.az + (b.bz - b.az) * t0, x1 = b.ax + (b.bx - b.ax) * t1, z1 = b.az + (b.bz - b.az) * t1;
+            put((x0 + x1) / 2, (z0 + z1) / 2, T_WALL << 24 | wl.length / 11); wl.push(x0, z0, x1, z1, b.ha + (b.hb - b.ha) * t0, b.ha + (b.hb - b.ha) * t1, b.nx, b.nz, b.lo, b.hi, b.th);
+          }
+        }
         else if (b.t === 0) {
           if (underDeck(b.ax, b.az, b.bx, b.bz)) { dropped++; continue; }
           const mxp = (b.ax + b.bx) / 2, mzp = (b.az + b.bz) / 2, nr = roads.nearestRoad ? roads.nearestRoad(mxp, mzp, 0) : null;

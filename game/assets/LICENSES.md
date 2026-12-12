@@ -91,3 +91,11 @@ Output is 1024², JPEG quality 85. Author: ambientCG (Lennart Demes).
 | sounds/rain_loop.mp3 | https://freesound.org/people/inuetc/sounds/507902/ | inuetc | CC0 | 54 s |
 | sounds/traffic_ambience.mp3 | https://freesound.org/people/Balaram_Mahalder/sounds/715399/ | Balaram_Mahalder | CC0 | 61 s (recorded in Dhaka) |
 | sounds/dog_bark.mp3 | https://freesound.org/people/ken788/sounds/386766/ | ken788 | CC0 | 2.6 s |
+
+## Characters (characters/human_m.glb, characters/human_f.glb)
+
+The bodies, skin textures, eyes, eyebrows, eyelashes and hair come from the MakeHuman system assets (CC0 1.0), placed
+with MPFB 2.0.18 (the MakeHuman add-on for Blender) and fitted onto the game's own rig and clothing by
+`tools/blender/make_mpfb_characters.py`: skins `young_asian_male` / `young_asian_female`, eyes `low-poly`, eyebrows
+`eyebrow001` / `eyebrow010`, eyelashes `eyelashes01`, hair `short02` / `long01`.
+Source: https://static.makehumancommunity.org/assets/assetpacks/makehuman_system_assets.html

@@ -7,6 +7,7 @@ import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 
 let THREE = null, assets = null;
 const ONE_SHOT = new Set(['Swing', 'Death', 'Attack']);
+const HITCHED = new Set(['Run', 'Sprint', 'Jog', 'RunBack']); // clips that hitch a lungi up to the knee
 
 export async function loadCharacterAssets(three, base = 'assets/characters/') {
   THREE = three;
@@ -25,7 +26,8 @@ export const dogReady = () => !!assets?.dog;
 function visibleSet(o) {
   const f = !!o.female, show = new Set(['Body', 'Head', 'Head_1', 'Sandals']);
   const lower = o.lowerType || (f ? 'salwar' : 'lungi'), hat = o.hat || (f ? 'orna' : 'none');
-  show.add(f ? 'HairLong' : 'HairShort');
+  const hairName = f ? 'HairLong' : 'HairShort', hatName = { tupi: 'Tupi', cap: 'Cap', gamchha: 'Gamchha' }[hat];
+  if (hat !== 'hijab') show.add(hatName ? hairName + '_' + hatName : hairName); // (a hijab covers the hair; under a hat, the hair cut to it)
   if (!f && o.beard) show.add('Beard');
   show.add(f && lower === 'salwar' ? 'Kameez' : 'Shirt');
   show.add({ lungi: 'Lungi', pants: 'Pants', salwar: 'Salwar', saree: 'Saree' }[lower] || (f ? 'Salwar' : 'Lungi'));
@@ -33,13 +35,14 @@ function visibleSet(o) {
   if (h) show.add(h);
   return show;
 }
-const MESH_NAMES = new Set(['Body', 'Head', 'Head_1', 'HairShort', 'HairLong', 'Beard', 'Shirt', 'Kameez', 'Lungi', 'Pants', 'Salwar', 'Saree', 'Tupi', 'Cap', 'Gamchha', 'Hijab', 'Orna', 'Sandals']);
+const MESH_NAMES = new Set(['LungiShort', 'Body', 'Head', 'Head_1', 'HairShort', 'HairLong', 'HairShort_Tupi', 'HairShort_Cap', 'HairShort_Gamchha', 'HairLong_Tupi', 'HairLong_Cap', 'HairLong_Gamchha', 'Beard', 'Shirt', 'Kameez', 'Lungi', 'Pants', 'Salwar', 'Saree', 'Tupi', 'Cap', 'Gamchha', 'Hijab', 'Orna', 'Sandals']);
 
 // A dressed, animated person. look: { female, skin, shirt, lower, lowerType, hat, hair, beard, cap }
 export function makeCharacter(look) {
   const src = look.female ? assets.f : assets.m;
   const root = SkeletonUtils.clone(src.scene);
   const show = visibleSet(look), mats = new Map();
+  for (const n of [...show]) if (n.includes('_') && n.startsWith('Hair') && !src.scene.getObjectByName(n)) { show.delete(n); show.add(n.split('_')[0]); } // (older models: plain hair)
   let handR = null, spine = null, chest = null;
   root.traverse(o => {
     if (o.isBone && (o.name === 'HandR' || o.name === 'Hand.R')) handR = o;
@@ -54,12 +57,27 @@ export function makeCharacter(look) {
     }
   });
   const col = (name, hex) => { const m = mats.get(name); if (m && hex !== undefined && hex !== null) m.color.setHex(hex); };
-  col('Skin', look.skin ?? 0x8d5a3b); col('Hair', look.hair ?? 0x1a1512); col('Top', look.shirt ?? 0x3b6ea5);
+  col('Skin', look.skin ?? 0x8d5a3b);
+  // a textured skin (the MPFB bodies, make_mpfb_characters.py): the tint is the chosen tone over the texture's own
+  // average colour (scene extras skinAvg), so the skin comes out at that tone with the texture's detail
+  const toneOver = (m, avg, hex) => { // tint m so its texture averages to hex
+    if (!m || !m.map || !Array.isArray(avg)) return;
+    const a = new THREE.Color().setRGB(avg[0], avg[1], avg[2], THREE.SRGBColorSpace), c = new THREE.Color().setHex(hex);
+    m.color.setRGB(Math.min(2.5, c.r / a.r), Math.min(2.5, c.g / a.g), Math.min(2.5, c.b / a.b));
+  };
+  toneOver(mats.get('Skin'), src.scene.userData?.skinAvg, look.skin ?? 0x8d5a3b);
+  toneOver(mats.get('HairTex'), src.scene.userData?.hairAvg, look.hair ?? 0x1a1512); // MPFB hair, at the chosen colour
+  col('Hair', look.hair ?? 0x1a1512); col('Top', look.shirt ?? 0x3b6ea5);
   col('Bottom', look.lower ?? 0x2f5d3a); col('Accent', look.lower ?? 0x2f5d3a); col('Shoe', 0x6b4a32);
   col('Hat', look.hat === 'tupi' ? (look.cap ?? 0xf4f4f0) : look.hat === 'cap' ? 0x1d4f9c : look.hat === 'gamchha' ? 0xc0392b : 0xffffff);
   // each locomotion clip's own speed (m/s forward, left) from the export, to play it at the speed the player moves
   const speeds = {}; for (const [k, v] of Object.entries(src.scene.userData?.clips || {})) if (Array.isArray(v.speed)) speeds[k] = v.speed;
-  return wrapAnimated(root, src.animations, { handR, mats, spine, chest, speeds });
+  // a lungi wearer gets both lengths: the full one shows, the hitched one (LungiShort, if the model has it) while running
+  let lungi = null, lungiShort = null;
+  root.traverse(o => { if (o.name === 'Lungi' && !o.isBone) lungi = o; if (o.name === 'LungiShort' && !o.isBone) lungiShort = o; });
+  if (lungiShort) lungiShort.visible = false;
+  if (!lungi || !lungi.visible) lungi = lungiShort = null;
+  return wrapAnimated(root, src.animations, { handR, mats, spine, chest, speeds, lungi, lungiShort });
 }
 
 // Nishi variants: nishi (balanced), chaya (shadow: thin, fast, fragile), petni (pale wailing spirit), daanob (brute).
@@ -135,6 +153,10 @@ function wrapAnimated(root, clips, extra) {
       a.reset().setEffectiveWeight(1).fadeIn(fade).play();
       if (current) current.fadeOut(fade);
       current = a; if (!ONE_SHOT.has(name)) base = name;
+      // running in a lungi: it is hitched up to the knee (LungiShort), as people do to run; down again otherwise
+      if (extra.lungi && extra.lungiShort && extra.lungi.visible !== extra.lungiShort.visible) {
+        const up = HITCHED.has(name); extra.lungi.visible = !up; extra.lungiShort.visible = up;
+      }
     },
     // play a one-shot clip, then return to the last looping clip
     once(name, fade = 0.08) {

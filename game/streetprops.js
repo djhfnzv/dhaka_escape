@@ -402,37 +402,10 @@ export function buildStreetPropData(M, insideBuilding) {
     }
   }
 
-  // ================================================================ 7. cones and orange water-filled barriers
-  for (let i = 0; i < nR; i++) {
-    if (!ground[i]) continue;
-    const n = prep(i), L = CUM[n - 1], w = R[i][0];
-    if (cls[i] === 8) { // construction: cones along both edges at each end, barriers across the ends
-      for (const end of DIRS) {
-        for (let d = 3; d < Math.min(30, L / 2); d += 4) {
-          at(i, n, end > 0 ? d : L - d);
-          for (const side of DIRS) { const o = (w / 2 - 0.3) * side, x = W.x + W.uz * o, z = W.z - W.ux * o; if (inMap(x, z) && !insideBuilding(x, z)) addProp(PT.CONE, x, z, d * 1.3); }
-        }
-        at(i, n, end > 0 ? 1.5 : L - 1.5);
-        for (let o = -w / 2 + 0.7; o <= w / 2 - 0.6; o += 1.3) { const x = W.x + W.uz * o, z = W.z - W.ux * o; if (inMap(x, z) && !insideBuilding(x, z)) addProp(PT.WBAR, x, z, Math.atan2(W.ux, W.uz)); }
-      }
-      continue;
-    }
-    if (cls[i] > 4 || L < 60) continue;
-    const rnd = rng(seedOf(i, 7));
-    for (let s = 150 + rnd() * 900; s < L - 40; s += 1200 + rnd() * 1000) {
-      if (rnd() > 0.55) continue;
-      const side = leftOnly(i) || rnd() < 0.5 ? 1 : -1;
-      at(i, n, s); if (nearJunction(W.x, W.z, 25)) continue;
-      for (let k = 0; k < 6; k++) {
-        at(i, n, s + k * 3); const o = (w / 2 - 0.45 - k * 0.3) * side, x = W.x + W.uz * o, z = W.z - W.ux * o;
-        if (inMap(x, z) && !insideBuilding(x, z)) addProp(PT.CONE, x, z, k * 2.1 + s);
-      }
-      for (let k = 0; k < 2; k++) {
-        at(i, n, s + 19 + k * 1.3); const o = (w / 2 - 0.9) * side, x = W.x + W.uz * o, z = W.z - W.ux * o;
-        if (inMap(x, z) && !insideBuilding(x, z)) addProp(PT.WBAR, x, z, Math.atan2(-W.uz, W.ux) + (rnd() - 0.5) * 0.2);
-      }
-    }
-  }
+  // ================================================================ 7. (no cones or water barriers on the carriageways)
+  // Roads mapped as under construction (the Elevated Expressway and others now open) used to be closed off with
+  // barriers across both ends, and main roads had roadworks tapers of cones into a lane: both blocked driving, so
+  // the roads are left clear.
 
   // ================================================================ 8. manhole covers and drain grates on service roads
   for (let i = 0; i < nR; i++) {

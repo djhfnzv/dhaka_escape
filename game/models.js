@@ -115,24 +115,31 @@ export function sedanCabin() {
 }
 // the lit parts of either cabin: two dials (speed, revs) in the hood behind the wheel, and the centre screen
 let screenTex = null;
-// the dials: speed (0-180 km/h) and revs (0-8 x1000) with red needles; redrawn when the values move
-function drawGauges(c, w, h, kmh, rpm) {
-  c.fillStyle = '#0b0c0e'; c.fillRect(0, 0, w, h);
-  for (const [cx, frac, label, max, step] of [[70, Math.min(1, kmh / 180), 'km/h', 180, 20], [186, Math.min(1, rpm / 8000), 'x1000', 8, 1]]) {
-    c.strokeStyle = '#e8edf2'; c.lineWidth = 2; c.beginPath(); c.arc(cx, 54, 38, Math.PI * 0.75, Math.PI * 2.25); c.stroke();
-    c.fillStyle = '#e8edf2'; c.font = 'bold 8px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
-    for (let k = 0, n = max / step; k <= n; k++) {
-      const a = Math.PI * 0.75 + k / n * Math.PI * 1.5; c.lineWidth = 2; c.beginPath(); c.moveTo(cx + Math.cos(a) * 31, 54 + Math.sin(a) * 31); c.lineTo(cx + Math.cos(a) * 38, 54 + Math.sin(a) * 38); c.stroke();
-      if (k % (label === 'km/h' ? 2 : 1) === 0) c.fillText(String(k * step), cx + Math.cos(a) * 24, 54 + Math.sin(a) * 24);
-    }
-    if (label === 'x1000') { c.strokeStyle = '#d93a2b'; c.lineWidth = 3; c.beginPath(); c.arc(cx, 54, 36, Math.PI * 0.75 + Math.PI * 1.5 * 0.78, Math.PI * 2.25); c.stroke(); }
-    c.fillStyle = '#9aa3aa'; c.fillText(label, cx, 72);
-    const a = Math.PI * 0.75 + frac * Math.PI * 1.5;
-    c.strokeStyle = '#ff5a3c'; c.lineWidth = 3; c.beginPath(); c.moveTo(cx - Math.cos(a) * 6, 54 - Math.sin(a) * 6); c.lineTo(cx + Math.cos(a) * 33, 54 + Math.sin(a) * 33); c.stroke();
-    c.fillStyle = '#2a2b2e'; c.beginPath(); c.arc(cx, 54, 5, 0, 7); c.fill();
+// the dials: a small rev counter (0-8 x1000, red from 6) and a large speedometer (0-180 km/h), each a black face in a
+// blue ring with white ticks and a pale needle; redrawn when the values move. Canvas 300 x 100 for a 0.33 x 0.112 m face.
+const GW = 300, GH = 100;
+function dial(c, cx, cy, R, frac, max, step, label, red) {
+  c.fillStyle = '#16181c'; c.beginPath(); c.arc(cx, cy, R + 4, 0, 7); c.fill();
+  c.strokeStyle = '#3f6fd8'; c.lineWidth = 5; c.beginPath(); c.arc(cx, cy, R, 0, 7); c.stroke();
+  c.fillStyle = '#0c0d10'; c.beginPath(); c.arc(cx, cy, R - 3, 0, 7); c.fill();
+  const a0 = Math.PI * 0.75, span = Math.PI * 1.5, n = max / step;
+  if (red) { c.strokeStyle = '#e0242a'; c.lineWidth = 5; c.beginPath(); c.arc(cx, cy, R - 6, a0 + span * red, a0 + span); c.stroke(); }
+  c.strokeStyle = '#e8edf2'; c.fillStyle = '#e8edf2'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.font = `bold ${Math.round(R * 0.22)}px sans-serif`;
+  for (let k = 0; k <= n; k++) {
+    const a = a0 + k / n * span; c.lineWidth = k % 2 ? 1.5 : 2.5;
+    c.beginPath(); c.moveTo(cx + Math.cos(a) * (R - (k % 2 ? 9 : 12)), cy + Math.sin(a) * (R - (k % 2 ? 9 : 12))); c.lineTo(cx + Math.cos(a) * (R - 4), cy + Math.sin(a) * (R - 4)); c.stroke();
+    if (k % 2 === 0) c.fillText(String(k * step), cx + Math.cos(a) * (R - 21), cy + Math.sin(a) * (R - 21));
   }
-  c.fillStyle = '#ff9d3c'; c.font = 'bold 12px monospace'; c.textAlign = 'center'; c.fillText(String(Math.round(kmh)), 128, 52);
-  c.fillStyle = '#3ad1c7'; c.fillRect(118, 20, 20, 6); c.fillStyle = '#f6b93b'; c.fillRect(118, 74, 20, 5);
+  c.fillStyle = '#8f98a2'; c.font = `${Math.round(R * 0.18)}px sans-serif`; c.fillText(label, cx, cy + R * 0.38);
+  const a = a0 + Math.min(1, frac) * span;
+  c.strokeStyle = '#d7dde3'; c.lineWidth = 3; c.lineCap = 'round'; c.beginPath(); c.moveTo(cx - Math.cos(a) * 6, cy - Math.sin(a) * 6); c.lineTo(cx + Math.cos(a) * (R - 8), cy + Math.sin(a) * (R - 8)); c.stroke();
+  c.fillStyle = '#2e3136'; c.beginPath(); c.arc(cx, cy, 5, 0, 7); c.fill();
+}
+function drawGauges(c, w, h, kmh, rpm) {
+  c.fillStyle = '#060708'; c.fillRect(0, 0, w, h);
+  dial(c, 92, 56, 36, rpm / 8000, 8, 1, 'x1000', 0.75);
+  dial(c, 196, 50, 46, kmh / 180, 180, 10, 'km/h', 0);
+  c.fillStyle = '#ff9d3c'; c.font = 'bold 11px monospace'; c.textAlign = 'center'; c.fillText(String(Math.round(kmh)), 196, 82);
 }
 // the lit parts of either cabin: the dials in the hood behind the wheel (grp.userData.setGauges(kmh, rpm)) and the screen
 function cabinLit(grp) {
@@ -141,24 +148,25 @@ function cabinLit(grp) {
     for (let k = 0; k < 6; k++) { c.fillStyle = cols[k]; c.fillRect(8 + (k % 3) * 40, 14 + Math.floor(k / 3) * 32, 32, 24); }
     c.fillStyle = '#e8edf2'; c.fillRect(8, 4, 60, 5);
   });
-  const cv = document.createElement('canvas'); cv.width = 256; cv.height = 96; const cx = cv.getContext('2d');
-  drawGauges(cx, 256, 96, 0, 0); const gt = new THREE.CanvasTexture(cv); gt.colorSpace = THREE.SRGBColorSpace;
+  const cv = document.createElement('canvas'); cv.width = GW; cv.height = GH; const cx = cv.getContext('2d');
+  drawGauges(cx, GW, GH, 0, 0); const gt = new THREE.CanvasTexture(cv); gt.colorSpace = THREE.SRGBColorSpace;
   let shown = [0, 0];
   grp.userData.setGauges = (kmh, rpm) => {
     if (Math.abs(kmh - shown[0]) < 0.8 && Math.abs(rpm - shown[1]) < 120) return;
-    shown = [kmh, rpm]; drawGauges(cx, 256, 96, kmh, rpm); gt.needsUpdate = true;
+    shown = [kmh, rpm]; drawGauges(cx, GW, GH, kmh, rpm); gt.needsUpdate = true;
   };
   const lit = (tex, w, h, x, y, z) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map: tex })); m.rotation.y = -Math.PI / 2; m.position.set(x, y, z); grp.add(m); };
-  lit(gt, 0.33, 0.112, 0.75, 1.003, 0.37); lit(screenTex, 0.17, 0.105, 0.672, 0.66, 0);
+  lit(gt, 0.31, 0.104, 0.682, 0.976, 0.37); // seen through the wheel, between the rim and the horn pad lit(screenTex, 0.17, 0.105, 0.672, 0.66, 0);
 }
 // the Blender-built cabin (tools/blender/make_sedan_cabin.py): returns a maker of cabin Groups, or null if missing
 export async function loadCabinGLB(url, loader) {
   let gltf; try { gltf = await loader.loadAsync(url); } catch (e) { console.warn('sedan cabin GLB unavailable, using the built-in one', e); return null; }
   gltf.scene.updateMatrixWorld(true);
   const rgb = g => { const c = g.attributes.color; if (c && c.itemSize === 4) { const a = new Float32Array(c.count * 3); for (let i = 0; i < c.count; i++) { a[i * 3] = c.getX(i); a[i * 3 + 1] = c.getY(i); a[i * 3 + 2] = c.getZ(i); } g.setAttribute('color', new THREE.BufferAttribute(a, 3)); } return g; };
-  let geo = null, wheel = null;
+  let geo = null, wheel = null, padGeo = null;
   gltf.scene.traverse(o => {
     if (!o.isMesh) return;
+    if (o.name.startsWith('WheelPad')) { padGeo = rgb(o.geometry.clone()); return; }
     if (o.name.startsWith('Wheel')) { const p = new THREE.Vector3(), q = new THREE.Quaternion(); o.matrixWorld.decompose(p, q, new THREE.Vector3()); wheel = { geo: rgb(o.geometry.clone()), p, q }; }
     else if (!geo) geo = rgb(o.geometry.clone().applyMatrix4(o.matrixWorld));
   });
@@ -168,7 +176,8 @@ export async function loadCabinGLB(url, loader) {
     const g = new THREE.Group(), m = new THREE.Mesh(geo, mat); m.receiveShadow = true; g.add(m); cabinLit(g);
     if (wheel) { // the steering wheel turns about its own axis (local x): grp.userData.steer(radians)
       const pivot = new THREE.Object3D(); pivot.position.copy(wheel.p); pivot.quaternion.copy(wheel.q); g.add(pivot);
-      const w = new THREE.Mesh(wheel.geo, mat); pivot.add(w); g.userData.steer = a => { w.rotation.x = a; };
+      const w = new THREE.Mesh(wheel.geo, mat); pivot.add(w); g.userData.steer = a => { w.rotation.x = a; }; g.userData.wheel = w;
+      if (padGeo) { const pad = new THREE.Mesh(padGeo, mat); w.add(pad); g.userData.horn = on => { pad.position.x = on ? 0.012 : 0; }; } // pressed: 12 mm in
     }
     return g;
   };

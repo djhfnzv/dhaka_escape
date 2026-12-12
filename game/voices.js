@@ -28,7 +28,8 @@ function vowelsOf(text) {
   return out;
 }
 
-export function createVoices({ getAC, getLang, VOICES }) {
+export function createVoices({ getAC, getLang, VOICES, getOut = () => null }) {
+  const outOf = AC => getOut() || AC.destination; // the mixer's voice bus
   const clipState = new Map(); // url -> 'missing' | AudioBuffer | Promise
   let current = null, endsAt = 0;
 
@@ -50,7 +51,7 @@ export function createVoices({ getAC, getLang, VOICES }) {
 
   function playBuffer(AC, buf, gain) {
     const s = AC.createBufferSource(), g = AC.createGain(); s.buffer = buf; g.gain.value = gain;
-    s.connect(g); g.connect(AC.destination); s.start(); current = { stop: () => s.stop() }; endsAt = now() + buf.duration;
+    s.connect(g); g.connect(outOf(AC)); s.start(); current = { stop: () => s.stop() }; endsAt = now() + buf.duration;
   }
 
   // English text-to-speech, local voices first (they do not send the text anywhere)
@@ -77,7 +78,7 @@ export function createVoices({ getAC, getLang, VOICES }) {
   function babble(AC, text, V, gain) {
     const vs = vowelsOf(text).slice(0, 34), n = Math.max(3, vs.filter(v => v !== '|').length), t0 = AC.currentTime + 0.03;
     const out = AC.createGain(); out.gain.value = 0.22 * gain;
-    const soft = AC.createBiquadFilter(); soft.type = 'lowpass'; soft.frequency.value = 3600; out.connect(soft); soft.connect(AC.destination);
+    const soft = AC.createBiquadFilter(); soft.type = 'lowpass'; soft.frequency.value = 3600; out.connect(soft); soft.connect(outOf(AC));
     const nodes = [], question = /[?？]\s*$/.test(text);
     let t = t0, i = -1;
     for (const vw of vs.length ? vs : Array(n).fill('a')) {

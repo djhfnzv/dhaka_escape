@@ -24,6 +24,7 @@ import { ROAD_MATS, createRoadsAsync } from './roads.js';
 import { createMetroAsync } from './metro.js';
 import { createStreetProps } from './streetprops.js';
 import { createWorldStream } from './engine/worldstream.js';
+import { createFuelStations } from './fuelstations.js';
 import { createPhysics, loadRapier, VEHICLES } from './physics.js';
 import { createAI, loadRecast, insideSafe, NISHI_TYPES } from './ai.js';
 import { createNet, createVoice, GIVE_ITEMS } from './net.js';
@@ -335,10 +336,48 @@ const adTex = (() => {
 })();
 const adMat = new THREE.MeshLambertMaterial({ map: adTex, vertexColors: true });
 const roofMat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+const waterPolys = M.water.map(f => { let a = 1e9, b = -1e9, c = 1e9, d = -1e9; for (let i = 0; i < f.length; i += 2) { a = Math.min(a, f[i]); b = Math.max(b, f[i]); c = Math.min(c, f[i + 1]); d = Math.max(d, f[i + 1]); } return { pts: f, minx: a, maxx: b, minz: c, maxz: d }; });
+const inWater = (x, z) => waterPolys.some(w => x > w.minx && x < w.maxx && z > w.minz && z < w.maxz && inPoly(x, z, w.pts));
+// buildings in the way of a road: OSM outlines that sit in the middle of a main road, or rise through a flyover or the
+// expressway (a deck passing a tall block), are left out (not drawn, no collision), like the metro's. Cells of 4 m along
+// the core of each carriageway (ground roads up to cls 4, every deck) hold the lowest deck height there (0 = ground).
+const roadCore = (() => {
+  const C = 4, map = new Map(), K = (ix, iz) => (ix + 32768) * 65536 + (iz + 32768), RR = roads.debug.roads;
+  for (let i = 0; i < RR.PX.length; i++) {
+    const cls = RR.CLS[i], ph = RR.PH[i]; if (cls === 7 || (!ph && cls > 4)) continue;
+    const P = RR.PX[i], n = P.length / 2, core = Math.max(0.5, RR.W[i] / 2 - (ph ? 0.6 : 1.5));
+    for (let k = 0; k < n - 1; k++) {
+      const ax = P[2 * k], az = P[2 * k + 1], dx = P[2 * k + 2] - ax, dz = P[2 * k + 3] - az, l = Math.hypot(dx, dz); if (l < 1e-6) continue;
+      const nx = -dz / l, nz = dx / l;
+      for (let t = 0; t <= l; t += C * 0.7) for (let o = -core; o <= core + 1e-6; o += Math.min(core * 2 || 1, C * 0.7)) {
+        const f = t / l, h = ph ? ph[k] + (ph[k + 1] - ph[k]) * f : 0; if (ph && h < 2.5) continue; // ramp feet stay ground-free only as ground roads
+        const x = ax + dx * f + nx * o, z = az + dz * f + nz * o, key = K(Math.round(x / C), Math.round(z / C)), old = map.get(key);
+        if (old === undefined || h < old) map.set(key, h);
+      }
+    }
+  }
+  return { C, map, K };
+})();
+function roadInBuilding(ring, h) {
+  const { C, map, K } = roadCore, n = ring.length / 2; let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+  for (let k = 0; k < n; k++) { const x = ring[2 * k], z = ring[2 * k + 1]; if (x < x0) x0 = x; if (x > x1) x1 = x; if (z < z0) z0 = z; if (z > z1) z1 = z; }
+  let ground = 0;
+  for (let ix = Math.round(x0 / C); ix <= Math.round(x1 / C); ix++) for (let iz = Math.round(z0 / C); iz <= Math.round(z1 / C); iz++) {
+    const H = map.get(K(ix, iz)); if (H === undefined) continue;
+    const x = ix * C, z = iz * C; let inside = false;
+    for (let a = 0, b = n - 1; a < n; b = a++) { const ax = ring[2 * a], az = ring[2 * a + 1], bx = ring[2 * b], bz = ring[2 * b + 1]; if ((az > z) !== (bz > z) && x < (bx - ax) * (z - az) / (bz - az) + ax) inside = !inside; }
+    if (!inside) continue;
+    if (H > 0) { if (h > H - 1) return true; } else if (++ground >= 2) return true; // a deck through it / two cells of road core inside
+  }
+  return false;
+}
+// fuel stations (fuelstations.js): canopy, pumps, shop and price board on a lot beside the road at each mapped station
+const fuel = createFuelStations({ THREE, scene, M, roads, inWater });
+const fuelSite = new Map(fuel.sites.map(st => [st.i, st])); // M.pois index -> site
 world = createWorldStream({
   THREE, scene, baseUrl: WORLD, manifest: MAN,
   materials: { wall: wallMats, shop: shopMat, roof: roofMat, ad: adMat },
-  skipBuilding: (ring, h) => metro.skipRing(ring, h), // metro stations and buildings the viaduct cuts through: not drawn, no collision
+  skipBuilding: (ring, h) => metro.skipRing(ring, h) || roadInBuilding(ring, h) || fuel.skipRing(ring), // metro stations, buildings the viaduct cuts through, buildings on a road: not drawn, no collision
   radius: VIEW_MAX + 60, dropRadius: VIEW_MAX + 180, readyRadius: VIEW_MAX + 40, // the radius is fixed here, so it covers the largest view (high quality)
 });
 let streamBusy = true; // tiles still loading near the player (keeps the frame-rate auto-tuner from judging a loading spike)
@@ -380,8 +419,6 @@ async function prepareArea(x, z) {
 }
 
 // ================================================================ collision helpers: water, free spots, road points
-const waterPolys = M.water.map(f => { let a = 1e9, b = -1e9, c = 1e9, d = -1e9; for (let i = 0; i < f.length; i += 2) { a = Math.min(a, f[i]); b = Math.max(b, f[i]); c = Math.min(c, f[i + 1]); d = Math.max(d, f[i + 1]); } return { pts: f, minx: a, maxx: b, minz: c, maxz: d }; });
-const inWater = (x, z) => waterPolys.some(w => x > w.minx && x < w.maxx && z > w.minz && z < w.maxz && inPoly(x, z, w.pts));
 function freeSpot(x, z, r) { const p = { x, z }; for (let i = 0; i < 4; i++) collide(p, r); return insideBuilding(p.x, p.z) ? null : p; }
 function nearestRoadPoint(x, z, minW = 4, maxD = 400) {
   let best = null, bd = maxD * maxD;
@@ -538,6 +575,7 @@ const ai = await createAI({ THREE, roads, metro, attackDy: 2.5, talkRange: 7, bu
 world.onTileLoaded(tl => ai.addBuildingTile(physKey(tl), tl.buildings)); // the stream has already dropped metro.skipRing buildings
 world.onTileUnloaded(tl => ai.removeBuildingTile(physKey(tl)));
 for (const tl of world.loadedTiles()) ai.addBuildingTile(physKey(tl), tl.buildings);
+fuel.addColliders(phys, ai); // station shops, pump islands, pillars and price boards
 console.log('[load] ai (recast-navigation', ai.stats().recast + ') ready in', Math.round(performance.now() - aiT0), 'ms,', ai.stats().statics);
 function refreshFurniture(x, z) {
   let n = 0;
@@ -743,7 +781,10 @@ const KIND = {
 // Every shop on dry land gets a crate. It stays hidden (placed: false) until the buildings around it have loaded; then
 // freeSpot() nudges it out of any footprint, or drops it (gone) if there is no room, as the old load-time pass did.
 const loot = [];
-for (const [x0, z0, k, name, bn] of M.pois) if (!inWater(x0, z0)) loot.push({ x: x0, z: z0, x0, z0, k, name, bn, empty: 0, placed: false, gone: false });
+M.pois.forEach(([px, pz, k, name, bn], pi) => {
+  const st = k === 'p' ? fuelSite.get(pi) : null, x0 = st ? st.door.x : px, z0 = st ? st.door.z : pz; // a station's supplies by its shop
+  if (!inWater(x0, z0)) loot.push({ x: x0, z: z0, x0, z0, k, name, bn, empty: 0, placed: false, gone: false });
+});
 const lootLive = l => l.placed && !l.gone;
 const shopName = l => pick(l.name, l.bn) || t(KIND[l.k].name);
 const vehName = v => t(v.t === 'sedan' ? (v.color === 0xf2f2ef ? 'White sedan' : 'Sedan') : VT[v.t].name);
@@ -1092,7 +1133,7 @@ function nishiSound(e, what) {
 const enemyOf = id => enemies.find(q => q.aid === id);
 // an attack begins (Attack clip; the Daanob's wind-up starts here), then lands in reach (1.4 m on foot, more for the
 // Daanob, beside the car when driving; similar height; per-kind cooldown; not while it shies from a fire): damage
-ai.onAttackStart(id => { const e = enemyOf(id); if (!e || e.hp <= 0) return; e.ch?.once('Attack'); nishiSound(e, 'start'); });
+ai.onAttackStart(id => { const e = enemyOf(id); if (!e || e.hp <= 0) return; e.ch?.once('Attack'); nishiSound(e, 'start'); if (Math.hypot(e.x - player.x, e.z - player.z) < 14) scape.stinger(); });
 ai.onAttack(id => {
   const e = enemyOf(id); if (!e || e.hp <= 0) return;
   if (coop() && (coopAITgt !== null || game.downed)) return;
@@ -1141,7 +1182,7 @@ function dogPose(dg, a, sp, dt) { // animation from the AI state
 ai.onBark(id => {
   const dg = dogs.find(q => q.aid === id); if (!dg || !AC) return;
   const k = clamp(1 - dg.d / 45, 0.12, 1), lo = rand(0.9, 1.15);
-  if (playSnd('dog_bark', 0.4 * k, lo)) return;
+  if (playSnd('dog_bark', 0.75 * k, lo)) return;
   for (const dl of [0, 0.17]) { tone(190 * lo, 105 * lo, 0.09, 'square', 0.1 * k, dl); noiseBurst(0.07, 800, 0.22 * k, dl); }
 });
 function updateDogs(dt, night) {
@@ -1167,6 +1208,18 @@ function updateDogs(dt, night) {
 // ================================================================ driving
 let drive = null; // { v, g, wheels, speed, steer, heads, tails, horn }
 const camState = { yaw: 0, pitch: 0.18, pos: new THREE.Vector3() };
+let beamTexC = null;
+function beamTex() { // two lamp lobes fading out ahead and to the sides (u = ahead, v = across)
+  if (beamTexC) return beamTexC;
+  const c = document.createElement('canvas'); c.width = 128; c.height = 64; const g = c.getContext('2d'), img = g.createImageData(128, 64);
+  for (let y = 0; y < 64; y++) for (let x = 0; x < 128; x++) {
+    const u = x / 127, w = (y / 63) * 2 - 1, spread = 0.35 + 0.65 * u; // the beam widens as it goes
+    const lobe = Math.max(Math.exp(-(((w - 0.33) / (0.38 * spread)) ** 2)), Math.exp(-(((w + 0.33) / (0.38 * spread)) ** 2)), 0.6 * Math.exp(-((w / (0.7 * spread)) ** 2)));
+    const along = Math.min(1, u * 5) * (1 - u) ** 0.7 * (0.55 + 0.45 * Math.min(1, u * 2.5)), a = Math.round(255 * Math.min(1, lobe * along * 1.25)), i = (y * 128 + x) * 4; // long and even, not a hot spot at the bumper
+    img.data[i] = img.data[i + 1] = img.data[i + 2] = a; img.data[i + 3] = 255;
+  }
+  g.putImageData(img, 0, 0); beamTexC = new THREE.CanvasTexture(c); return beamTexC;
+}
 function makeDriven(v) {
   const m = MOD[v.t], g = new THREE.Group();
   const paint = new THREE.Mesh(m.paint, paintMat(v.t, v.color));
@@ -1181,7 +1234,16 @@ function makeDriven(v) {
     const spin = new THREE.Group(); spin.add(w); pivot.add(spin); g.add(pivot);
     wheels.push({ pivot, spin, front: i < m.steerWheels, flip: z < 0 ? -1 : 1 });
   });
-  const heads = m.lights.head.map(([x, y, z]) => { const l = new THREE.SpotLight(0xfff4dc, 0, 70, 0.5, 0.45, 1); l.position.set(x, y, z); l.target.position.set(x + 10, 0, z); g.add(l, l.target); return l; });
+  // headlamps: bright enough to light the road and kerbs some 40 m ahead (at 6 they lit almost nothing), aimed down the road
+  const heads = m.lights.head.map(([x, y, z]) => { const l = new THREE.SpotLight(0xfff1d6, 0, 90, 0.44, 0.5, 1.1); l.position.set(x + 0.12, y, z); l.target.position.set(x + 16, 0, z * 1.4); g.add(l, l.target); return l; });
+  // the headlamp beam on the road: a soft, warm pool reaching about 22 m ahead (light from a lamp just skims a flat road,
+  // so the spotlights alone lit little asphalt); additive, shown with the lamps on, stronger at night
+  let beam = null;
+  if (heads.length && v.t !== 'rick') {
+    const len = v.t === 'sedan' ? 22 : 15, wid = v.t === 'sedan' ? 6.5 : 4.5, x0 = VT[v.t].hl - 0.1;
+    beam = new THREE.Mesh(new THREE.PlaneGeometry(len, wid).rotateX(-Math.PI / 2).translate(x0 + len / 2, 0.16, 0), new THREE.MeshBasicMaterial({ map: beamTex(), color: 0xfff0d0, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4, fog: true }));
+    beam.renderOrder = 1; beam.visible = false; g.add(beam);
+  }
   let tails, headMesh = null;
   if (m.fromGLB) { // the converted sedan: lamps that light up, see-through glass
     tails = m.tailLamp ? [new THREE.Mesh(m.tailLamp, new THREE.MeshBasicMaterial({ color: 0x400000 }))] : [];
@@ -1211,7 +1273,7 @@ function makeDriven(v) {
   }
   const alwaysIn = v.t === 'sedan' && !!m.fromGLB; // seen through the glass from outside too
   interior.visible = alwaysIn || !game.tp;
-  return { v, g, wheels, speed: 0, steer: 0, heads, tails, headMesh, lightsOn: false, stallMsg: 0, interior, alwaysIn, cabin };
+  return { v, g, wheels, speed: 0, steer: 0, heads, tails, headMesh, beam, lightsOn: false, stallMsg: 0, interior, alwaysIn, cabin };
 }
 function nearestVehicle(maxD) {
   let best = null, bd = maxD;
@@ -1235,6 +1297,7 @@ function enterVehicle(v) {
   refreshVehicles(player.x, player.z);
 }
 function exitVehicle() {
+  hornStop();
   const v = player.veh, T = VT[v.t];
   if (Math.abs(drive.speed) > 3) return say(t('Slow down before getting out.'));
   { const q = drive.pv.pose(); v.x = q.x; v.y = q.y; v.z = q.z; v.a = q.a; v.pitch = q.pitch; v.roll = q.roll; } // where physics left it (decks too)
@@ -1290,7 +1353,8 @@ function updateDriving(dt, day) {
   D.g.position.set(q.x, q.y, q.z); D.g.quaternion.set(q.q.x, q.q.y, q.q.z, q.q.w);
   for (let i = 0; i < D.wheels.length; i++) { const w = D.wheels[i], W = q.wheels[i]; if (!W) continue; w.pivot.position.y = W.y; if (w.front) w.pivot.rotation.y = W.steer; w.spin.rotation.z = W.spin; }
   const night = 1 - day;
-  for (const h of D.heads) h.intensity = D.lightsOn ? 6 : 0;
+  for (const h of D.heads) h.intensity = D.lightsOn ? 55 : 0;
+  if (D.beam) { D.beam.visible = D.lightsOn; D.beam.material.opacity = 0.14 + 0.5 * night; }
   for (const t of D.tails) t.material.color.setHex(brk && D.speed > 0.3 ? 0xff2020 : (D.lightsOn || night > 0.5) ? 0x9a0a0a : 0x400000);
   if (D.headMesh) D.headMesh.material.color.setHex(D.lightsOn ? 0xfff4d6 : 0x8e969c);
   if (D.cabin) { // the wheel follows the front wheels (about 3.2 turns of lock to lock), the dials the speed and a 5-speed's revs
@@ -1318,44 +1382,81 @@ function updateDriving(dt, day) {
 
 // ================================================================ audio (synthesised)
 let AC = null, drone = null, rainGain = null, rainBP = null, engine = null;
+// the mixer: every sound goes to one of five buses (effects, vehicle, ambience, music, voice), the buses to a master
+// volume and a limiter, then the speakers. The player's three sliders (pause menu) scale master, music and effects
+// (effects = effects + vehicle + ambience); the bus trims below are the balance between them.
+// balance (measured at the bus outputs, short-term RMS): survivors' voices about -21 dB, the horn -18, a crash -17, hits and
+// hurts -21 to -23, the engine -33 idling to -25 on the throttle, music -31, a storm -28, thunder -18, city wind and crows
+// -36 to -44, the night drone -42; teammates' microphones (chat) unchanged
+const MIX_TRIM = { sfx: 1, veh: 1, amb: 1, music: 1, voice: 3, chat: 1 };
+const VOL = (() => { const d = { master: 0.85, music: 0.6, sfx: 0.9 }; try { return Object.assign(d, JSON.parse(localStorage.getItem('nishiVol') || '{}')); } catch { return d; } })();
+let BUS = null, masterGain = null;
+function mixLevels() {
+  if (!BUS) return;
+  const t = AC.currentTime, set = (g, v) => g.gain.setTargetAtTime(v, t, 0.05);
+  set(masterGain, VOL.master); set(BUS.music, MIX_TRIM.music * VOL.music); set(BUS.voice, MIX_TRIM.voice); set(BUS.chat, MIX_TRIM.chat);
+  for (const k of ['sfx', 'veh', 'amb']) set(BUS[k], MIX_TRIM[k] * VOL.sfx);
+}
+function makeMixer() {
+  const lim = AC.createDynamicsCompressor(); // a gentle bus compressor that stops the loudest moments clipping
+  lim.threshold.value = -9; lim.knee.value = 6; lim.ratio.value = 10; lim.attack.value = 0.004; lim.release.value = 0.2; lim.connect(AC.destination);
+  masterGain = AC.createGain(); masterGain.connect(lim);
+  BUS = {}; for (const k of ['sfx', 'veh', 'amb', 'music', 'voice', 'chat']) { BUS[k] = AC.createGain(); BUS[k].connect(masterGain); }
+  BUS.lim = lim; mixLevels();
+}
 function audioInit() {
   try {
-    AC = AC || new AudioContext(); AC.resume();
+    AC = AC || new AudioContext(); if (muted) AC.suspend(); else AC.resume();
     if (drone) return;
+    makeMixer();
     const o = AC.createOscillator(), o2 = AC.createOscillator(), g = AC.createGain(), f = AC.createBiquadFilter();
     o.frequency.value = 55; o2.frequency.value = 58.5; o.type = o2.type = 'sawtooth'; f.type = 'lowpass'; f.frequency.value = 180;
-    g.gain.value = 0; o.connect(f); o2.connect(f); f.connect(g); g.connect(AC.destination); o.start(); o2.start(); drone = g;
+    g.gain.value = 0; o.connect(f); o2.connect(f); f.connect(g); g.connect(BUS.amb); o.start(); o2.start(); drone = g;
     const buf = AC.createBuffer(1, AC.sampleRate * 2, AC.sampleRate), d = buf.getChannelData(0);
     for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
     noiseBuf = buf;
     const src = AC.createBufferSource(); src.buffer = buf; src.loop = true;
     const bp = rainBP = AC.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 1400; bp.Q.value = 0.4;
-    rainGain = AC.createGain(); rainGain.gain.value = 0; src.connect(bp); bp.connect(rainGain); rainGain.connect(AC.destination); src.start();
-    const eo = AC.createOscillator(), ef = AC.createBiquadFilter(), eg = AC.createGain();
-    eo.type = 'sawtooth'; eo.frequency.value = 40; ef.type = 'lowpass'; ef.frequency.value = 300; eg.gain.value = 0;
-    eo.connect(ef); ef.connect(eg); eg.connect(AC.destination); eo.start(); engine = { o: eo, g: eg };
+    rainGain = AC.createGain(); rainGain.gain.value = 0; src.connect(bp); bp.connect(rainGain); rainGain.connect(BUS.amb); src.start();
+    // engine and exhaust: the firing note (sawtooth) and a sub-octave through a soft clipper and a throttle-opened low-pass,
+    // plus exhaust rasp (noise band-passed around the firing note's harmonics) that grows with the throttle
+    const eo = AC.createOscillator(), sub = AC.createOscillator(), shp = AC.createWaveShaper(), ef = AC.createBiquadFilter(), eg = AC.createGain();
+    eo.type = 'sawtooth'; sub.type = 'square'; eo.frequency.value = 30; sub.frequency.value = 15;
+    const curve = new Float32Array(256); for (let i = 0; i < 256; i++) { const x = i / 127.5 - 1; curve[i] = Math.tanh(x * 2.2); } shp.curve = curve;
+    const subG = AC.createGain(); subG.gain.value = 0.55; eo.connect(shp); sub.connect(subG); subG.connect(shp);
+    ef.type = 'lowpass'; ef.frequency.value = 400; ef.Q.value = 2.5; shp.connect(ef); ef.connect(eg); eg.gain.value = 0; eg.connect(BUS.veh);
+    const ns = AC.createBufferSource(); ns.buffer = noiseBuf; ns.loop = true;
+    const nb = AC.createBiquadFilter(); nb.type = 'bandpass'; nb.frequency.value = 180; nb.Q.value = 1.4;
+    const ng = AC.createGain(); ng.gain.value = 0; ns.connect(nb); nb.connect(ng); ng.connect(BUS.veh); ns.start();
+    eo.start(); sub.start(); engine = { o: eo, sub, f: ef, g: eg, nb, ng, rpm: 850 };
     loadSamples();
   } catch { AC = null; }
 }
 // recorded sounds (CC0 Freesound previews, assets/sounds/); the synthesised versions play until they have loaded
 const SND = {}, SND_FILES = ['horn_car', 'horn_beep', 'horn_bus', 'bell_rickshaw', 'crows', 'rain_loop', 'dog_bark']; // traffic_ambience is not used: the city is empty now
 let trafficGain = null;
+// per-recording loudness matching: the files were mastered up to 34 dB apart (measured short-term RMS at gain 1: car horn
+// -21 dB, CNG horn -7, bus horn -23, rickshaw bell -27, crows -40, dog bark -11); these bring each to about -12 dB, so a
+// call's gain alone says how loud it is
+const SND_TRIM = { horn_car: 2.75, horn_beep: 0.54, horn_bus: 3.35, bell_rickshaw: 5.9, crows: 26, dog_bark: 0.4, rain_loop: 1 };
 function loadSamples() {
   for (const n of SND_FILES) fetch(`assets/sounds/${n}.mp3`).then(r => r.ok ? r.arrayBuffer() : Promise.reject(r.status)).then(b => AC.decodeAudioData(b)).then(buf => {
-    SND[n] = buf;
+    SND[n] = buf; buf.onset = onsetOf(buf);
     if (n === 'rain_loop') { rainBP.disconnect(); loopInto(buf, rainGain, 1); } // swap the filtered noise for real rain
-    if (n === 'traffic_ambience') { trafficGain = AC.createGain(); trafficGain.gain.value = 0; trafficGain.connect(AC.destination); loopInto(buf, trafficGain, 1); }
+    if (n === 'traffic_ambience') { trafficGain = AC.createGain(); trafficGain.gain.value = 0; trafficGain.connect(BUS.amb); loopInto(buf, trafficGain, 1); }
   }).catch(e => console.warn(`sound ${n} unavailable`, e));
 }
+// seconds of near-silence at the start of a recording (so a horn can start the instant it is pressed)
+function onsetOf(buf) { const d = buf.getChannelData(0); let mx = 0; for (let i = 0; i < d.length; i++) mx = Math.max(mx, Math.abs(d[i])); const th = mx * 0.08; for (let i = 0; i < d.length; i++) if (Math.abs(d[i]) > th) return Math.max(0, i / buf.sampleRate - 0.003); return 0; }
 function loopInto(buf, dest, rate) { const s = AC.createBufferSource(); s.buffer = buf; s.loop = true; s.playbackRate.value = rate; s.connect(dest); s.start(0, Math.random() * buf.duration); }
-function playSnd(n, gain, rate = 1, delay = 0) {
+function playSnd(n, gain, rate = 1, delay = 0, bus = 'sfx') {
   const buf = SND[n]; if (!AC || !buf) return false;
-  const s = AC.createBufferSource(), g = AC.createGain(); s.buffer = buf; s.playbackRate.value = rate; g.gain.value = gain;
-  s.connect(g); g.connect(AC.destination); s.start(AC.currentTime + delay); return true;
+  const s = AC.createBufferSource(), g = AC.createGain(); s.buffer = buf; s.playbackRate.value = rate; g.gain.value = gain * (SND_TRIM[n] || 1);
+  s.connect(g); g.connect(BUS[bus]); s.start(AC.currentTime + delay); return true;
 }
 // the emptied city (soundscape.js): wind, the few survivors far off by day; howls, whispers and the Nishi calling your
 // name at night; the tanpura and bansuri tune (N toggles it)
-const scape = createSoundscape({ getAC: () => AC, playSnd, SND });
+const scape = createSoundscape({ getAC: () => AC, playSnd, SND, getOut: () => BUS });
 const SCS = { day: 1, rain: 0, playerName: '', nishiDir: null, onCall: n => say(t('From the dark, someone calls your name: "{n}... {n}..." Do not answer.', { n })) }, _nd = { x: 0, z: 0 };
 function updateAmbience(dt, dayRaw) {
   if (!AC) return;
@@ -1364,34 +1465,70 @@ function updateAmbience(dt, dayRaw) {
   let best = null, bd = 120;
   for (const e of coopEnemies()) { const d = Math.hypot(e.x - player.x, e.z - player.z); if (d > 18 && d < bd) { bd = d; best = e; } }
   if (best) { const yaw = player.veh ? (player.veh.a - Math.PI / 2 + camState.yaw) : player.yaw, rx = Math.cos(yaw), rz = -Math.sin(yaw); _nd.x = ((best.x - player.x) * rx + (best.z - player.z) * rz) / bd; SCS.nishiDir = _nd; } else SCS.nishiDir = null;
+  // the Nishi score (soundscape.js): its threat rises from 70 m to 12 m from the nearest living Nishi, panned to it
+  let tn = null, td = 70;
+  for (const e of coopEnemies()) { if ((e.hp ?? 1) <= 0) continue; const d = Math.hypot(e.x - player.x, e.z - player.z); if (d < td) { td = d; tn = e; } }
+  SCS.threat = tn ? Math.min(1, (70 - td) / 58) : 0;
+  if (tn) { const yaw = player.veh ? (player.veh.a - Math.PI / 2 + camState.yaw) : player.yaw; SCS.threatPan = Math.max(-1, Math.min(1, ((tn.x - player.x) * Math.cos(yaw) + (tn.z - player.z) * -Math.sin(yaw)) / Math.max(4, td))); }
   scape.update(dt, SCS);
 }
 let noiseBuf = null;
-function noiseBurst(dur, freq, gain, delay = 0) {
+function noiseBurst(dur, freq, gain, delay = 0, bus = 'sfx') {
   if (!AC || !noiseBuf) return;
   const t = AC.currentTime + delay, s = AC.createBufferSource(), f = AC.createBiquadFilter(), g = AC.createGain();
   s.buffer = noiseBuf; f.type = 'lowpass'; f.frequency.value = freq; g.gain.setValueAtTime(gain, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-  s.connect(f); f.connect(g); g.connect(AC.destination); s.start(t); s.stop(t + dur + 0.05);
+  s.connect(f); f.connect(g); g.connect(BUS[bus]); s.start(t); s.stop(t + dur + 0.05);
 }
-function tone(f0, f1, dur, type, gain, delay = 0) {
+function tone(f0, f1, dur, type, gain, delay = 0, bus = 'sfx') {
   if (!AC) return;
   const t = AC.currentTime + delay, g = AC.createGain(), o = AC.createOscillator();
   o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + dur);
   g.gain.setValueAtTime(gain, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-  o.connect(g); g.connect(AC.destination); o.start(t); o.stop(t + dur + 0.02);
+  o.connect(g); g.connect(BUS[bus]); o.start(t); o.stop(t + dur + 0.02);
+}
+// the car or CNG horn sounds while H (or the horn button) is held: the recorded horn looped through its steady middle,
+// or two square tones if the recording has not loaded; the horn pad on the wheel presses in
+// mute (U, the pause menu, the phone menu): the whole AudioContext is suspended (effects, music, horns, the Nishi, voice
+// chat) and spoken lines are skipped; remembered between visits
+let muted = (() => { try { return localStorage.getItem('nishiMute') === '1'; } catch { return false; } })();
+if (typeof speechSynthesis !== 'undefined') { const sp = speechSynthesis.speak.bind(speechSynthesis); speechSynthesis.speak = u => { if (muted) return; u.volume = Math.min(1, u.volume * VOL.master * MIX_TRIM.voice); sp(u); }; } // (spoken lines skip WebAudio: scaled here)
+function setMuted(on) {
+  muted = !!on; try { localStorage.setItem('nishiMute', muted ? '1' : '0'); } catch { /* not saved */ }
+  if (AC) { if (muted) AC.suspend(); else AC.resume(); }
+  if (muted && typeof speechSynthesis !== 'undefined') speechSynthesis.cancel();
+  const b = document.getElementById('muteBtn'); if (b) b.textContent = muted ? pick('🔇 Sound off', '🔇 শব্দ বন্ধ') : pick('🔊 Sound on', '🔊 শব্দ চালু');
+}
+let horn = null;
+function hornStart() {
+  if (horn || !player.veh) return; drive?.cabin?.userData.horn?.(true);
+  if (!AC) return;
+  const hn = player.veh.t === 'cng' ? 'horn_beep' : 'horn_car', buf = SND[hn], srcs = [];
+  const g = AC.createGain(), t0 = AC.currentTime; g.gain.setValueAtTime(0, t0); g.gain.linearRampToValueAtTime(buf ? 0.5 * SND_TRIM[hn] : 0.32, t0 + 0.004); g.connect(BUS.veh);
+  if (buf) { // straight from the first audible sample (the recording opens with a little silence), looped through its steady part
+    const on = buf.onset || 0, s = AC.createBufferSource(); s.buffer = buf; s.loop = true;
+    s.loopStart = on + (buf.duration - on) * 0.2; s.loopEnd = on + (buf.duration - on) * 0.75; s.connect(g); s.start(t0, on); srcs.push(s);
+  }
+  else for (const f of [415, 523]) { const o = AC.createOscillator(); o.type = 'square'; o.frequency.value = f; o.connect(g); o.start(); srcs.push(o); }
+  horn = { g, srcs };
+}
+function hornStop() {
+  drive?.cabin?.userData.horn?.(false);
+  if (!horn) return; const { g, srcs } = horn, t = AC.currentTime; horn = null;
+  g.gain.cancelScheduledValues(t); g.gain.setValueAtTime(g.gain.value, t); g.gain.linearRampToValueAtTime(0, t + 0.06);
+  for (const s of srcs) s.stop(t + 0.08);
 }
 function sfx(type) {
   try { if (type === 'hurt' || type === 'die') pad.rumble(0.8, 0.5, type === 'die' ? 600 : 220); else if (type === 'crash') pad.rumble(1, 0.7, 300); else if (type === 'hit') pad.rumble(0.3, 0.5, 90); } catch { /* controller not set up yet */ }
   if (!AC) return;
-  if (type === 'swing') tone(320, 120, 0.12, 'triangle', 0.08);
+  if (type === 'swing') tone(320, 120, 0.12, 'triangle', 0.13);
   else if (type === 'hit') tone(140, 50, 0.2, 'square', 0.18);
   else if (type === 'pick') tone(600, 900, 0.12, 'sine', 0.12);
-  else if (type === 'hurt') tone(200, 70, 0.3, 'sawtooth', 0.15);
+  else if (type === 'hurt') tone(200, 70, 0.3, 'sawtooth', 0.22);
   else if (type === 'die') tone(300, 40, 0.8, 'sawtooth', 0.2);
   else if (type === 'crash') { noiseBurst(0.4, 900, 0.5); tone(90, 40, 0.3, 'square', 0.25); }
-  else if (type === 'thunder') noiseBurst(2.2, 160, 0.9, rand(0.3, 1.6));
-  else if (type === 'horn') { if (!playSnd(player.veh?.t === 'cng' ? 'horn_beep' : 'horn_car', 0.35)) { tone(415, 405, 0.45, 'square', 0.07); tone(523, 515, 0.45, 'square', 0.06); } }
-  else if (type === 'bell') { if (!playSnd('bell_rickshaw', 0.4)) { tone(2100, 2000, 0.18, 'sine', 0.12); tone(2100, 2000, 0.25, 'sine', 0.12, 0.2); } }
+  else if (type === 'thunder') noiseBurst(2.2, 160, 2.7, rand(0.3, 1.6), 'amb');
+  else if (type === 'horn') { if (!playSnd(player.veh?.t === 'cng' ? 'horn_beep' : 'horn_car', 0.5, 1, 0, 'veh')) { tone(415, 405, 0.45, 'square', 0.07, 0, 'veh'); tone(523, 515, 0.45, 'square', 0.06, 0, 'veh'); } }
+  else if (type === 'bell') { if (!playSnd('bell_rickshaw', 0.32, 1, 0, 'veh')) { tone(2100, 2000, 0.18, 'sine', 0.12, 0, 'veh'); tone(2100, 2000, 0.25, 'sine', 0.12, 0.2, 'veh'); } }
 }
 
 // ================================================================ HUD
@@ -1405,7 +1542,7 @@ function talk(who, text) {
 }
 // survivors talk (voices.js) and speak up on their own (survivor_lines.js): a greeting when you walk up, then a line
 // every 20-35 s while you stay close, picked by context: your health, your vehicle, rain, night, what you owe them
-const voices = createVoices({ getAC: () => AC, getLang: () => lang, VOICES });
+const voices = createVoices({ getAC: () => AC, getLang: () => lang, VOICES, getOut: () => BUS && BUS.voice });
 const barks = new Map();
 const barkState = n => { let b = barks.get(n.id); if (!b) barks.set(n.id, b = { near: false, greetAt: -1e9, next: 0, hurtAt: -1e9, last: '' }); return b; };
 function updateBarks() {
@@ -1539,15 +1676,16 @@ addEventListener('keydown', e => {
   if (e.code === 'KeyK') head.toggle();
   if (e.code === 'KeyJ') { if (e.shiftKey) { head.flip(); say(t('Head tracking direction reversed.')); } else { head.recenter(); say(t('Head tracking recentred.')); } }
   if (e.code === 'KeyN') { scape.setMusic(!scape.music); say(t(scape.music ? 'Music on.' : 'Music off.')); }
+  if (e.code === 'KeyU') { setMuted(!muted); say(muted ? pick('Sound off (U to turn it back on).', 'শব্দ বন্ধ (আবার চালু করতে U)।') : pick('Sound on.', 'শব্দ চালু।')); }
   if (e.code === 'KeyZ') { miniZ = (miniZ + 1) % 3; say(t('Minimap zoom: {z}.', { z: t(['far', 'normal', 'close'][miniZ]) })); }
-  if (e.code === 'KeyH' && player.veh) sfx(player.veh.t === 'rick' ? 'bell' : 'horn');
+  if (e.code === 'KeyH' && player.veh) { if (player.veh.t === 'rick') sfx('bell'); else hornStart(); }
   if (e.code === 'KeyT') {
     if (drive && drive.heads.length) { drive.lightsOn = !drive.lightsOn; say(t(drive.lightsOn ? 'Headlights on.' : 'Headlights off.')); }
     else { torch.intensity = torch.intensity ? 0 : 3.2; say(t(torch.intensity ? 'Torch on.' : 'Torch off.')); }
   }
   if (e.code === 'KeyV') { if (game.bat > 1) say(t('Your bat is already studded with nails.')); else if (inv.scrap < (perk('mechanic') ? 3 : 5)) say(t('Upgrading the bat needs {c} scrap.', { c: perk('mechanic') ? 3 : 5 })); else { inv.scrap -= perk('mechanic') ? 3 : 5; game.bat = 2; batMesh.children[1].material.color.setHex(0x8f8f95); renderInv(); say(t('Nail bat ready: hits twice as hard.')); sfx('pick'); } }
 });
-addEventListener('keyup', e => { keys[e.code] = false; if (e.code === 'KeyB') vchat?.setPTT(false); });
+addEventListener('keyup', e => { keys[e.code] = false; if (e.code === 'KeyH') hornStop(); if (e.code === 'KeyB') vchat?.setPTT(false); });
 addEventListener('mousemove', e => {
   if (!(locked || dragLook) || game.paused || cityMap.isOpen()) return;
   if (player.veh || ride) { camState.yaw -= e.movementX * 0.003; camState.pitch = clamp(camState.pitch - e.movementY * 0.002, -0.3, 0.8); return; }
@@ -1565,7 +1703,10 @@ document.addEventListener('pointerlockchange', () => {
   if (!locked && !game.dead && !game.paused && !cityMap.isOpen() && lockWorked && !netUI?.chatOpen && !conOpen) pause(true);
 });
 function tryLock() { if (TC.active) return; /* touch screens have nothing to lock */ try { const p = $('c').requestPointerLock(); lockWorked = true; if (p && p.catch) p.catch(() => { lockWorked = false; }); } catch { lockWorked = false; } }
-function pause(on) { game.paused = on; $('pause').style.display = on ? 'grid' : 'none'; if (on) saveGame(); }
+function pause(on) {
+  game.paused = on; $('pause').style.display = on ? 'grid' : 'none'; if (on) { saveGame(); hornStop(); }
+  if (BUS) BUS.veh.gain.setTargetAtTime(on ? 0 : MIX_TRIM.veh * VOL.sfx, AC.currentTime, 0.08); // the engine falls silent while paused
+}
 addEventListener('resize', () => { applyRes(); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
 
 // ================================================================ actions
@@ -1685,7 +1826,7 @@ function updateWeather(dt, hours) {
   floodMesh.position.set(Math.round(camera.position.x / 50) * 50, W.flood, Math.round(camera.position.z / 50) * 50);
   if (W.rain > 0.7 && Math.random() < dt / 15) { W.flash = 0.25; sfx('thunder'); }
   W.flash = Math.max(0, W.flash - dt);
-  if (rainGain) rainGain.gain.value = W.rain * (SND.rain_loop ? 0.5 : 0.12);
+  if (rainGain) rainGain.gain.value = W.rain * (SND.rain_loop ? 0.25 : 0.06);
 }
 
 // ================================================================ save / load
@@ -1806,8 +1947,8 @@ let crowT = 5, crickT = 2;
 function ambience(dt, dayRaw) {
   if (!AC) return;
   crowT -= dt; crickT -= dt;
-  if (crowT <= 0) { crowT = SND.crows ? rand(25, 60) : rand(7, 18); if (dayRaw > 0.4 && weather.rain < 0.5 && !playSnd('crows', rand(0.08, 0.18), rand(0.95, 1.05))) { const n = 1 + (Math.random() * 3 | 0); for (let i = 0; i < n; i++) tone(820, 560, 0.22, 'sawtooth', 0.025, i * 0.32); } }
-  if (crickT <= 0) { crickT = rand(0.4, 1.4); if (dayRaw < 0.25 && weather.rain < 0.3) for (let i = 0; i < 3; i++) tone(4300, 4200, 0.04, 'sine', 0.012, i * 0.07); }
+  if (crowT <= 0) { crowT = SND.crows ? rand(25, 60) : rand(7, 18); if (dayRaw > 0.4 && weather.rain < 0.5 && !playSnd('crows', rand(0.045, 0.09), rand(0.95, 1.05), 0, 'amb')) { const n = 1 + (Math.random() * 3 | 0); for (let i = 0; i < n; i++) tone(820, 560, 0.22, 'sawtooth', 0.025, i * 0.32, 'amb'); } }
+  if (crickT <= 0) { crickT = rand(0.4, 1.4); if (dayRaw < 0.25 && weather.rain < 0.3) for (let i = 0; i < 3; i++) tone(4300, 4200, 0.04, 'sine', 0.016, i * 0.07, 'amb'); }
 }
 
 // ================================================================ frame update
@@ -1828,7 +1969,11 @@ function update(dt) {
   tA.copy(skyNight).lerp(skyDay, dayRaw).lerp(storm, W.rain * 0.7 * dayRaw); tB.copy(hazeNight).lerp(hazeDay, dayRaw).lerp(skyDusk, dusk * 0.6).lerp(storm, W.rain * 0.6 * dayRaw);
   if (W.flash > 0) { tA.lerp(new THREE.Color(0xdde6ff), W.flash * 3); tB.lerp(new THREE.Color(0xdde6ff), W.flash * 3); }
   skyU.top.value.copy(tA); skyU.bot.value.copy(tB); scene.fog.color.copy(tB); sky.position.copy(camera.position);
-  { const ff = (VR + 30) * (1 - W.rain * 0.5); scene.fog.far = ff; scene.fog.near = ff * lerp(0.1, 0.4, day); } // the view range ends in fog
+  { // the view range ends in fog; driving, the haze starts further out (a clear view down the road, flyovers and the
+    // expressway), up on a deck further still: the far edge stays where the drawn city ends
+    const ff = (VR + 30) * (1 - W.rain * 0.5), up = drive ? (drive.v.y > 4 ? 0.68 : 0.58) : 0.4;
+    scene.fog.far = ff; scene.fog.near = ff * lerp(0.1, up, day);
+  }
   hemi.intensity = lerp(0.35, 1.3, day) + W.flash * 6; hemi.color.setHex(dayRaw > 0.5 ? 0xdfe8ff : 0x8090c0);
   sun.intensity = 3.1 * day * (1 - W.rain * 0.6); sun.color.setRGB(1, 0.86 + 0.12 * dayRaw * dayRaw, 0.7 + 0.25 * dayRaw * dayRaw);
   const az = (game.t - 6) / 12 * Math.PI;
@@ -1850,7 +1995,7 @@ function update(dt) {
   phys.step(dt); crashCD -= dt;
   if (vehDirty) { vehDirty = false; refreshVehicles(player.x, player.z); }
   const night = dayRaw < 0.15;
-  if (drone) drone.gain.value = (1 - dayRaw) * 0.03;
+  if (drone) drone.gain.value = (1 - dayRaw) * 0.085;
   updateAmbience(dt, dayRaw);
   { const env = dayRaw < 0.2 && envSky.night ? envSky.night : envSky.day; if (scene.environment !== env) scene.environment = env; }
   roadWet = clamp(roadWet + (weather.rain > 0.15 ? 0.25 * weather.rain : -0.012) * dt, 0, 1); // soaks fast, dries slowly
@@ -1907,7 +2052,21 @@ function update(dt) {
     updatePlayerModel(dt, moving, sprint);
   }
   if (player.veh && player.veh.t === 'rick') S.stam = clamp(S.stam + (keys.KeyW ? 0 : 10) * dt, 0, 100);
-  if (engine) { const D = drive, motor = D && VT[D.v.t].fuelUse && D.v.fuel > 0 && W.flood <= VT[D.v.t].flood; engine.g.gain.value = motor ? 0.025 : 0; if (motor) engine.o.frequency.value = 38 + Math.abs(D.speed) * 4; }
+  if (engine) { // engine and exhaust: revs from the speed and gear (as the dials), louder and brighter on the throttle
+    const D = drive, motor = D && VT[D.v.t].fuelUse && D.v.fuel > 0 && W.flood <= VT[D.v.t].flood, t = AC.currentTime;
+    if (BUS && BUS.veh.gain.value < MIX_TRIM.veh * VOL.sfx * 0.5) BUS.veh.gain.setTargetAtTime(MIX_TRIM.veh * VOL.sfx, t, 0.08); // back up after a pause
+    if (!motor) { engine.g.gain.setTargetAtTime(0, t, 0.08); engine.ng.gain.setTargetAtTime(0, t, 0.08); }
+    else {
+      const cng = D.v.t === 'cng', kmh = Math.abs(D.speed) * 3.6, step = cng ? 14 : 24, gear = Math.min(cng ? 3 : 4, Math.floor(kmh / step));
+      const want = kmh < 1 ? (cng ? 1500 : 850) : (cng ? 2200 : 1100) + (kmh - gear * step) / step * (cng ? 3800 : 3300) + (D.thr ? 500 : 0);
+      engine.rpm += (want - engine.rpm) * Math.min(1, dt * 6);
+      const fire = engine.rpm / (cng ? 60 : 30), thr = D.thr ? 1 : 0; // firing note: a 4-cylinder fires twice a turn, a 2-stroke single once
+      engine.o.frequency.setTargetAtTime(fire, t, 0.03); engine.sub.frequency.setTargetAtTime(fire / 2, t, 0.03);
+      engine.f.frequency.setTargetAtTime((cng ? 900 : 380) + thr * (cng ? 1500 : 1100) + engine.rpm * 0.08, t, 0.05);
+      engine.g.gain.setTargetAtTime((cng ? 0.022 : 0.03) + thr * 0.035, t, 0.06);
+      engine.nb.frequency.setTargetAtTime(fire * (cng ? 3 : 2.5), t, 0.05); engine.ng.gain.setTargetAtTime(0.012 + thr * (cng ? 0.05 : 0.07), t, 0.08);
+    }
+  }
 
   // AI (ai.js): navmesh slices, Nishi / survivor / dog behaviour, the Detour crowd; attacks arrive through ai.onAttack
   const aiT = performance.now();
@@ -2005,7 +2164,7 @@ function update(dt) {
   roads.setVisibleAround(player.x, player.z, VR + 100);
   if (cratesDirty) refreshCrates(crateAt.x, crateAt.z); // a crate emptied or refilled
   slowT -= dt;
-  if (slowT <= 0) { slowT = 0.3; updateRoute(false); world.update(player.x, player.z); streamBusy = world.stats().pending > 0; refreshVehicles(player.x, player.z); syncParked(player.x, player.z); syncAiVehicles(player.x, player.z); refreshFurniture(player.x, player.z); refreshTrees(player.x, player.z); refreshCrates(player.x, player.z); for (const t of flatTiles.values()) for (const m of t.meshes) { const g = m.geometry; if (!g.boundingSphere) g.computeBoundingSphere(); const bs = g.boundingSphere; m.visible = Math.hypot(bs.center.x - player.x, bs.center.z - player.z) - bs.radius < VR + 100; } metro.setVisibleAround(player.x, player.z, VR + 150); updateBarks(); }
+  if (slowT <= 0) { slowT = 0.3; updateRoute(false); world.update(player.x, player.z); streamBusy = world.stats().pending > 0; refreshVehicles(player.x, player.z); syncParked(player.x, player.z); syncAiVehicles(player.x, player.z); refreshFurniture(player.x, player.z); fuel.update(player.x, player.z, VR + 60, 1 - dayNow); refreshTrees(player.x, player.z); refreshCrates(player.x, player.z); for (const t of flatTiles.values()) for (const m of t.meshes) { const g = m.geometry; if (!g.boundingSphere) g.computeBoundingSphere(); const bs = g.boundingSphere; m.visible = Math.hypot(bs.center.x - player.x, bs.center.z - player.z) - bs.radius < VR + 100; } metro.setVisibleAround(player.x, player.z, VR + 150); updateBarks(); }
 
   if (S.hp <= 0 && !game.dead) die();
 }
@@ -2243,7 +2402,7 @@ netUI = createNetUI({
   onChatOpen: (open, sent) => { if (open) { coopNoInput(); vchat?.setPTT(false); document.exitPointerLock?.(); } else if (sent && !game.paused && !game.dead) tryLock(); },
 });
 if (netUI.code) netUI.setMode('join'); // an invite link: index.html?room=ABCDE
-vchat = createVoice({ net, getAC: () => AC, getPos: id => { const R = remotes.get(id); return R && R.has ? R.s : null; }, onStatus: (k, x) => coopVoiceStatus(k, x), onChange: () => coopRoomUI() });
+vchat = createVoice({ net, getAC: () => AC, getOut: () => BUS && BUS.chat, getPos: id => { const R = remotes.get(id); return R && R.has ? R.s : null; }, onStatus: (k, x) => coopVoiceStatus(k, x), onChange: () => coopRoomUI() });
 
 const urlQ = new URLSearchParams(location.search);
 function coopNext() {
@@ -2518,7 +2677,7 @@ function coopRenderNishi(now, dt) {
     if (NISHI_KIND[r.v].hint && !nishiHinted.has(r.v) && r.v !== 'petni' && dist < 80) { nishiHinted.add(r.v); say(t(NISHI_KIND[r.v].hint)); }
     if (now - r.predT > 1500 || e.hp < r.hpPred) r.hpPred = e.hp;
     if (e.anim !== r.anim) {
-      if (e.anim === 'Attack') { r.ch?.once('Attack'); nishiSound(r, 'start'); r.dmgAt = now + (NISHI_TYPES[r.v]?.windup || 0) * 1000 + 60; }
+      if (e.anim === 'Attack') { r.ch?.once('Attack'); nishiSound(r, 'start'); r.dmgAt = now + (NISHI_TYPES[r.v]?.windup || 0) * 1000 + 60; if (Math.hypot(r.x - player.x, r.z - player.z) < 14) scape.stinger(); }
       else if (e.anim === 'Wail') { if (r.ch?.hasClip('Wail')) r.ch.play('Wail', 0.25); nishiSound(r, 'wail'); if (!nishiHinted.has('petni')) { nishiHinted.add('petni'); say(t(NISHI_KIND.petni.hint)); } }
       else if (e.anim === 'Death') { r.ch?.once('Death'); nishiSound(r, 'death'); }
       else if (e.anim === 'Float' && r.ch?.current() === 'Wail') r.ch.play('Float', 0.4);
@@ -2550,7 +2709,7 @@ function coopRenderDogs(now, dt) {
     const d = Math.hypot(s.x - player.x, s.z - player.z);
     r.sp += (Math.min(10, Math.hypot(s.x - r.px, s.z - r.pz) / Math.max(dt, 1e-3)) - r.sp) * Math.min(1, dt * 5); r.px = s.x; r.pz = s.z;
     r.g.position.set(s.x, s.y, s.z); r.g.rotation.y = s.yaw;
-    if (e.anim === 'Bark' && r.anim !== 'Bark' && AC) { const k = clamp(1 - d / 45, 0.12, 1), lo = rand(0.9, 1.15); if (!playSnd('dog_bark', 0.4 * k, lo)) for (const dl of [0, 0.17]) { tone(190 * lo, 105 * lo, 0.09, 'square', 0.1 * k, dl); noiseBurst(0.07, 800, 0.22 * k, dl); } }
+    if (e.anim === 'Bark' && r.anim !== 'Bark' && AC) { const k = clamp(1 - d / 45, 0.12, 1), lo = rand(0.9, 1.15); if (!playSnd('dog_bark', 0.75 * k, lo)) for (const dl of [0, 0.17]) { tone(190 * lo, 105 * lo, 0.09, 'square', 0.1 * k, dl); noiseBurst(0.07, 800, 0.22 * k, dl); } }
     r.anim = e.anim;
     if (r.ch && d < 90) { const p = e.anim; r.ch.play(p, 0.3, p === 'Walk' ? clamp(r.sp / 1.4, 0.6, 1.4) : p === 'Trot' ? clamp(r.sp / 3, 0.7, 1.4) : p === 'Run' ? clamp(r.sp / 6, 0.7, 1.3) : 1); r.ch.update(dt); }
   }
@@ -3107,6 +3266,13 @@ $('cont').onclick = () => enterArea(async () => {
 $('go').onclick = () => openCreator();
 $('cStart').onclick = () => netUI.mode !== 'single' ? coopEnter() : enterArea(async () => { creatorOpen = false; cur.name = ($('cName').value || '').trim().slice(0, 18) || cur.name; clearSave(); newGame({ ...cur }); await prepareArea(player.x, player.z); begin(); say(t('Dhaka is silent. Find Rahim Chacha: follow the gold light.')); say(t('Crates mark real shops. Press E beside one. F gets into vehicles.')); if (starter) say(t('Your white sedan is parked nearby (75% fuel). Cars show as white boxes on the minimap. Walk up to one and press F.')); });
 $('resume').onclick = () => { pause(false); audioInit(); tryLock(); };
+$('muteBtn').onclick = () => setMuted(!muted); setMuted(muted);
+// volume sliders (pause menu): master, music, effects; saved with the mute setting
+for (const [id, k] of [['volMaster', 'master'], ['volMusic', 'music'], ['volSfx', 'sfx']]) {
+  const el = $(id); el.value = Math.round(VOL[k] * 100);
+  el.oninput = () => { VOL[k] = el.value / 100; mixLevels(); if (k === 'music' && VOL.music > 0 && !scape.music) scape.setMusic(true); try { localStorage.setItem('nishiVol', JSON.stringify(VOL)); } catch { /* not saved */ } };
+  el.onchange = () => { if (k === 'sfx' && AC) sfx('pick'); }; // a blip to judge the level by
+}
 $('headBtn').onclick = () => head.toggle(); // the camera permission prompt needs a click like this one
 $('again').onclick = () => coop() ? coopRespawn(true) : enterArea(async () => { newGame(); await prepareArea(player.x, player.z); $('dead').style.display = 'none'; game.paused = false; tryLock(); });
 // ---- restart and quit (pause screen; quit also on the death screen)
@@ -3141,6 +3307,7 @@ console.log('[load] total', Math.round(performance.now() - T0), 'ms');
 const readyText = () => { $('progt').textContent = t('Dhaka is ready: {b} buildings, {v} vehicles, {s} shops.', { b: fmtN(BUILDING_COUNT), v: fmtN(veh.length), s: fmtN(loot.length) }); };
 readyText();
 function refreshLang() {
+  setMuted(muted); // the mute button's label
   touch.refreshLabels();
   for (const n of Object.values(npcObjs)) drawLabel(n.g.userData.tag, npcName(n), pick(n.role, n.roleBn));
   for (const b of document.querySelectorAll('.langBtn')) b.textContent = lang === 'bn' ? 'English' : 'বাংলা';
@@ -3151,7 +3318,7 @@ for (const b of document.querySelectorAll('.langBtn')) b.onclick = () => { setLa
 refreshLang();
 $('prog').firstChild.style.width = '100%';
 $('go').disabled = false;
-window.__game = { head, voices, scape, barks, get AC() { return AC; }, get dayNow() { return dayNow; }, player, S, inv, get game() { return game; }, get gfx() { return gfx; }, setQuality, get resScale() { return resScale; }, camera, renderer, scene, composer, bloom, sun, planTiles: (x, z) => world.update(x, z), world, prepareArea, weather, veh, enemies, dogs, ai, get aiMs() { return aiMs; }, spawnNishi: (variant, x = player.x + 30, z = player.z) => spawnNishi(variant || 'nishi', x, z), loot, npcObjs, setTime: t => { game.t = t; }, get cityMap() { return cityMap; }, roads, props, metro, moveVehicle(v, x, z, y, a) {
+window.__game = { head, voices, scape, barks, get AC() { return AC; }, mix: { get BUS() { return BUS; }, get engine() { return engine; }, get drive() { return drive; }, pause, VOL, MIX_TRIM, SND_TRIM, SND, mixLevels, sfx, playSnd, tone, noiseBurst, hornStart: () => hornStart(), hornStop: () => hornStop() }, get dayNow() { return dayNow; }, player, S, inv, get game() { return game; }, get gfx() { return gfx; }, setQuality, get resScale() { return resScale; }, camera, renderer, scene, composer, bloom, sun, planTiles: (x, z) => world.update(x, z), world, prepareArea, weather, veh, enemies, dogs, ai, get aiMs() { return aiMs; }, spawnNishi: (variant, x = player.x + 30, z = player.z) => spawnNishi(variant || 'nishi', x, z), loot, npcObjs, setTime: t => { game.t = t; }, get cityMap() { return cityMap; }, roads, props, metro, moveVehicle(v, x, z, y, a) {
   if (v.driven && drive && drive.v === v) { Object.assign(v, { x, z, y: y || 0, a }); drive.pv.teleport(x, y || 0, z, a); drive.dry = { x, y: y || 0, z, a }; player.x = x; player.z = z; player.y = y || 0; return; }
   gDel(vehGrid, v.id, v.x, v.z); Object.assign(v, { x, z, y, a, pitch: 0, roll: 0 }); gAdd(vehGrid, v.id, x, z);
   if (physParked.has(v.id)) phys.addParked(v.id, v.t, x, y || 0, z, a); // addParked replaces the old body

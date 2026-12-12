@@ -80,6 +80,7 @@ button:disabled{background:#555;box-shadow:none;cursor:wait}
 .bgs button small{display:block;font:400 13px/1.35 "Hind Siliguri",sans-serif;opacity:.85}
 .bgs button[aria-pressed=true]{background:#e8317a40;border-color:var(--gold)}
 button.ghost{background:transparent;border:2px solid #fff5;box-shadow:none}
+.vols{display:flex;gap:14px;flex-wrap:wrap;margin:6px 0 2px}.vols label{display:flex;align-items:center;gap:8px;font-size:14px;opacity:.92}.vols input{width:120px;accent-color:#f2b33d}
 @media(max-width:700px){.cgrid{grid-template-columns:1fr}#cprev{height:260px}}
 @media(max-width:600px){#clock{right:16px;top:220px}#log{width:70vw}}
 
@@ -212,7 +213,8 @@ body.incarfp .cm-chip{bottom:auto!important;top:52px}
 
 <div class="screen" id="pause" style="display:none">
   <div class="panel"><button class="langBtn" type="button">English</button><h2 data-bn="বিরতি">Paused</h2><p data-bn="শহর অপেক্ষা করছে। আপনার মাউস এখন মুক্ত।">The city waits. Your mouse is free.</p>
-  <p style="display:flex;gap:12px;flex-wrap:wrap"><button id="resume" data-bn="চালিয়ে যান">Resume</button><button id="restartBtn" class="ghost" type="button" data-bn="↻ নতুন করে শুরু">↻ Restart</button><button id="quitBtn" class="ghost" type="button" data-bn="⏏ মেনুতে ফিরুন">⏏ Quit to menu</button><button id="headBtn" class="ghost" type="button" data-bn="হেড ট্র্যাকিং (ওয়েবক্যাম): বন্ধ">Head tracking (webcam): off</button></p></div>
+  <div class="vols"><label><span data-bn="সব শব্দ">Volume</span><input type="range" id="volMaster" min="0" max="100"></label><label><span data-bn="গান">Music</span><input type="range" id="volMusic" min="0" max="100"></label><label><span data-bn="ইফেক্ট">Effects</span><input type="range" id="volSfx" min="0" max="100"></label></div>
+  <p style="display:flex;gap:12px;flex-wrap:wrap"><button id="resume" data-bn="চালিয়ে যান">Resume</button><button id="muteBtn" class="ghost" type="button">🔊 Sound on</button><button id="restartBtn" class="ghost" type="button" data-bn="↻ নতুন করে শুরু">↻ Restart</button><button id="quitBtn" class="ghost" type="button" data-bn="⏏ মেনুতে ফিরুন">⏏ Quit to menu</button><button id="headBtn" class="ghost" type="button" data-bn="হেড ট্র্যাকিং (ওয়েবক্যাম): বন্ধ">Head tracking (webcam): off</button></p></div>
 </div>
 
 <div class="screen" id="dead" style="display:none">
