@@ -165,3 +165,17 @@ The report lists node, material and animation names, bones, triangles per mesh, 
   - Local +Z is the thumb side, which points forward when the arm hangs.
   - The palm faces local −X.
   - A bat gripped in the fist runs along local ±Z.
+
+## CNG auto-rickshaw (Sketchfab, CC BY 4.0)
+
+`convert_cng.py` turns "CNG" by asrafullislamsiam (Sketchfab, CC BY 4.0; unzip the glTF download into
+`data/asset_downloads/sketchfab_cng/unzipped/`) into `game/assets/vehicles/cng.glb`: the leaves, bolts and the model's
+own wheels go (their centres and size are measured from its tyres), it is scaled to 1.8 m and stood on the ground, each
+part is decimated to a budget (about 11k triangles in all) with its texture baked into vertex colours, and it is split
+into Paint (the green faces, stored grey so each CNG takes its own shade), Trim, Glass, Head and Tail. Wheel, lamp, plate
+and bounds data go in the scene extras (`dhaka_vehicle`), which `models.js` `loadVehicleGLB` reads; `main.js` fits the
+CNG's physics wheels, size, seats and first-person eye to it.
+
+```
+"C:\Program Files\Blender Foundation\Blender 5.3\blender.exe" -b --factory-startup --python D:\gameBuild\tools\blender\convert_cng.py
+```

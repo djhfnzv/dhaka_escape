@@ -187,10 +187,13 @@ export async function loadCabinGLB(url, loader) {
 // The GLB holds Paint (white, recoloured per car), Trim, Glass, Head and Tail (COLOR_0 per face), in three.js axes (+x forward,
 // y up, wheels on y = 0); the scene extras give the wheels, lamps and plates. Returns the same shape as buildSedan(),
 // or null if the file is missing or not in that form (the game then keeps the procedural sedan).
-export async function loadSedanGLB(url, loader) {
-  let gltf; try { gltf = await loader.loadAsync(url); } catch (e) { console.warn('sedan GLB unavailable, using the built-in sedan', e); return null; }
-  const raw = gltf.scene.userData && gltf.scene.userData.dhaka_sedan, ex = typeof raw === 'string' ? JSON.parse(raw) : raw;
-  if (!ex || !ex.wheelPos) { console.warn('sedan GLB has no wheel data'); return null; }
+export const loadSedanGLB = (url, loader) => loadVehicleGLB(url, loader, { key: 'dhaka_sedan', steerWheels: 2, label: 'sedan' });
+// a converted vehicle (tools/blender/convert_sedan.py, convert_cng.py): meshes Paint, Trim (+ Glass, Head, Tail) and the
+// wheel, lamp, plate and bounds data in the scene extras under `key`; null if missing (the caller builds its own)
+export async function loadVehicleGLB(url, loader, { key = 'dhaka_vehicle', steerWheels = 1, label = 'vehicle' } = {}) {
+  let gltf; try { gltf = await loader.loadAsync(url); } catch (e) { console.warn(`${label} GLB unavailable, using the built-in one`, e); return null; }
+  const raw = gltf.scene.userData && gltf.scene.userData[key], ex = typeof raw === 'string' ? JSON.parse(raw) : raw;
+  if (!ex || !ex.wheelPos) { console.warn(`${label} GLB has no wheel data`); return null; }
   gltf.scene.updateMatrixWorld(true);
   const geo = {};
   gltf.scene.traverse(o => {
@@ -202,13 +205,13 @@ export async function loadSedanGLB(url, loader) {
     if (!g.attributes.normal) g.computeVertexNormals();
     g.setAttribute('color', new THREE.BufferAttribute(col, 3)); geo[o.name] = g;
   });
-  if (!geo.Paint || !geo.Trim) { console.warn('sedan GLB needs meshes Paint and Trim'); return null; }
+  if (!geo.Paint || !geo.Trim) { console.warn(`${label} GLB needs meshes Paint and Trim`); return null; }
   const wheel = wheelGeo(ex.wheelR, ex.wheelW), wheelPos = ex.wheelPos;
   // parked cars: one static mesh (glass and lamps in their own colours); a driven car draws glass and lamps apart
   // (see-through glass, lamps that light up: main.js makeDriven)
   return {
     paint: geo.Paint, trim: geo.Trim, glass: geo.Glass || null, headLamp: geo.Head || null, tailLamp: geo.Tail || null,
-    trimStatic: merge([geo.Trim, geo.Glass, geo.Head, geo.Tail, ...placeWheels(wheel, wheelPos)]), wheel, wheelPos, steerWheels: 2,
+    trimStatic: merge([geo.Trim, geo.Glass, geo.Head, geo.Tail, ...placeWheels(wheel, wheelPos)].filter(Boolean)), wheel, wheelPos, steerWheels,
     plates: plates(ex.plates), lights: { head: ex.head, tail: ex.tail }, bounds: ex.bounds, fromGLB: true,
   };
 }

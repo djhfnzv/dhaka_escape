@@ -10,7 +10,7 @@ import { FXAAShader } from 'three/addons/shaders/FXAAShader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
-import { buildSedan, loadSedanGLB, sedanCabin, loadCabinGLB, buildCNG, buildRickshaw, buildBus, buildPerson, animatePerson, plateTexture, drawLabel } from './models.js';
+import { buildSedan, loadSedanGLB, loadVehicleGLB, sedanCabin, loadCabinGLB, buildCNG, buildRickshaw, buildBus, buildPerson, animatePerson, plateTexture, drawLabel } from './models.js';
 import { loadCharacterAssets, makeCharacter, makeNishi, makeDog, dogReady } from './characters.js';
 import { t, pick, lang, setLang, applyStatic, digits, fmtN } from './i18n.js';
 import { createCityMap, buildSearchIndex, searchPlaces } from './citymap.js';
@@ -614,7 +614,14 @@ const VT = {
   bus: { hl: 5.3, hw: 1.27, static: true, R: 360, cap: 50, name: 'Bus' },
 };
 // the sedan: the converted compact car (assets/vehicles/sedan.glb, tools/blender/convert_sedan.py), else the built-in one
-const MOD = { sedan: (await loadSedanGLB('assets/vehicles/sedan.glb', new GLTFLoader())) || buildSedan(), cng: buildCNG(), rick: buildRickshaw(), bus: buildBus() };
+// the CNG: "CNG" by asrafullislamsiam (Sketchfab, CC BY 4.0) converted by tools/blender/convert_cng.py, else the built-in one
+const MOD = { sedan: (await loadSedanGLB('assets/vehicles/sedan.glb', new GLTFLoader())) || buildSedan(),
+  cng: (await loadVehicleGLB('assets/vehicles/cng.glb', new GLTFLoader(), { steerWheels: 1, label: 'CNG' })) || buildCNG(), rick: buildRickshaw(), bus: buildBus() };
+if (MOD.cng.fromGLB) { // physics wheels, size and footprint from the model
+  const W = MOD.cng.wheelPos, B = MOD.cng.bounds, P = VEHICLES.cng;
+  P.wheels = W.map(p => [p[0], p[2]]); P.r = VT.cng.r = W[0][1];
+  P.hl = VT.cng.hl = +((B[1][0] - B[0][0]) / 2).toFixed(2); P.hw = VT.cng.hw = +((B[1][2] - B[0][2]) / 2).toFixed(2); P.y1 = B[1][1] - 0.05;
+}
 if (MOD.sedan.fromGLB) { // the physics wheels sit where the model's wheels are, at their size; the Blender-built cabin
   MOD.sedan.cabin = await loadCabinGLB('assets/vehicles/sedan_cabin.glb', new GLTFLoader());
   const W = MOD.sedan.wheelPos; VEHICLES.sedan.wheels = W.map(p => [p[0], p[2]]); VEHICLES.sedan.r = W[0][1];
@@ -1366,7 +1373,7 @@ function updateDriving(dt, day) {
   // camera: driver's seat (first person) or chase (third person)
   camState.yaw *= 1 - Math.min(1, (thr ? 1.5 : 0.3) * dt);
   if (!game.tp) {
-    const [lx, ly, lz] = { sedan: MOD.sedan.fromGLB ? [-0.19, 1.2, 0.37] : [-0.15, 1.2, 0.36], cng: [0.35, 1.5, 0], rick: [0.1, 1.85, 0] }[v.t]; // the driver's eyes
+    const [lx, ly, lz] = { sedan: MOD.sedan.fromGLB ? [-0.19, 1.2, 0.37] : [-0.15, 1.2, 0.36], cng: MOD.cng.fromGLB ? [0.17, 1.33, 0] : [0.35, 1.5, 0], rick: [0.1, 1.85, 0] }[v.t]; // the driver's eyes
     camera.position.copy(_v.set(lx, ly, lz).applyQuaternion(D.g.quaternion).add(D.g.position)); // the seat, tilted with the body
     camera.rotation.set(clamp(camState.pitch - 0.18, -0.6, 0.5) + q.pitch + (v.t === 'sedan' ? 0.035 : 0), v.a - Math.PI / 2 + camState.yaw, 0); // (eyes a touch up the road over a sedan's dash)
     camState.pos.copy(camera.position);
@@ -2893,7 +2900,8 @@ function coopFrame(dt) {
 const SEATS = {
   sedan: MOD.sedan.fromGLB ? [[-0.2, -0.04, 0.37], [-0.2, -0.04, -0.37], [-1.02, -0.04, 0.45], [-1.02, -0.04, 0], [-1.02, -0.04, -0.45]] // driver, front passenger, three on the back seat
     : [[-0.15, 0.35, 0.36], [-0.15, 0.35, -0.36], [-1.05, 0.35, 0.36], [-1.05, 0.35, -0.36]],
-  cng: [[0.4, 0.4, 0], [-0.72, 0.4, 0.38], [-0.72, 0.4, 0], [-0.72, 0.4, -0.38]],
+  cng: MOD.cng.fromGLB ? [[0.23, 0.22, 0], [-0.52, 0.24, 0.38], [-0.52, 0.24, 0], [-0.52, 0.24, -0.38]] // the model's driver seat and rear bench (cushions at 0.73 and 0.75 m)
+    : [[0.4, 0.4, 0], [-0.72, 0.4, 0.38], [-0.72, 0.4, 0], [-0.72, 0.4, -0.38]],
   rick: [[0.15, 0.03, 0], [-0.8, 0.47, 0.27], [-0.8, 0.47, -0.27]],
 };
 let ride = null; // a passenger: { id: the driver's player id, seat, t: vehicle type, lost: seconds without their vehicle }
