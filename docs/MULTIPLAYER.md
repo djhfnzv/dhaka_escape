@@ -46,11 +46,11 @@ Names and chat are always displayed with `textContent`, never `innerHTML`.
   - Dying respawns you at the nearest teammate after 10 s instead of ending the game, and the run ends only when everyone is down.
 - **Text chat:** Enter opens a chat box (game keys are blocked while typing). Messages fade from the log after 20 s, and a few quick phrases sit on number keys while the chat box is open.
 - **Voice chat:**
-  - WebRTC peer-to-peer audio, a full mesh for up to 8 players, with signalling over `rtc` messages and public STUN (`stun:stun.l.google.com:19302`).
+  - WebRTC peer-to-peer audio, a full mesh for up to 8 players, with signalling over `rtc` messages. ICE servers come from `api/turn.js`: public STUN, plus a TURN relay when one is configured.
   - Push-to-talk on **B**, with an optional open-mic toggle. Microphone permission is requested only when the player first turns voice on.
   - Per-player mute, plus a speaking indicator over name tags.
   - Positional audio: a PannerNode at each remote player, so friends sound nearer or further.
-  - Limitation: some strict networks need a TURN server, which isn't included; voice then fails gracefully while text keeps working.
+  - Without a TURN relay configured, strict networks can't connect; voice then fails gracefully while text keeps working.
 - **Offline:** single player must keep working exactly as now. All networking is skipped if no room is joined.
 
 
@@ -67,4 +67,7 @@ The protocol above was extended during implementation. `game/netroom.js` is the 
 - Rate limits: chat burst 5 then 1/s, loot burst 6 then 1/s, barrels 0.5 s apart, `hello` within 20 s.
 - `leave` also sends `left {id: you}` to the leaver. Player ids are server-assigned integers.
 - Transports: `ws` (Node server, `/ws`) is tried first; without it the browser hosts over WebRTC (`p2p`, DataChannels `rel`, `pose`, `sig`), with signalling through `api/` on Vercel or `?signal=local` between tabs.
-- No TURN relay yet: players behind strict NATs cannot join p2p rooms.
+- ICE servers: `GET /api/turn` returns STUN, plus TURN from Cloudflare Realtime, Metered or fixed env credentials (README, *Relay for strict networks*). The client asks once per page and falls back to STUN only.
+- Network blips: on `disconnected` or `failed`, the joiner restarts ICE. Renegotiation goes through the signalling mailbox while the link is down, and either side drops the peer after 15 to 16 s without recovery. `net.js` then rejoins.
+- Hidden tabs: the room tick, pings, signalling polls and ICE timers run on `bgTimer` (signal.js, a dedicated worker's timers, which browsers don't slow in background tabs). While a co-op tab draws no frames, main.js steps `update()` and `coopFrame()` at 10 Hz without rendering.
+- Interpolation delay adapts to jitter: 120 ms on a steady link, growing to as much as 450 ms when snapshots arrive late, then settling back over a few seconds.

@@ -38,6 +38,7 @@ const CSS = `
 .mp-voice button[aria-pressed=true]{background:var(--teal);border-color:var(--gold)}
 .mp-voice small{opacity:.8;font-size:13px}
 #mpChip{top:14px;left:50%;transform:translateX(-50%);background:#141634c8;border:2px solid var(--teal);border-radius:12px;padding:2px 12px;font:600 14px "Hind Siliguri",sans-serif;display:none;white-space:nowrap}
+body.incarfp #mpChip{top:94px} /* in a cab in first person the vehicle strip and the road name sit at the top */
 #mpChip i{display:inline-block;width:9px;height:9px;border-radius:50%;background:#c0102a;margin-left:8px;vertical-align:middle;visibility:hidden}
 #mpChip i.on{visibility:visible;box-shadow:0 0 0 3px #c0102a66}
 #mpChat{left:16px;bottom:168px;width:min(380px,calc(100vw - 32px));display:flex;flex-direction:column;gap:4px;z-index:2}

@@ -95,6 +95,15 @@ test('interp: sender timestamps map onto the receiver clock (jitter removed)', (
   B.push({ x: 0 }, 5000 + 30, 0); B.push({ x: 1 }, 5000 + 66 + 90, 66); B.push({ x: 2 }, 5000 + 133 + 30, 133); // 30-90 ms jitter
   assert.ok(Math.abs(B.sample(5030 + 100).x - 1.5) < 0.02, String(B.sample(5130).x));
 });
+test('interp: the delay grows with jitter and settles back on a steady link', () => {
+  const B = net.createInterp();
+  for (let i = 0; i < 30; i++) B.push({ x: i }, 1000 + i * 66 + 5, i * 66);
+  assert.equal(B.delay, net.INTERP_MS);
+  for (let i = 30; i < 60; i++) B.push({ x: i }, 1000 + i * 66 + (i % 3 ? 5 : 260), i * 66); // every third one 255 ms late
+  assert.ok(B.delay > 250 && B.delay <= 450, String(B.delay));
+  for (let i = 60; i < 400; i++) B.push({ x: i }, 1000 + i * 66 + 5, i * 66);
+  assert.equal(B.delay, net.INTERP_MS);
+});
 test('clock: hours per second, multiplier or seconds per day; days roll over', () => {
   assert.equal(net.clockRate(0.04), 0.04); assert.equal(net.clockRate(undefined), 0.04); assert.equal(net.clockRate(2), 0.08); assert.equal(net.clockRate(1200), 0.02);
   const c = net.advanceClock({ t: 23.9, day: 3, hps: 0.04 }, 10); assert.equal(c.day, 4); assert.ok(Math.abs(c.t - 0.3) < 1e-9);

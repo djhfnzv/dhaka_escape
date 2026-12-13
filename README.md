@@ -29,7 +29,15 @@ Before pushing, check the sizes: `python tools/check_sizes.py`. It fails if any 
 
 Tests (Node.js 24, no install): `node --test "server/test/*.test.mjs"` (server and room logic) and `node game/dev/test/net.test.mjs` (co-op client, peer-to-peer, signalling, voice, lobby). To try co-op alone, `node game/dev/mp_bot.mjs --room ABCDE --bots 2 --follow` adds test players to a room, and two tabs of `index.html?signal=local` can host and join each other with no API.
 
-Limitation: some strict networks (some mobile carriers and offices) block direct browser-to-browser connections. Players on them can't join over the internet until a TURN relay is added.
+**Relay for strict networks (recommended).** Many mobile carriers and offices block direct browser-to-browser connections, and players on them can't join (*Could not reach the host*). `api/turn.js` hands the game a TURN relay for those players once one of these is set in **Vercel → Project → Settings → Environment Variables**, followed by a redeploy:
+
+- **Cloudflare Realtime TURN** (free up to 1000 GB a month): in the Cloudflare dashboard, open **Realtime → TURN Server** and create a TURN key. Set `CLOUDFLARE_TURN_KEY_ID` to the key's ID and `CLOUDFLARE_TURN_API_TOKEN` to its API token.
+- **or Metered.ca** (free 500 MB a month): `METERED_DOMAIN` (e.g. `yourapp.metered.live`) and `METERED_API_KEY`.
+- **or any TURN server:** `TURN_URLS` (comma separated), `TURN_USERNAME` and `TURN_CREDENTIAL`.
+
+`https://<your site>/api/turn` then answers with `"relay": true`. Without a relay, co-op still works for players whose networks allow direct connections.
+
+The room keeps running while the host's tab is hidden or minimised. A worker timer keeps the room's clock and the host's Nishi and dogs going, and the game steps without drawing. A brief network drop, such as a phone changing towers, is retried for 15 s before the player is dropped.
 
 ## Controls
 
@@ -96,7 +104,7 @@ The character models are rebuilt with Blender 5.3 from a script; see `tools/blen
 | `game/models.js` | Procedural vehicle models |
 | `game/i18n.js` | English and Bangla text |
 | `game/assets/` | CC0 textures, trees, props and sky (see `game/assets/LICENSES.md`) |
-| `api/` | Vercel functions: `room.js` and `signal.js` (co-op room codes and WebRTC introductions, using Upstash Redis) |
+| `api/` | Vercel functions: `room.js` and `signal.js` (co-op room codes and WebRTC introductions, using Upstash Redis), `turn.js` (STUN/TURN servers for co-op) |
 | `server/` | Node.js co-op server for local and LAN play (`server.mjs`), with tests |
 | `tools/` | Data pipeline (`fetch_full.py`, `build_world.py`, `check_world.py`), size check, Blender scripts, WebAssembly kernel source |
 | `docs/` | `MODULES.md` (world and road data), `ENGINE.md` (streaming and tile format), `MULTIPLAYER.md` (co-op protocol) |

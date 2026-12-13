@@ -21,6 +21,34 @@ const ALPHA = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 export const makeCode = (rnd = Math.random) => { let s = ''; for (let i = 0; i < 5; i++) s += ALPHA[Math.floor(rnd() * ALPHA.length) % ALPHA.length]; return s; };
 export const randomId = (n = 10, rnd = Math.random) => { const A = 'abcdefghijkmnpqrstuvwxyz23456789'; let s = 'p'; for (let i = 0; i < n; i++) s += A[Math.floor(rnd() * A.length) % A.length]; return s; };
 
+// Timers that keep running in a hidden tab. Browsers slow a background tab's own timers to once a second, and after
+// five minutes to once a minute, which froze a co-op room whenever its host switched tab or minimised the window. A
+// dedicated worker's timers are not slowed, so the room's clock, pings and signalling polls run from one (plain timers
+// where there is no Worker, e.g. node tests). Ids are strings 'b1', 'b2'...; bgTimer.clear() takes either kind.
+let bgW = null, bgN = 0; const bgFns = new Map();
+function bgWorker() {
+  if (bgW !== null) return bgW;
+  bgW = false;
+  try {
+    if (typeof Worker === 'undefined' || typeof Blob === 'undefined' || typeof document === 'undefined') return bgW;
+    const src = 'const T=new Map();onmessage=e=>{const[k,id,ms]=e.data;if(k==="s")T.set(id,setTimeout(()=>{T.delete(id);postMessage(id)},ms));else if(k==="i")T.set(id,setInterval(()=>postMessage(id),ms));else{const t=T.get(id);clearTimeout(t);clearInterval(t);T.delete(id)}}';
+    const w = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+    w.onmessage = e => { const f = bgFns.get(e.data); if (!f) return; if (f.once) bgFns.delete(e.data); try { f.fn(); } catch (err) { console.error('[bgTimer]', err); } };
+    w.onerror = () => { bgW = false; }; // blocked (e.g. a strict CSP): later timers fall back to plain ones
+    bgW = w;
+  } catch { bgW = false; }
+  return bgW;
+}
+export const bgTimer = {
+  setTimeout(fn, ms) { const w = bgWorker(); if (!w) return setTimeout(fn, ms); const id = 'b' + (++bgN); bgFns.set(id, { fn, once: true }); w.postMessage(['s', id, ms]); return id; },
+  setInterval(fn, ms) { const w = bgWorker(); if (!w) return setInterval(fn, ms); const id = 'b' + (++bgN); bgFns.set(id, { fn, once: false }); w.postMessage(['i', id, ms]); return id; },
+  clear(id) {
+    if (id == null) return;
+    if (typeof id === 'string' && id[0] === 'b') { bgFns.delete(id); if (bgW) bgW.postMessage(['c', id]); }
+    else { clearTimeout(id); clearInterval(id); }
+  },
+};
+
 export class SignalError extends Error {
   constructor(message, status = 0) { super(message); this.status = status; }
   get notConfigured() { return this.status === 503; }
@@ -95,7 +123,7 @@ export function createSignalSession(sig, room, me, onMsg, { fast = 400, idle = 0
   function schedule() {
     if (stopped || busy || timer) return;
     const d = delay(); if (!d) return;
-    timer = setTimeout(run, d);
+    timer = bgTimer.setTimeout(run, d);
   }
   async function run() {
     timer = null; if (stopped || busy) return;
@@ -112,9 +140,9 @@ export function createSignalSession(sig, room, me, onMsg, { fast = 400, idle = 0
   }
   return {
     start() { stopped = false; sig.listen?.(room, me); run(); },
-    stop() { stopped = true; if (timer) clearTimeout(timer); timer = null; },
+    stop() { stopped = true; if (timer) bgTimer.clear(timer); timer = null; },
     // poll every `fast` ms for the next ms milliseconds (a peer is connecting)
-    hurry(ms = 20000) { fastUntil = Math.max(fastUntil, now() + ms); if (timer) { clearTimeout(timer); timer = null; } if (!stopped) schedule(); },
+    hurry(ms = 20000) { fastUntil = Math.max(fastUntil, now() + ms); if (timer) { bgTimer.clear(timer); timer = null; } if (!stopped) schedule(); },
     calm() { fastUntil = 0; },
     send(to, kind, data) {
       const p = chain.then(() => sig.send(room, me, to, kind, data));

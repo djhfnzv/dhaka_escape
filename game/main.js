@@ -29,6 +29,7 @@ import { createPhysics, loadRapier, VEHICLES } from './physics.js';
 import { createAI, loadRecast, insideSafe, NISHI_TYPES } from './ai.js';
 import { createNet, createVoice, GIVE_ITEMS } from './net.js';
 import { createNetUI } from './netui.js';
+import { bgTimer } from './signal.js';
 applyStatic();
 loadRapier().catch(() => {}); // start the Rapier WASM download now; createPhysics (vehicles section) awaits the same promise
 loadRecast().catch(() => {}); // same for recast-navigation (Nishi, survivors, dogs); createAI (physics section) awaits it
@@ -3216,7 +3217,9 @@ function applyHead() {
   camera.rotation.y += h.yaw; camera.rotation.x = clamp(camera.rotation.x + h.pitch, -1.5, 1.5); camera.rotation.z += h.roll * 0.35;
   if (!game.tp) { camera.translateX(h.x); camera.translateY(h.y); } // lean around corners in first person
 }
+let frameAt = 0;
 function frame() {
+  frameAt = performance.now();
   const raw = clock.getDelta(), dt = Math.min(0.05, raw);
   if (!game.paused && !game.dead) playT += raw;
   // Hold about 60 fps: every second, if frames were slow, first switch off FXAA (Low and Medium), then lower the render
@@ -3256,6 +3259,23 @@ function frame() {
   requestAnimationFrame(frame);
 }
 frame();
+// Co-op with this tab hidden (another tab, minimised, a phone's app switcher): the browser stops drawing frames, but
+// the room must not stop. The host runs the Nishi and dogs for everyone, and every player's pose keeps their teammates
+// from freezing. A worker timer (signal.js bgTimer, not slowed in a hidden tab) steps the game ten times a second
+// without drawing; the player stands still (no input) as while paused in co-op.
+let bgAt = 0;
+bgTimer.setInterval(() => {
+  const n = performance.now();
+  if (!coop() || n - frameAt < 300) { bgAt = 0; return; } // frames are running
+  if (!bgAt) { bgAt = n; return; }
+  let left = Math.min(0.3, (n - bgAt) / 1000); bgAt = n;
+  try {
+    coopNoInput();
+    while (left > 0.001) { const dt = Math.min(0.05, left); left -= dt; update(dt); }
+    clock.getDelta(); // the next drawn frame starts from now, not from when the tab was hidden
+    coopFrame(0.1);
+  } catch (e) { console.warn('[coop] background step', e); }
+}, 100);
 addEventListener('pagehide', () => { saveGame(); if (coop()) net.leave(); });
 document.addEventListener('visibilitychange', () => { if (document.hidden) saveGame(); });
 
