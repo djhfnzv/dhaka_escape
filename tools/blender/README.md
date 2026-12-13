@@ -197,3 +197,33 @@ top at 1.03 m and the bench cushion top at 0.975 m. So the pedalling rider and t
 ```
 "C:\Program Files\Blender Foundation\Blender 5.3\blender.exe" -b --factory-startup --python D:\gameBuild\tools\blender\make_rickshaw.py
 ```
+
+## Dhaka city bus and its cabin (our own model)
+
+`make_bus.py` builds two files from code, with no source model. `_meshkit.py` is the small mesh kit it shares with
+`make_rickshaw.py`.
+
+`game/assets/vehicles/bus.glb` is a 10.6 m front-engined local bus:
+- a boxy body with a crowned roof
+- two open doorways on the left (kerb) side
+- barred windows and a split, raked windscreen
+- "rabbit ear" mirrors, a ladder at the back, painted stripes and a little grime
+
+Its meshes are Paint (each bus takes its own colour), Trim, Glass, Head and Tail. Its scene extras `dhaka_vehicle` hold
+the wheels, lamps, plates and bounds, plus:
+- `signs`: boards the game paints with the route ("গুলিস্তান ⇄ মিরপুর ১০"), the invented company name and a "লোকাল" sticker (`models.js` `signTexture`)
+- `seats`: the driver and 8 teammates
+- `eye`: the driver's eye, for the first-person view
+
+`game/assets/vehicles/bus_cabin.glb` is the bus's interior (about 4.9k triangles). Its mesh Cabin has:
+- the floor and door steps, the walls and the ceiling, with tube lights and fans
+- the driver's raised seat, a partition rail, the dashboard and the engine hump with its cushion and gear lever
+- 2 + 2 rows of seats with head cloths and a back bench, grab rails and poles
+- a fringe of tassels over the windscreen
+
+Its mesh Wheel is the near-flat steering wheel, turned by the game. Its extras `dhaka_cabin` say where the lit dials go,
+and how much light of its own the cabin has. Together the two files are about 9k triangles.
+
+```
+"C:\Program Files\Blender Foundation\Blender 5.3\blender.exe" -b --factory-startup --python D:\gameBuild\tools\blender\make_bus.py
+```

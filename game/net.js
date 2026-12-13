@@ -65,7 +65,7 @@ export function createLimiter(rate = MSG_RATE * 0.85, burst = 20, now = () => Da
 }
 
 export const ANIMS = ['Idle', 'Walk', 'Run', 'Swing', 'Pedal', 'Sit', 'Death', 'Talk'];
-export const RIDE_RE = /^\d{1,10}:[0-4]$/; // a passenger's seat in a teammate's vehicle: 'driverId:seat'
+export const RIDE_RE = /^\d{1,10}:[0-9]$/; // a passenger's seat in a teammate's vehicle: 'driverId:seat'
 export const GIVE_ITEMS = ['food', 'water', 'med', 'fuel', 'scrap'], GIVE_MAX = 50;
 const LOWER = ['lungi', 'pants', 'salwar', 'saree'], HATS = ['none', 'tupi', 'gamchha', 'cap', 'hijab', 'orna'];
 const hex = v => Number.isInteger(+v) && +v >= 0 && +v <= 0xffffff ? +v : undefined;

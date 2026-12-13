@@ -52,6 +52,33 @@ export function plateTexture() {
   plateTex = new THREE.CanvasTexture(c); plateTex.colorSpace = THREE.SRGBColorSpace; plateTex.anisotropy = 4;
   return plateTex;
 }
+// boards painted on a vehicle (a bus's route board, company name, "local"): [{ c: [x, y, z], w, h, f: '+x'|'-x'|'+z'|'-z', k }]
+// one geometry with UVs into signTexture()'s atlas (rows: route, name, local)
+const SIGN_ROWS = { route: [0.6667, 1], name: [0.3333, 0.6667], local: [0, 0.3333] };
+function signBoards(list) {
+  return mergeGeometries(list.map(({ c, w, h, f, k }) => {
+    const g = new THREE.PlaneGeometry(w, h), r = SIGN_ROWS[k] || SIGN_ROWS.local, uv = g.attributes.uv;
+    for (let i = 0; i < uv.count; i++) uv.setY(i, r[0] + uv.getY(i) * (r[1] - r[0]));
+    g.rotateY({ '+x': Math.PI / 2, '-x': -Math.PI / 2, '+z': 0, '-z': Math.PI }[f] || 0); g.translate(c[0], c[1], c[2]);
+    return g;
+  }));
+}
+let signTex = null;
+export function signTexture() {
+  if (signTex) return signTex;
+  const c = document.createElement('canvas'); c.width = 1024; c.height = 384; const g = c.getContext('2d');
+  const bn = '"Hind Siliguri", "Baloo Da 2", sans-serif';
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  // route board: amber LED-ish letters on black
+  g.fillStyle = '#121212'; g.fillRect(0, 0, 1024, 128); g.fillStyle = '#ffb21a'; g.font = `700 78px ${bn}`; g.fillText('গুলিস্তান ⇄ মিরপুর ১০', 512, 66, 980);
+  // company name: white panel, red and green lettering
+  g.fillStyle = '#f4f1e8'; g.fillRect(0, 128, 1024, 128); g.fillStyle = '#c0282d'; g.font = `800 80px ${bn}`; g.fillText('নিশিপার পরিবহন', 380, 194, 700);
+  g.fillStyle = '#1e7d3c'; g.font = `700 52px ${bn}`; g.fillText('সিটিং সার্ভিস', 860, 196, 300);
+  // "local" sticker
+  g.fillStyle = '#f6c21a'; g.fillRect(0, 256, 1024, 128); g.fillStyle = '#c0282d'; g.font = `800 92px ${bn}`; g.fillText('লোকাল', 512, 322, 900);
+  signTex = new THREE.CanvasTexture(c); signTex.colorSpace = THREE.SRGBColorSpace; signTex.anisotropy = 4;
+  return signTex;
+}
 function plates(list) { // [[x,y,z,facing(+1/-1)]]
   return mergeGeometries(list.map(([x, y, z, f]) => new THREE.PlaneGeometry(0.52, 0.13).rotateY(f > 0 ? Math.PI / 2 : -Math.PI / 2).translate(x, y, z)));
 }
@@ -142,7 +169,7 @@ function drawGauges(c, w, h, kmh, rpm) {
   c.fillStyle = '#ff9d3c'; c.font = 'bold 11px monospace'; c.textAlign = 'center'; c.fillText(String(Math.round(kmh)), 196, 82);
 }
 // the lit parts of either cabin: the dials in the hood behind the wheel (grp.userData.setGauges(kmh, rpm)) and the screen
-function cabinLit(grp) {
+function cabinLit(grp, opts = {}) { // opts (a GLB's dhaka_cabin extras): gauge [w, h, x, y, z], screen [w, h, x, y, z] | null
   if (!screenTex) screenTex = cabinTexture(128, 80, (c, w, h) => {
     c.fillStyle = '#10223a'; c.fillRect(0, 0, w, h); const cols = ['#19a7a0', '#f6b93b', '#e8317a', '#3fa9e0', '#46b04a', '#7c5cff'];
     for (let k = 0; k < 6; k++) { c.fillStyle = cols[k]; c.fillRect(8 + (k % 3) * 40, 14 + Math.floor(k / 3) * 32, 32, 24); }
@@ -156,13 +183,16 @@ function cabinLit(grp) {
     shown = [kmh, rpm]; drawGauges(cx, GW, GH, kmh, rpm); gt.needsUpdate = true;
   };
   const lit = (tex, w, h, x, y, z) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map: tex })); m.rotation.y = -Math.PI / 2; m.position.set(x, y, z); grp.add(m); };
-  lit(gt, 0.31, 0.104, 0.682, 0.976, 0.37); // seen through the wheel, between the rim and the horn pad lit(screenTex, 0.17, 0.105, 0.672, 0.66, 0);
+  const G = opts.gauge || [0.31, 0.104, 0.682, 0.976, 0.37], S = opts.screen === undefined ? [0.17, 0.105, 0.672, 0.66, 0] : opts.screen;
+  lit(gt, ...G); // seen through the wheel, between the rim and the horn pad
+  if (S) lit(screenTex, ...S);
 }
 // the Blender-built cabin (tools/blender/make_sedan_cabin.py): returns a maker of cabin Groups, or null if missing
 export async function loadCabinGLB(url, loader) {
   let gltf; try { gltf = await loader.loadAsync(url); } catch (e) { console.warn('sedan cabin GLB unavailable, using the built-in one', e); return null; }
   gltf.scene.updateMatrixWorld(true);
   const rgb = g => { const c = g.attributes.color; if (c && c.itemSize === 4) { const a = new Float32Array(c.count * 3); for (let i = 0; i < c.count; i++) { a[i * 3] = c.getX(i); a[i * 3 + 1] = c.getY(i); a[i * 3 + 2] = c.getZ(i); } g.setAttribute('color', new THREE.BufferAttribute(a, 3)); } return g; };
+  const rawX = gltf.scene.userData && gltf.scene.userData.dhaka_cabin, opts = typeof rawX === 'string' ? JSON.parse(rawX) : (rawX || {});
   let geo = null, wheel = null, padGeo = null;
   gltf.scene.traverse(o => {
     if (!o.isMesh) return;
@@ -171,9 +201,10 @@ export async function loadCabinGLB(url, loader) {
     else if (!geo) geo = rgb(o.geometry.clone().applyMatrix4(o.matrixWorld));
   });
   if (!geo) return null;
-  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0, envMapIntensity: 0.12 });
+  // glow: a little light of its own (a bus's long cabin sits in the body's shadow)
+  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0, envMapIntensity: 0.12, emissive: new THREE.Color(1, 1, 1).multiplyScalar(opts.glow || 0) });
   return () => {
-    const g = new THREE.Group(), m = new THREE.Mesh(geo, mat); m.receiveShadow = true; g.add(m); cabinLit(g);
+    const g = new THREE.Group(), m = new THREE.Mesh(geo, mat); m.receiveShadow = true; g.add(m); cabinLit(g, opts);
     if (wheel) { // the steering wheel turns about its own axis (local x): grp.userData.steer(radians)
       const pivot = new THREE.Object3D(); pivot.position.copy(wheel.p); pivot.quaternion.copy(wheel.q); g.add(pivot);
       const w = new THREE.Mesh(wheel.geo, mat); pivot.add(w); g.userData.steer = a => { w.rotation.x = a; }; g.userData.wheel = w;
@@ -213,6 +244,7 @@ export async function loadVehicleGLB(url, loader, { key = 'dhaka_vehicle', steer
     paint: geo.Paint, trim: geo.Trim, glass: geo.Glass || null, headLamp: geo.Head || null, tailLamp: geo.Tail || null,
     trimStatic: merge([geo.Trim, geo.Glass, geo.Head, geo.Tail, ...placeWheels(wheel, wheelPos)].filter(Boolean)), wheel, wheelPos, steerWheels,
     plates: ex.plates && ex.plates.length ? plates(ex.plates) : null, lights: { head: ex.head || [], tail: ex.tail || [] }, bounds: ex.bounds, fromGLB: true,
+    signs: ex.signs && ex.signs.length ? signBoards(ex.signs) : null, seats: ex.seats || null, eye: ex.eye || null,
   };
 }
 

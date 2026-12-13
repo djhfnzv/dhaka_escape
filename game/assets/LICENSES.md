@@ -104,6 +104,11 @@ Source: https://static.makehumancommunity.org/assets/assetpacks/makehuman_system
 
 Original model for this project, built from code by tools/blender/make_rickshaw.py (no third-party assets).
 
+## Dhaka city bus (vehicles/bus.glb, bus_cabin.glb)
+
+Original model for this project, built from code by tools/blender/make_bus.py (no third-party assets). The company name
+"নিশিপার পরিবহন" on its boards is invented.
+
 ## CNG auto-rickshaw (vehicles/cng.glb)
 
 "CNG" by asrafullislamsiam (https://sketchfab.com/asrafullislamsiam), https://sketchfab.com/3d-models/cng-011baf8efab94b37988e16756951a2b1,

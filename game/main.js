@@ -10,7 +10,7 @@ import { FXAAShader } from 'three/addons/shaders/FXAAShader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
-import { buildSedan, loadSedanGLB, loadVehicleGLB, sedanCabin, loadCabinGLB, buildCNG, buildRickshaw, buildBus, buildPerson, animatePerson, plateTexture, drawLabel } from './models.js';
+import { buildSedan, loadSedanGLB, loadVehicleGLB, sedanCabin, loadCabinGLB, buildCNG, buildRickshaw, buildBus, buildPerson, animatePerson, plateTexture, signTexture, drawLabel } from './models.js';
 import { loadCharacterAssets, makeCharacter, makeNishi, makeDog, dogReady } from './characters.js';
 import { t, pick, lang, setLang, applyStatic, digits, fmtN } from './i18n.js';
 import { createCityMap, buildSearchIndex, searchPlaces } from './citymap.js';
@@ -617,16 +617,20 @@ const VT = {
   sedan: { hl: 2.2, hw: 0.86, max: 24, acc: 6, brake: 12, wb: 2.6, steer: 0.55, fuelUse: 0.22, flood: 0.42, protect: 0.3, cam: [7, 2.6], R: 320, cap: 260, name: 'Sedan', r: 0.31 },
   cng: { hl: 1.32, hw: 0.66, max: 15, acc: 4.5, brake: 9, wb: 1.9, steer: 0.6, fuelUse: 0.15, flood: 0.58, protect: 0.6, cam: [5.5, 2.4], R: 280, cap: 140, name: 'CNG auto-rickshaw', r: 0.25 },
   rick: { hl: 1.22, hw: 0.62, max: 6.5, acc: 2.2, brake: 6, wb: 1.6, steer: 0.6, fuelUse: 0, flood: 0.95, protect: 1, cam: [4.8, 2.2], R: 260, cap: 240, name: 'Rickshaw', r: 0.36 },
-  bus: { hl: 5.3, hw: 1.27, static: true, R: 360, cap: 50, name: 'Bus' },
+  bus: { hl: 5.3, hw: 1.27, max: 16, acc: 2.4, brake: 7, wb: 6.6, steer: 0.5, fuelUse: 0.3, flood: 0.85, protect: 0.15, cam: [14, 4.8], R: 360, cap: 50, name: 'Bus', r: 0.5 },
 };
 // the sedan: the converted compact car (assets/vehicles/sedan.glb, tools/blender/convert_sedan.py), else the built-in one
 // the CNG: "CNG" by asrafullislamsiam (Sketchfab, CC BY 4.0) converted by tools/blender/convert_cng.py, else the built-in one
 const MOD = { sedan: (await loadSedanGLB('assets/vehicles/sedan.glb', new GLTFLoader())) || buildSedan(),
-  cng: (await loadVehicleGLB('assets/vehicles/cng.glb', new GLTFLoader(), { steerWheels: 1, label: 'CNG' })) || buildCNG(), rick: (await loadVehicleGLB('assets/vehicles/rickshaw.glb', new GLTFLoader(), { steerWheels: 1, label: 'Rickshaw' })) || buildRickshaw(), bus: buildBus() }; // rickshaw.glb: tools/blender/make_rickshaw.py (same wheels, saddle and bench as buildRickshaw)
+  cng: (await loadVehicleGLB('assets/vehicles/cng.glb', new GLTFLoader(), { steerWheels: 1, label: 'CNG' })) || buildCNG(), rick: (await loadVehicleGLB('assets/vehicles/rickshaw.glb', new GLTFLoader(), { steerWheels: 1, label: 'Rickshaw' })) || buildRickshaw(), bus: (await loadVehicleGLB('assets/vehicles/bus.glb', new GLTFLoader(), { steerWheels: 2, label: 'Bus' })) || buildBus() }; // rickshaw.glb: tools/blender/make_rickshaw.py (same wheels, saddle and bench as buildRickshaw)
 if (MOD.cng.fromGLB) { // physics wheels, size and footprint from the model
   const W = MOD.cng.wheelPos, B = MOD.cng.bounds, P = VEHICLES.cng;
   P.wheels = W.map(p => [p[0], p[2]]); P.r = VT.cng.r = W[0][1];
   P.hl = VT.cng.hl = +((B[1][0] - B[0][0]) / 2).toFixed(2); P.hw = VT.cng.hw = +((B[1][2] - B[0][2]) / 2).toFixed(2); P.y1 = B[1][1] - 0.05;
+}
+if (MOD.bus.fromGLB) { // the Dhaka bus (tools/blender/make_bus.py): its cabin (seats, driver's cab), wheels from the model
+  MOD.bus.cabin = await loadCabinGLB('assets/vehicles/bus_cabin.glb', new GLTFLoader());
+  const W = MOD.bus.wheelPos; VEHICLES.bus.wheels = W.map(p => [p[0], p[2]]); VEHICLES.bus.r = W[0][1];
 }
 if (MOD.sedan.fromGLB) { // the physics wheels sit where the model's wheels are, at their size; the Blender-built cabin
   MOD.sedan.cabin = await loadCabinGLB('assets/vehicles/sedan_cabin.glb', new GLTFLoader());
@@ -657,7 +661,7 @@ function vehOK(x, z, a, t, withBuildings = false) {
   return !clash;
 }
 function addVeh(t, x, z, a, extra = {}) {
-  const v = { id: veh.length, t, x, z, a, color: colorFor(t), fuel: t === 'rick' || t === 'bus' ? 0 : Math.round(wrr(5, 70)), driven: false, moved: false, ...extra };
+  const v = { id: veh.length, t, x, z, a, color: colorFor(t), fuel: t === 'rick' ? 0 : Math.round(wrr(5, 70)), driven: false, moved: false, ...extra };
   veh.push(v); gAdd(vehGrid, v.id, x, z); return v;
 }
 // a parked vehicle found inside a building once its tile loads is blocked: taken out of vehGrid, so it is neither drawn,
@@ -696,6 +700,7 @@ const pools = {};
 const paintMats = []; // glossy paint reflects the day sky, faded at night, never the night HDRI: its city lights, mirrored
 // in white paint, reached 4x the bloom threshold and haloed every car on High
 const paintMat = (k, color = 0xffffff) => { const m = new THREE.MeshStandardMaterial({ vertexColors: true, color, roughness: k === 'sedan' ? 0.22 : k === 'bus' ? 0.7 : 0.5, metalness: k === 'sedan' ? 0.35 : 0.1, envMapIntensity: 1 }); paintMats.push(m); return m; };
+const signMat = (() => { let m = null; return () => m || (m = new THREE.MeshLambertMaterial({ map: signTexture(), emissive: 0xffffff, emissiveMap: signTexture(), emissiveIntensity: 0.25 })); })(); // bus boards
 const blobTex = canvasTex(128, (g, S) => { const gr = g.createRadialGradient(S / 2, S / 2, S * 0.1, S / 2, S / 2, S / 2); gr.addColorStop(0, 'rgba(0,0,0,.75)'); gr.addColorStop(0.6, 'rgba(0,0,0,.45)'); gr.addColorStop(1, 'rgba(0,0,0,0)'); g.fillStyle = gr; g.fillRect(0, 0, S, S); }, false);
 const blobMat = new THREE.MeshBasicMaterial({ map: blobTex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -7, polygonOffsetUnits: -7 });
 for (const k of Object.keys(VT)) {
@@ -704,10 +709,11 @@ for (const k of Object.keys(VT)) {
   const shade = new THREE.InstancedMesh(new THREE.PlaneGeometry(T.hl * 2 + 0.6, T.hw * 2 + 0.7).rotateX(-Math.PI / 2).translate(0, 0.21, 0), blobMat, T.cap);
   const trim = new THREE.InstancedMesh(m.trimStatic, new THREE.MeshPhongMaterial({ vertexColors: true, shininess: 70, specular: 0x555555 }), T.cap);
   const plate = m.plates ? new THREE.InstancedMesh(m.plates, new THREE.MeshLambertMaterial({ map: plateTexture() }), T.cap) : null;
+  const sign = m.signs ? new THREE.InstancedMesh(m.signs, signMat(), T.cap) : null; // a bus's route boards and name
   paint.setColorAt(0, col.setHex(0xffffff));
-  for (const im of [paint, trim, plate]) if (im) { im.count = 0; im.frustumCulled = false; im.castShadow = true; im.receiveShadow = true; scene.add(im); }
+  for (const im of [paint, trim, plate, sign]) if (im) { im.count = 0; im.frustumCulled = false; im.castShadow = true; im.receiveShadow = true; scene.add(im); }
   shade.count = 0; shade.frustumCulled = false; scene.add(shade);
-  pools[k] = { paint, trim, plate, shade };
+  pools[k] = { paint, trim, plate, sign, shade };
 }
 // parked vehicles within PARK_IN m are fixed physics bodies (dynamic for a while when hit hard); id = index in veh
 const PARK_IN = 120, PARK_OUT = 170, physParked = new Set(), _eu = new THREE.Euler();
@@ -750,12 +756,12 @@ function refreshVehicles(x, z) {
     if (v.driven || (v.checked === false && !v.moved) || n >= T.cap || (v.x - x) ** 2 + (v.z - z) ** 2 > Math.min(T.R * T.R, VR2)) return; // checked === false: buildings around not loaded yet
     if (v.pitch || v.roll) _q.setFromEuler(_eu.set(v.roll || 0, v.a, v.pitch || 0, 'YZX')); else _q.setFromAxisAngle(UP, v.a); // knocked over: full pose
     _m.compose(_v.set(v.x, v.y || 0, v.z), _q, _s);
-    P.paint.setMatrixAt(n, _m); P.trim.setMatrixAt(n, _m); P.shade.setMatrixAt(n, _m); if (P.plate) P.plate.setMatrixAt(n, _m);
+    P.paint.setMatrixAt(n, _m); P.trim.setMatrixAt(n, _m); P.shade.setMatrixAt(n, _m); if (P.plate) P.plate.setMatrixAt(n, _m); if (P.sign) P.sign.setMatrixAt(n, _m);
     P.paint.setColorAt(n, col.setHex(v.color)); cnt[v.t]++;
   });
   for (const k in pools) {
-    const P = pools[k]; P.paint.count = P.trim.count = P.shade.count = cnt[k]; if (P.plate) P.plate.count = cnt[k];
-    for (const im of [P.paint, P.trim, P.plate, P.shade]) if (im) im.instanceMatrix.needsUpdate = true;
+    const P = pools[k]; P.paint.count = P.trim.count = P.shade.count = cnt[k]; if (P.plate) P.plate.count = cnt[k]; if (P.sign) P.sign.count = cnt[k];
+    for (const im of [P.paint, P.trim, P.plate, P.sign, P.shade]) if (im) im.instanceMatrix.needsUpdate = true;
     P.paint.instanceColor.needsUpdate = true;
   }
 }
@@ -1241,6 +1247,7 @@ function makeDriven(v) {
   const trim = new THREE.Mesh(m.trim, new THREE.MeshPhongMaterial({ vertexColors: true, shininess: 70, specular: 0x555555 }));
   paint.castShadow = trim.castShadow = true; g.add(paint, trim);
   if (m.plates) g.add(new THREE.Mesh(m.plates, new THREE.MeshLambertMaterial({ map: plateTexture() })));
+  if (m.signs) g.add(new THREE.Mesh(m.signs, signMat()));
   const wmat = new THREE.MeshPhongMaterial({ vertexColors: true, shininess: 40 }), wheels = [];
   m.wheelPos.forEach(([x, y, z], i) => {
     const pivot = new THREE.Group(); pivot.position.set(x, y, z);
@@ -1254,7 +1261,7 @@ function makeDriven(v) {
   // so the spotlights alone lit little asphalt); additive, shown with the lamps on, stronger at night
   let beam = null;
   if (heads.length && v.t !== 'rick') {
-    const len = v.t === 'sedan' ? 22 : 15, wid = v.t === 'sedan' ? 6.5 : 4.5, x0 = VT[v.t].hl - 0.1;
+    const len = v.t === 'sedan' || v.t === 'bus' ? 22 : 15, wid = v.t === 'sedan' ? 6.5 : v.t === 'bus' ? 7.5 : 4.5, x0 = VT[v.t].hl - 0.1;
     beam = new THREE.Mesh(new THREE.PlaneGeometry(len, wid).rotateX(-Math.PI / 2).translate(x0 + len / 2, 0.16, 0), new THREE.MeshBasicMaterial({ map: beamTex(), color: 0xfff0d0, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4, fog: true }));
     beam.renderOrder = 1; beam.visible = false; g.add(beam);
   }
@@ -1271,6 +1278,8 @@ function makeDriven(v) {
   const im = hex => new THREE.MeshLambertMaterial({ color: hex }), part = (geo, hex, x, y, z, rx = 0, ry = 0, rz = 0) => { const p = new THREE.Mesh(geo, im(hex)); p.position.set(x, y, z); p.rotation.set(rx, ry, rz); interior.add(p); return p; };
   if (v.t === 'sedan' && m.fromGLB) { // a cabin for five, seen through the glass (models.js sedanCabin)
     cabin = m.cabin ? m.cabin() : sedanCabin(); interior.add(cabin);
+  } else if (v.t === 'bus' && m.cabin) { // the bus: seats, rails and the driver's cab, seen through its windows and doorways
+    cabin = m.cabin(); interior.add(cabin);
   } else if (v.t === 'sedan') { // the built-in sedan: dashboard, steering wheel, pillars and seats for the driver's-seat view
     part(new THREE.BoxGeometry(0.45, 0.22, 1.5), 0x2a2a2e, 0.74, 0.9, 0);
     part(new THREE.BoxGeometry(0.16, 0.09, 0.46), 0x1d1d20, 0.56, 1.04, 0.36);
@@ -1285,7 +1294,7 @@ function makeDriven(v) {
     }
     part(new THREE.BoxGeometry(0.04, 0.06, 0.22), 0x111111, 0.2, 1.36, 0);
   }
-  const alwaysIn = v.t === 'sedan' && !!m.fromGLB; // seen through the glass from outside too
+  const alwaysIn = (v.t === 'sedan' && !!m.fromGLB) || (v.t === 'bus' && !!m.cabin); // seen through the glass from outside too
   interior.visible = alwaysIn || !game.tp;
   return { v, g, wheels, speed: 0, steer: 0, heads, tails, headMesh, beam, lightsOn: false, stallMsg: 0, interior, alwaysIn, cabin };
 }
@@ -1332,7 +1341,7 @@ const _p1 = { x: 0, z: 0 }, _p2 = { x: 0, z: 0 }, DIN = { throttle: 0, brake: 0,
 let crashCD = 0;
 phys.onImpact(e => {
   if (!drive || e.veh !== drive.pv) return;
-  const sedan = drive.v.t === 'sedan';
+  const sedan = drive.v.t === 'sedan' || drive.v.t === 'bus'; // a closed body takes the knocks
   if (e.kind === 'land') { if (e.dv > 9) { sfx('crash'); S.hp -= (e.dv - 9) * (sedan ? 2 : 4); hurtT = 0.6; } return; }
   if (e.kind === 'prop') return;
   if (e.dv > 4 && crashCD <= 0) { sfx('crash'); crashCD = 0.3; }
@@ -1380,7 +1389,7 @@ function updateDriving(dt, day) {
   // camera: driver's seat (first person) or chase (third person)
   camState.yaw *= 1 - Math.min(1, (thr ? 1.5 : 0.3) * dt);
   if (!game.tp) {
-    const [lx, ly, lz] = { sedan: MOD.sedan.fromGLB ? [-0.19, 1.2, 0.37] : [-0.15, 1.2, 0.36], cng: MOD.cng.fromGLB ? [0.17, 1.33, 0] : [0.35, 1.5, 0], rick: [0.1, 1.85, 0] }[v.t]; // the driver's eyes
+    const [lx, ly, lz] = { sedan: MOD.sedan.fromGLB ? [-0.19, 1.2, 0.37] : [-0.15, 1.2, 0.36], cng: MOD.cng.fromGLB ? [0.17, 1.33, 0] : [0.35, 1.5, 0], rick: [0.1, 1.85, 0], bus: MOD.bus.eye || [4.4, 2.2, 0.68] }[v.t]; // the driver's eyes
     camera.position.copy(_v.set(lx, ly, lz).applyQuaternion(D.g.quaternion).add(D.g.position)); // the seat, tilted with the body
     camera.rotation.set(clamp(camState.pitch - 0.18, -0.6, 0.5) + q.pitch + (v.t === 'sedan' ? 0.035 : 0), v.a - Math.PI / 2 + camState.yaw, 0); // (eyes a touch up the road over a sedan's dash)
     camState.pos.copy(camera.position);
@@ -1391,7 +1400,7 @@ function updateDriving(dt, day) {
   for (let d = dist; d >= 2; d -= 1) { const cx = v.x + Math.cos(ca) * d, cz = v.z - Math.sin(ca) * d; if (!insideBuilding(cx, cz)) { want = _v.set(cx, h + camState.pitch * 4 + v.y, cz); break; } }
   if (!want) want = _v.set(v.x, h + 2 + v.y, v.z);
   camState.pos.lerp(want, 1 - Math.exp(-7 * dt));
-  camera.position.copy(camState.pos); camera.lookAt(v.x, 1.1 + v.y, v.z);
+  camera.position.copy(camState.pos); camera.lookAt(v.x, (v.t === 'bus' ? 2.0 : 1.1) + v.y, v.z);
 }
 
 // ================================================================ audio (synthesised)
@@ -1516,7 +1525,7 @@ let horn = null;
 function hornStart() {
   if (horn || !player.veh) return; drive?.cabin?.userData.horn?.(true);
   if (!AC) return;
-  const hn = player.veh.t === 'cng' ? 'horn_beep' : 'horn_car', buf = SND[hn], srcs = [];
+  const hn = player.veh.t === 'cng' ? 'horn_beep' : player.veh.t === 'bus' ? 'horn_bus' : 'horn_car', buf = SND[hn], srcs = [];
   const g = AC.createGain(), t0 = AC.currentTime; g.gain.setValueAtTime(0, t0); g.gain.linearRampToValueAtTime(buf ? 0.5 * SND_TRIM[hn] : 0.32, t0 + 0.004); g.connect(BUS.veh);
   if (buf) { // straight from the first audible sample (the recording opens with a little silence), looped through its steady part
     const on = buf.onset || 0, s = AC.createBufferSource(); s.buffer = buf; s.loop = true;
@@ -1541,7 +1550,7 @@ function sfx(type) {
   else if (type === 'die') tone(300, 40, 0.8, 'sawtooth', 0.2);
   else if (type === 'crash') { noiseBurst(0.4, 900, 0.5); tone(90, 40, 0.3, 'square', 0.25); }
   else if (type === 'thunder') noiseBurst(2.2, 160, 2.7, rand(0.3, 1.6), 'amb');
-  else if (type === 'horn') { if (!playSnd(player.veh?.t === 'cng' ? 'horn_beep' : 'horn_car', 0.5, 1, 0, 'veh')) { tone(415, 405, 0.45, 'square', 0.07, 0, 'veh'); tone(523, 515, 0.45, 'square', 0.06, 0, 'veh'); } }
+  else if (type === 'horn') { if (!playSnd(player.veh?.t === 'cng' ? 'horn_beep' : player.veh?.t === 'bus' ? 'horn_bus' : 'horn_car', 0.5, 1, 0, 'veh')) { tone(415, 405, 0.45, 'square', 0.07, 0, 'veh'); tone(523, 515, 0.45, 'square', 0.06, 0, 'veh'); } }
   else if (type === 'bell') { if (!playSnd('bell_rickshaw', 0.32, 1, 0, 'veh')) { tone(2100, 2000, 0.18, 'sine', 0.12, 0, 'veh'); tone(2100, 2000, 0.25, 'sine', 0.12, 0.2, 'veh'); } }
 }
 
@@ -2071,14 +2080,14 @@ function update(dt) {
     if (BUS && BUS.veh.gain.value < MIX_TRIM.veh * VOL.sfx * 0.5) BUS.veh.gain.setTargetAtTime(MIX_TRIM.veh * VOL.sfx, t, 0.08); // back up after a pause
     if (!motor) { engine.g.gain.setTargetAtTime(0, t, 0.08); engine.ng.gain.setTargetAtTime(0, t, 0.08); }
     else {
-      const cng = D.v.t === 'cng', kmh = Math.abs(D.speed) * 3.6, step = cng ? 14 : 24, gear = Math.min(cng ? 3 : 4, Math.floor(kmh / step));
-      const want = kmh < 1 ? (cng ? 1500 : 850) : (cng ? 2200 : 1100) + (kmh - gear * step) / step * (cng ? 3800 : 3300) + (D.thr ? 500 : 0);
-      engine.rpm += (want - engine.rpm) * Math.min(1, dt * 6);
-      const fire = engine.rpm / (cng ? 60 : 30), thr = D.thr ? 1 : 0; // firing note: a 4-cylinder fires twice a turn, a 2-stroke single once
+      const cng = D.v.t === 'cng', bus = D.v.t === 'bus', kmh = Math.abs(D.speed) * 3.6, step = cng ? 14 : bus ? 13 : 24, gear = Math.min(cng ? 3 : 4, Math.floor(kmh / step));
+      const want = kmh < 1 ? (cng ? 1500 : bus ? 650 : 850) : (cng ? 2200 : bus ? 900 : 1100) + (kmh - gear * step) / step * (cng ? 3800 : bus ? 1500 : 3300) + (D.thr ? (bus ? 250 : 500) : 0);
+      engine.rpm += (want - engine.rpm) * Math.min(1, dt * (bus ? 3 : 6)); // a heavy diesel spins up slowly
+      const fire = engine.rpm / (cng ? 60 : bus ? 20 : 30), thr = D.thr ? 1 : 0; // firing note: a 4-cylinder fires twice a turn, a 2-stroke single once, the bus's diesel six three times
       engine.o.frequency.setTargetAtTime(fire, t, 0.03); engine.sub.frequency.setTargetAtTime(fire / 2, t, 0.03);
-      engine.f.frequency.setTargetAtTime((cng ? 900 : 380) + thr * (cng ? 1500 : 1100) + engine.rpm * 0.08, t, 0.05);
-      engine.g.gain.setTargetAtTime((cng ? 0.022 : 0.03) + thr * 0.035, t, 0.06);
-      engine.nb.frequency.setTargetAtTime(fire * (cng ? 3 : 2.5), t, 0.05); engine.ng.gain.setTargetAtTime(0.012 + thr * (cng ? 0.05 : 0.07), t, 0.08);
+      engine.f.frequency.setTargetAtTime((cng ? 900 : bus ? 220 : 380) + thr * (cng ? 1500 : bus ? 600 : 1100) + engine.rpm * 0.08, t, 0.05);
+      engine.g.gain.setTargetAtTime((cng ? 0.022 : bus ? 0.042 : 0.03) + thr * 0.035, t, 0.06);
+      engine.nb.frequency.setTargetAtTime(fire * (cng ? 3 : 2.5), t, 0.05); engine.ng.gain.setTargetAtTime((bus ? 0.02 : 0.012) + thr * (cng ? 0.05 : 0.07), t, 0.08);
     }
   }
 
@@ -2309,7 +2318,7 @@ const myLoco = { spd: 0, lx: 0, lz: 0 };
 function updatePlayerModel(dt, moving, sprint) {
   myMove.moving = !!moving; myMove.sprint = !!sprint; // for the co-op pose
   const m = playerModel, v = player.veh; if (!m) return;
-  if (v && drive && (v.t === 'rick' || v.t === 'cng' || (v.t === 'sedan' && MOD.sedan.fromGLB))) { // on the saddle, behind the CNG handlebar, at the wheel
+  if (v && drive && (v.t === 'rick' || v.t === 'cng' || (v.t === 'sedan' && MOD.sedan.fromGLB) || (v.t === 'bus' && MOD.bus.fromGLB))) { // on the saddle, behind the CNG handlebar, at the wheel
     if (m.parent !== drive.g) drive.g.add(m);
     m.visible = game.tp;
     if (playerChar) { // pedal the rickshaw or sit at the CNG's handlebar
@@ -2769,7 +2778,7 @@ function remoteVeh(R, sv, dt) {
       gQuery(vehGrid, sv.x, sv.z, 12, i => { const w = veh[i]; if (!ok(w)) return; const d = Math.hypot(w.x - sv.x, w.z - sv.z); if (d < bd) { bd = d; v = w; } });
     }
     if (v) { gDel(vehGrid, v.id, v.x, v.z); v.driven = true; v.remoteBy = R.id; v.moved = true; if (physParked.delete(v.id)) phys.removeParked(v.id); vehDirty = true; }
-    const m = makeDriven(v || { id: -1, t: sv.t, x: sv.x, z: sv.z, a: sv.a, color: sv.t === 'sedan' ? 0xf2f2ef : sv.t === 'cng' ? 0x2f8f3a : 0x19a7a0 });
+    const m = makeDriven(v || { id: -1, t: sv.t, x: sv.x, z: sv.z, a: sv.a, color: sv.t === 'sedan' ? 0xf2f2ef : sv.t === 'cng' ? 0x2f8f3a : sv.t === 'bus' ? 0xb8322a : 0x19a7a0 });
     for (const h of m.heads) { m.g.remove(h.target); m.g.remove(h); h.dispose?.(); } // no extra lights: adding lights recompiles every material
     m.heads = []; m.interior.visible = true;
     R.veh = { key, v, m };
@@ -2915,6 +2924,7 @@ const SEATS = {
   cng: MOD.cng.fromGLB ? [[0.23, 0.22, 0], [-0.52, 0.24, 0.38], [-0.52, 0.24, 0], [-0.52, 0.24, -0.38]] // the model's driver seat and rear bench (cushions at 0.73 and 0.75 m)
     : [[0.4, 0.4, 0], [-0.72, 0.4, 0.38], [-0.72, 0.4, 0], [-0.72, 0.4, -0.38]],
   rick: [[0.15, 0.03, 0], [-0.8, 0.47, 0.27], [-0.8, 0.47, -0.27]],
+  bus: MOD.bus.seats || [[4.45, 0.94, 0.68], [3.55, 0.89, -0.93], [3.55, 0.89, -0.47], [3.55, 0.89, 0.47], [3.55, 0.89, 0.93], [2.83, 0.89, -0.93], [2.83, 0.89, -0.47], [2.83, 0.89, 0.47], [2.83, 0.89, 0.93]], // the driver and 8 teammates in the front rows (make_bus.py)
 };
 let ride = null; // a passenger: { id: the driver's player id, seat, t: vehicle type, lost: seconds without their vehicle }
 const parseRide = s => { const i = s.indexOf(':'); return { d: +s.slice(0, i), seat: +s.slice(i + 1) }; };
@@ -2929,7 +2939,7 @@ function nearestRideable(maxD) { // the teammate-driven vehicle the player stand
   }
   return best;
 }
-const vehWord = k => pick({ sedan: 'car', cng: 'CNG', rick: 'rickshaw' }[k], { sedan: 'গাড়ি', cng: 'সিএনজি', rick: 'রিকশা' }[k]);
+const vehWord = k => pick({ sedan: 'car', cng: 'CNG', rick: 'rickshaw', bus: 'bus' }[k], { sedan: 'গাড়ি', cng: 'সিএনজি', rick: 'রিকশা', bus: 'বাস' }[k]);
 function boardRide(R) {
   const sv = R.s.veh, L = SEATS[sv.t];
   if (Math.abs(sv.speed || 0) > 2.5) return say(tpl(pick('Wait for {n} to stop.', '{n} থামা পর্যন্ত অপেক্ষা করুন।'), { n: R.name }));
