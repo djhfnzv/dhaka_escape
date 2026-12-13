@@ -25,6 +25,7 @@ import { createMetroAsync } from './metro.js';
 import { createStreetProps } from './streetprops.js';
 import { createWorldStream } from './engine/worldstream.js';
 import { createFuelStations } from './fuelstations.js';
+import { createLandmarks } from './landmarks.js';
 import { createPhysics, loadRapier, VEHICLES } from './physics.js';
 import { createAI, loadRecast, insideSafe, NISHI_TYPES } from './ai.js';
 import { createNet, createVoice, GIVE_ITEMS } from './net.js';
@@ -375,10 +376,13 @@ function roadInBuilding(ring, h) {
 // fuel stations (fuelstations.js): canopy, pumps, shop and price board on a lot beside the road at each mapped station
 const fuel = createFuelStations({ THREE, scene, M, roads, inWater });
 const fuelSite = new Map(fuel.sites.map(st => [st.i, st])); // M.pois index -> site
+// landmarks (landmarks.js): Baitul Mukarram (walk in; the Nishi keep out) and the dawn launch moored at Sadarghat. The
+// launch lies along the Buriganga bank nearest the ghat (base.json water): heading = the bank's direction, +v = the river
+const marks = createLandmarks({ THREE, scene, launchAt: { x: 1121.6, z: 4891.7, a: Math.atan2(-0.5121, 0.8589) } });
 world = createWorldStream({
   THREE, scene, baseUrl: WORLD, manifest: MAN,
   materials: { wall: wallMats, shop: shopMat, roof: roofMat, ad: adMat },
-  skipBuilding: (ring, h) => metro.skipRing(ring, h) || roadInBuilding(ring, h) || fuel.skipRing(ring), // metro stations, buildings the viaduct cuts through, buildings on a road: not drawn, no collision
+  skipBuilding: (ring, h) => metro.skipRing(ring, h) || roadInBuilding(ring, h) || fuel.skipRing(ring) || marks.skipRing(ring), // metro stations, buildings the viaduct cuts through, buildings on a road: not drawn, no collision
   radius: VIEW_MAX + 60, dropRadius: VIEW_MAX + 180, readyRadius: VIEW_MAX + 40, // the radius is fixed here, so it covers the largest view (high quality)
 });
 let streamBusy = true; // tiles still loading near the player (keeps the frame-rate auto-tuner from judging a loading spike)
@@ -577,6 +581,7 @@ world.onTileLoaded(tl => ai.addBuildingTile(physKey(tl), tl.buildings)); // the 
 world.onTileUnloaded(tl => ai.removeBuildingTile(physKey(tl)));
 for (const tl of world.loadedTiles()) ai.addBuildingTile(physKey(tl), tl.buildings);
 fuel.addColliders(phys, ai); // station shops, pump islands, pillars and price boards
+marks.addColliders(phys, ai); // the mosque's walls, floors, galleries and stairs; the launch's decks, rails and stairs
 console.log('[load] ai (recast-navigation', ai.stats().recast + ') ready in', Math.round(performance.now() - aiT0), 'ms,', ai.stats().statics);
 function refreshFurniture(x, z) {
   let n = 0;
@@ -617,7 +622,7 @@ const VT = {
 // the sedan: the converted compact car (assets/vehicles/sedan.glb, tools/blender/convert_sedan.py), else the built-in one
 // the CNG: "CNG" by asrafullislamsiam (Sketchfab, CC BY 4.0) converted by tools/blender/convert_cng.py, else the built-in one
 const MOD = { sedan: (await loadSedanGLB('assets/vehicles/sedan.glb', new GLTFLoader())) || buildSedan(),
-  cng: (await loadVehicleGLB('assets/vehicles/cng.glb', new GLTFLoader(), { steerWheels: 1, label: 'CNG' })) || buildCNG(), rick: buildRickshaw(), bus: buildBus() };
+  cng: (await loadVehicleGLB('assets/vehicles/cng.glb', new GLTFLoader(), { steerWheels: 1, label: 'CNG' })) || buildCNG(), rick: (await loadVehicleGLB('assets/vehicles/rickshaw.glb', new GLTFLoader(), { steerWheels: 1, label: 'Rickshaw' })) || buildRickshaw(), bus: buildBus() }; // rickshaw.glb: tools/blender/make_rickshaw.py (same wheels, saddle and bench as buildRickshaw)
 if (MOD.cng.fromGLB) { // physics wheels, size and footprint from the model
   const W = MOD.cng.wheelPos, B = MOD.cng.bounds, P = VEHICLES.cng;
   P.wheels = W.map(p => [p[0], p[2]]); P.r = VT.cng.r = W[0][1];
@@ -1058,6 +1063,7 @@ function refreshSafe() {
   safeList.length = 0;
   for (const b of barrels) safeList.push({ x: b.x, z: b.z, r: SAFE_R });
   for (const n of Object.values(npcObjs)) safeList.push({ x: n.fx, z: n.fz, r: SAFE_R });
+  for (const z of marks.safe) safeList.push(z); // Baitul Mukarram: the Nishi do not come in
 }
 refreshSafe();
 function buildBarrel() {
@@ -1587,7 +1593,7 @@ function placeName() {
 }
 function objective() {
   if (game.won) return null;
-  if (game.q >= QUESTS.length) return { text: t('Reach Sadarghat launch terminal between 5 and 7 AM'), x: GHAT.x, z: GHAT.z };
+  if (game.q >= QUESTS.length) { const g = marks.launchGate || GHAT; return { text: pick('Board the launch at Sadarghat between 5 and 7 AM', 'ভোর ৫টা থেকে ৭টার মধ্যে সদরঘাটে লঞ্চে উঠুন'), x: g.x, z: g.z }; }
   const Q = QUESTS[game.q], n = npcObjs[Q.npc];
   if (!game.qa) return { text: t('Find {name} ({role})', { name: npcName(n), role: pick(n.role, n.roleBn) }), x: n.x, z: n.z };
   if (Q.need.bring === 'peacock') {
@@ -1820,7 +1826,7 @@ function updateWeather(dt, hours) {
   W.rain = lerp(W.rain, W.target, 1 - Math.exp(-0.4 * dt));
   W.flood = clamp(W.flood + (W.rain > 0.45 ? 0.16 * W.rain : -0.09) * hours, 0, 0.85);
   // drops
-  rainLines.visible = W.rain > 0.02; rainMat.opacity = W.rain * 0.45;
+  rainLines.visible = W.rain > 0.02 && !marks.indoors(camera.position.x, camera.position.y - 1.6, camera.position.z); rainMat.opacity = W.rain * 0.45;
   if (rainLines.visible) {
     const a = rainGeo.attributes.position.array, cx = camera.position.x, cy = camera.position.y - 6, cz = camera.position.z;
     for (let i = 0; i < DROPS; i++) {
@@ -2085,7 +2091,7 @@ function update(dt) {
   aiMs += (performance.now() - aiT - aiMs) * 0.05;
 
   // survival
-  const sheltered = player.veh && player.veh.t !== 'rick';
+  const sheltered = (player.veh && player.veh.t !== 'rick') || (!player.veh && marks.indoors(player.x, player.y, player.z));
   S.food = Math.max(0, S.food - dt * 0.1 * (sprint ? 1.6 : 1));
   S.water = Math.max(0, S.water - dt * 0.15 * (sprint ? 1.8 : 1));
   if (W.rain > 0.3 && !sheltered) S.water = Math.min(100, S.water + W.rain * 0.35 * dt);
@@ -2163,16 +2169,21 @@ function update(dt) {
   if (talkAt && Math.hypot(talkAt.x - player.x, talkAt.z - player.z) > 6) { $('talk').style.display = 'none'; talkAt = null; }
 
   // final goal: Sadarghat at dawn
-  if (game.q >= QUESTS.length && Math.hypot(GHAT.x - player.x, GHAT.z - player.z) < 30) {
-    if (game.t >= 5 && game.t < 7) return win();
-    ghatMsg -= dt; if (ghatMsg <= 0) { ghatMsg = 20; say(t('The launch leaves at dawn, 5 to 7 AM. It is {t}. Light a fire and wait.', { t: clockText() })); }
+  // (the launch, MV Bhorer Alo, is moored beside the pontoon: be aboard between 5 and 7 AM)
+  if (game.q >= QUESTS.length) {
+    const g = marks.launchGate || GHAT, onBoard = marks.launchGate ? marks.aboard(player.x, player.y, player.z) : Math.hypot(GHAT.x - player.x, GHAT.z - player.z) < 30;
+    if (onBoard && game.t >= 5 && game.t < 7) return win();
+    if (onBoard || Math.hypot(g.x - player.x, g.z - player.z) < 40) {
+      ghatMsg -= dt;
+      if (ghatMsg <= 0) { ghatMsg = 20; say(onBoard ? tpl(pick('You are aboard. The launch leaves at dawn, 5 to 7 AM. It is {t}. Hold on until then.', 'আপনি লঞ্চে উঠেছেন। লঞ্চ ছাড়বে ভোর ৫টা থেকে ৭টার মধ্যে। এখন {t}। ততক্ষণ টিকে থাকুন।'), { t: clockText() }) : tpl(pick('The launch leaves at dawn, 5 to 7 AM. It is {t}. Walk up the gangway and wait aboard.', 'লঞ্চ ছাড়বে ভোর ৫টা থেকে ৭টার মধ্যে। এখন {t}। সিঁড়ি দিয়ে লঞ্চে উঠে অপেক্ষা করুন।'), { t: clockText() })); }
+    }
   }
   // streaming & pools: road tiles every frame (roads.js lazy mode, ~4 ms budget); building tiles every 0.3 s (the stream
   // uploads at most 2 meshes a frame on its own)
   roads.setVisibleAround(player.x, player.z, VR + 100);
   if (cratesDirty) refreshCrates(crateAt.x, crateAt.z); // a crate emptied or refilled
   slowT -= dt;
-  if (slowT <= 0) { slowT = 0.3; updateRoute(false); world.update(player.x, player.z); streamBusy = world.stats().pending > 0; refreshVehicles(player.x, player.z); syncParked(player.x, player.z); syncAiVehicles(player.x, player.z); refreshFurniture(player.x, player.z); fuel.update(player.x, player.z, VR + 60, 1 - dayNow); refreshTrees(player.x, player.z); refreshCrates(player.x, player.z); for (const t of flatTiles.values()) for (const m of t.meshes) { const g = m.geometry; if (!g.boundingSphere) g.computeBoundingSphere(); const bs = g.boundingSphere; m.visible = Math.hypot(bs.center.x - player.x, bs.center.z - player.z) - bs.radius < VR + 100; } metro.setVisibleAround(player.x, player.z, VR + 150); updateBarks(); }
+  if (slowT <= 0) { slowT = 0.3; updateRoute(false); world.update(player.x, player.z); streamBusy = world.stats().pending > 0; refreshVehicles(player.x, player.z); syncParked(player.x, player.z); syncAiVehicles(player.x, player.z); refreshFurniture(player.x, player.z); fuel.update(player.x, player.z, VR + 60, 1 - dayNow); marks.update(player.x, player.z, VR + 60, 1 - dayNow); refreshTrees(player.x, player.z); refreshCrates(player.x, player.z); for (const t of flatTiles.values()) for (const m of t.meshes) { const g = m.geometry; if (!g.boundingSphere) g.computeBoundingSphere(); const bs = g.boundingSphere; m.visible = Math.hypot(bs.center.x - player.x, bs.center.z - player.z) - bs.radius < VR + 100; } metro.setVisibleAround(player.x, player.z, VR + 150); updateBarks(); }
 
   if (S.hp <= 0 && !game.dead) die();
 }
@@ -3062,6 +3073,7 @@ function resolvePlace(q) {
   if (['car', 'my car', 'sedan', 'গাড়ি'].includes(k) && starter) return { x: starter.x, z: starter.z, name: pick('your white sedan', 'আপনার সাদা সেডান') };
   if (['waypoint', 'pin', 'wp'].includes(k)) { const p = activePin(); return p ? { x: p.x, z: p.z, name: pick('waypoint', 'ওয়েপয়েন্ট') + ' ' + p.n } : { err: pick('No waypoint set. Mark one on the map (M).', 'কোনো ওয়েপয়েন্ট নেই। ম্যাপে (M) একটি চিহ্ন দিন।') }; }
   for (const [id, nm] of Object.entries(STORY)) if (k === id || k === normName(nm)) { const s = M.spots[id]; if (s) return { x: s[0], z: s[1], name: nm }; }
+  for (const L of marks.places) if (L.keys.some(c => normName(c) === k)) return { x: L.x, z: L.z, name: pick(L.name[0], L.name[1]) };
   for (const R of remotes.values()) if (R.has && normName(R.name).startsWith(k)) return { x: R.s.x + 1.5, z: R.s.z + 1.5, name: R.name, mate: true };
   const hit = searchPlaces(placeIndex(), q, player.x, player.z, 1)[0];
   return hit ? { x: hit.e.x, z: hit.e.z, name: pick(hit.e.en || hit.e.bn, hit.e.bn || hit.e.en) } : { err: tpl(pick('No place called "{q}". Try find {q}.', '"{q}" নামে কোনো জায়গা নেই। find {q} লিখে দেখুন।'), { q }) };

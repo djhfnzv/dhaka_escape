@@ -212,7 +212,7 @@ export async function loadVehicleGLB(url, loader, { key = 'dhaka_vehicle', steer
   return {
     paint: geo.Paint, trim: geo.Trim, glass: geo.Glass || null, headLamp: geo.Head || null, tailLamp: geo.Tail || null,
     trimStatic: merge([geo.Trim, geo.Glass, geo.Head, geo.Tail, ...placeWheels(wheel, wheelPos)].filter(Boolean)), wheel, wheelPos, steerWheels,
-    plates: plates(ex.plates), lights: { head: ex.head, tail: ex.tail }, bounds: ex.bounds, fromGLB: true,
+    plates: ex.plates && ex.plates.length ? plates(ex.plates) : null, lights: { head: ex.head || [], tail: ex.tail || [] }, bounds: ex.bounds, fromGLB: true,
   };
 }
 

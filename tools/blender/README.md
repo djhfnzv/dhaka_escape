@@ -179,3 +179,21 @@ CNG's physics wheels, size, seats and first-person eye to it.
 ```
 "C:\Program Files\Blender Foundation\Blender 5.3\blender.exe" -b --factory-startup --python D:\gameBuild\tools\blender\convert_cng.py
 ```
+
+## Cycle rickshaw (our own model)
+
+`make_rickshaw.py` builds `game/assets/vehicles/rickshaw.glb` from code, with no source model. It has:
+
+- the bicycle front: fork, handlebar with grips, bell, mirrors, flags and plastic flowers, a sprung saddle, and the crank, pedals and chain
+- the carriage: frame, leaf springs, footboard, the seat box with a tin panel facing the rider, and a padded bench for two with a backrest and armrests
+- the folding hood on its hoops, with a striped lining, a patterned front band and tassels
+- painted rickshaw art on the back: a peacock among flowers
+
+It is about 5.4k triangles, vertex coloured. Paint (the seat box sides, mudguards and hood) takes each rickshaw's own
+colour. It keeps the measurements the game is built around: wheels r = 0.36 at (0.8, 0) and (-0.8, +/-0.6), the saddle
+top at 1.03 m and the bench cushion top at 0.975 m. So the pedalling rider and the two co-op passengers (main.js
+`SEATS.rick`) sit as before.
+
+```
+"C:\Program Files\Blender Foundation\Blender 5.3\blender.exe" -b --factory-startup --python D:\gameBuild\tools\blender\make_rickshaw.py
+```
