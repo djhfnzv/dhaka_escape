@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lalbagh tunnel · dev viewer</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#05070a;color:#fdf6e9;font:14px/1.45 "Hind Siliguri",system-ui,sans-serif}
+canvas{display:block}
+#ui{position:fixed;top:10px;left:10px;width:340px;background:#141634e0;border:2px solid #f6b93b;border-radius:10px;padding:10px 12px;display:grid;gap:6px}
+#ui b{color:#f6b93b}
+#ui button{font:600 13px "Hind Siliguri",sans-serif;background:#e8317a;color:#fff;border:0;border-radius:8px;padding:4px 10px;min-height:30px;cursor:pointer}
+#log{font:12px/1.35 ui-monospace,monospace;white-space:pre;margin:0;max-height:30vh;overflow:auto}
+#msg{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#141634e0;border:2px solid #19a7a0;border-radius:10px;padding:6px 14px;display:none;max-width:80vw}
+#cross{position:fixed;left:50%;top:50%;width:6px;height:6px;margin:-3px;border-radius:50%;background:#fff8;pointer-events:none}
+#veil{position:fixed;inset:0;background:#000;opacity:0;pointer-events:none;transition:opacity .8s}
+</style>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+"three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}
+</script>
+</head>
+<body>
+<div id="ui">
+  <div><b>Lalbagh tunnel</b> · FPS <b id="fps">–</b> · calls <b id="calls">–</b> · tris <b id="tris">–</b></div>
+  <div style="display:flex;gap:6px;flex-wrap:wrap"><button id="mode">Overview (O)</button><button id="torch">Torch (T)</button><button id="reset">Reset (R)</button><button id="night">Hemi light</button></div>
+  <div id="loc" style="font-size:12px;opacity:.8"></div>
+  <pre id="log"></pre>
+  <div style="font-size:12px;opacity:.75">Walk: click to look around, WASD, Shift to run, Space to jump. Touching one of the answered (0.9 m) logs onTouch; the river landing logs the exit. Overview: drag to orbit (the vault is open from above).</div>
+</div>
+<div id="cross"></div>
+<div id="msg"></div>
+<div id="veil"></div>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { createTunnel, ORIGIN } from '../tunnel.js';
+
+const $ = id => document.getElementById(id);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.12;
+renderer.info.autoReset = false;
+document.body.prepend(renderer.domElement);
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x05070a);
+scene.fog = new THREE.Fog(0x05070a, 8, 70);
+const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.1, 2000); camera.rotation.order = 'YXZ'; scene.add(camera);
+const hemi = new THREE.HemisphereLight(0x2a3546, 0x120e0a, 0.35); scene.add(hemi); // the game's night hemisphere, roughly
+const torch = new THREE.SpotLight(0xfff2d0, 0, 45, 0.45, 0.5, 1); torch.position.set(0.3, -0.2, 0); camera.add(torch, torch.target); torch.target.position.set(0, -0.3, -5);
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(600, 600).rotateX(-Math.PI / 2), new THREE.MeshLambertMaterial({ color: 0x3a3226 }));
+ground.position.set(ORIGIN.x + 60, 0, ORIGIN.z + 25); scene.add(ground);
+
+const tunnel = createTunnel({ THREE, scene });
+tunnel.setVisible(true);
+const solids = tunnel.debug.solids;
+const lines = [];
+const log = s => { lines.unshift(s); lines.length = Math.min(lines.length, 14); $('log').textContent = lines.join('\n'); };
+const say = (s, ms = 2500) => { const m = $('msg'); m.textContent = s; m.style.display = 'block'; clearTimeout(say.t); say.t = setTimeout(() => m.style.display = 'none', ms); };
+tunnel.onTouch = i => { log(`onTouch(${i}) ${tunnel.answered[i].still ? 'still' : 'walker'}`); say('You touched one of the answered. The Nishi wake.'); document.body.style.background = '#300'; setTimeout(() => document.body.style.background = '', 300); };
+log(`tris ~${Math.round(tunnel.debug.tris)}, ${solids.length} colliders, path ${tunnel.debug.PATH_LEN.toFixed(0)} m`);
+
+// a tiny walker: a circle (r 0.4, 1.75 tall) against the tunnel's boxes, the ground y 0, 0.4 m autostep
+const P = { x: tunnel.entry.x, y: tunnel.entry.y, z: tunnel.entry.z, vy: 0, yaw: tunnel.entry.yaw, pitch: 0, grounded: false };
+const keys = {};
+addEventListener('keydown', e => { keys[e.code] = true; if (e.code === 'KeyO') toggleMode(); if (e.code === 'KeyT') toggleTorch(); if (e.code === 'KeyR') doReset(); });
+addEventListener('keyup', e => { keys[e.code] = false; });
+function groundUnder(x, z, feet) {
+  let g = 0;
+  for (const b of solids) if (x > b[0] && x < b[3] && z > b[2] && z < b[5] && b[4] <= feet + 0.4 && b[4] > g) g = b[4];
+  return g;
+}
+function pushOut() {
+  for (let it = 0; it < 3; it++) for (const b of solids) {
+    if (b[4] <= P.y + 0.4 || b[1] >= P.y + 1.75) continue;
+    const cx = Math.max(b[0], Math.min(P.x, b[3])), cz = Math.max(b[2], Math.min(P.z, b[5])), dx = P.x - cx, dz = P.z - cz, d = Math.hypot(dx, dz);
+    if (d >= 0.4) continue;
+    if (d > 1e-6) { P.x = cx + dx / d * 0.4; P.z = cz + dz / d * 0.4; }
+    else { const o = [P.x - b[0], b[3] - P.x, P.z - b[2], b[5] - P.z], m = Math.min(...o), k = o.indexOf(m); if (k === 0) P.x = b[0] - 0.4; else if (k === 1) P.x = b[3] + 0.4; else if (k === 2) P.z = b[2] - 0.4; else P.z = b[5] + 0.4; }
+  }
+}
+function walk(dt) {
+  let mx = 0, mz = 0; if (keys.KeyW) mz -= 1; if (keys.KeyS) mz += 1; if (keys.KeyA) mx -= 1; if (keys.KeyD) mx += 1;
+  const sp = keys.ShiftLeft ? 7.5 : 4.4, l = Math.hypot(mx, mz) || 1, sn = Math.sin(P.yaw), cs = Math.cos(P.yaw);
+  P.x += (mx * cs + mz * sn) / l * sp * dt; P.z += (-mx * sn + mz * cs) / l * sp * dt;
+  pushOut();
+  const g = groundUnder(P.x, P.z, P.y);
+  if (keys.Space && P.grounded) { P.vy = 5.2; P.grounded = false; }
+  P.vy -= 14 * dt; P.y += P.vy * dt;
+  if (P.y <= g) { P.y = g; P.vy = 0; P.grounded = true; } else if (P.grounded && P.y - g < 0.45 && P.vy <= 0) { P.y = g; P.vy = 0; } else P.grounded = false;
+  camera.position.set(P.x, P.y + 1.65, P.z); camera.rotation.set(P.pitch, P.yaw, 0);
+}
+renderer.domElement.addEventListener('click', () => { if (!orbit.enabled) renderer.domElement.requestPointerLock(); });
+addEventListener('mousemove', e => { if (document.pointerLockElement !== renderer.domElement) return; P.yaw -= e.movementX * 0.0022; P.pitch = Math.max(-1.4, Math.min(1.4, P.pitch - e.movementY * 0.0022)); });
+
+const orbit = new OrbitControls(camera, renderer.domElement); orbit.enabled = false;
+function toggleMode() {
+  orbit.enabled = !orbit.enabled;
+  if (orbit.enabled) { document.exitPointerLock?.(); camera.position.set(ORIGIN.x + 60, 140, ORIGIN.z + 90); orbit.target.set(ORIGIN.x + 60, 0, ORIGIN.z + 24); scene.fog.far = 2000; orbit.update(); }
+  else { scene.fog.far = 70; camera.rotation.order = 'YXZ'; }
+  $('mode').textContent = orbit.enabled ? 'Walk (O)' : 'Overview (O)';
+}
+function toggleTorch() { torch.intensity = torch.intensity ? 0 : 3.2; }
+function doReset() { tunnel.reset(); Object.assign(P, { x: tunnel.entry.x, y: tunnel.entry.y, z: tunnel.entry.z, vy: 0, yaw: tunnel.entry.yaw, pitch: 0 }); exited = false; log('reset'); }
+$('mode').onclick = toggleMode; $('torch').onclick = toggleTorch; $('reset').onclick = doReset;
+$('night').onclick = () => { hemi.intensity = hemi.intensity > 0.5 ? 0.35 : 1.6; log('hemisphere ' + hemi.intensity); };
+
+let exited = false, last = performance.now(), fpsT = 0, frames = 0;
+function frame() {
+  const now = performance.now(), dt = Math.min(0.05, (now - last) / 1000); last = now;
+  if (!orbit.enabled) walk(dt); else orbit.update();
+  const out = tunnel.update(dt, { x: P.x, y: P.y, z: P.z });
+  if (out && !exited) { exited = true; log('exit trigger reached'); say('The river. (main.js fades and moves you to the bank by the launch gate.)', 4000); $('veil').style.opacity = 1; setTimeout(() => { $('veil').style.opacity = 0; }, 1600); }
+  renderer.info.reset(); renderer.render(scene, camera);
+  frames++; fpsT += dt;
+  if (fpsT > 0.5) {
+    $('fps').textContent = Math.round(frames / fpsT); frames = 0; fpsT = 0;
+    $('calls').textContent = renderer.info.render.calls; $('tris').textContent = renderer.info.render.triangles;
+    $('loc').textContent = `local x ${(P.x - ORIGIN.x).toFixed(1)}  y ${P.y.toFixed(2)}  z ${(P.z - ORIGIN.z).toFixed(1)}  indoors ${tunnel.indoors(P.x, P.y, P.z)}`;
+  }
+  requestAnimationFrame(frame);
+}
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+camera.position.set(P.x, P.y + 1.65, P.z); camera.rotation.set(0, P.yaw, 0);
+frame();
+</script>
+</body>
+</html>

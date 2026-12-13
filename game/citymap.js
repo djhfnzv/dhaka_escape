@@ -4,6 +4,9 @@
 //   const cm = createCityMap({ M, buildings, getState, actions, root });          // buildings: Float32Array rings in memory
 //   const cm = createCityMap({ M, world, getState, actions, root });              // world: streamed 500 m DKB1 building tiles
 //   cm.open() / close() / toggle() / isOpen() / markDirty() / drawMini(ctx, size, zoom) / updateHUD(state) / refreshLang() / destroy()
+//   getState().route { pts, pin } is drawn on both maps (dark outline, white casing, white chevrons pointing the way); the
+//   objective is a gold drop pin with a star on the big map; fuel stations (getState().fuel, else M.pois kind 'p') show on
+//   both maps, scaled with the zoom, under the big map's Fuel layer toggle.
 //
 // Rendering: a whole-city base image (0.35 px/m, lower for big extents so it stays under ~20 MP) for low zoom, and cached 512 px
 // raster tiles (levels 1..MAX_K, up to ~22+ device px/m) rendered on demand from vector data through uniform grid indexes.
@@ -644,7 +647,42 @@ export function createCityMap({ M, buildings = null, world = null, getState, act
     }
     sp = { c, S }; sprites.set(key, sp); return sp;
   }
-  const drawSprite = (kind, x, y) => { const sp = sprite(kind); g.drawImage(sp.c, x - sp.S / 2, y - sp.S / 2, sp.S, sp.S); };
+  const drawSprite = (kind, x, y, k = 1, ctx = g) => { const sp = sprite(kind), S = sp.S * k; ctx.drawImage(sp.c, x - S / 2, y - S / 2, S, S); };
+  // the GPS route: dark outline, white casing, colour, and white chevrons every `gap` px pointing the way (P: world -> screen)
+  function drawRoute(ctx, pts, P, col, w, gap, vis) {
+    if (!pts || pts.length < 2) return;
+    const sp = pts.map(([x, z]) => P(x, z));
+    ctx.save(); ctx.lineCap = ctx.lineJoin = 'round';
+    ctx.beginPath(); sp.forEach(([a, b], i) => ctx[i ? 'lineTo' : 'moveTo'](a, b));
+    ctx.strokeStyle = 'rgba(20,22,52,0.85)'; ctx.lineWidth = w + 5; ctx.stroke();
+    ctx.strokeStyle = '#ffffff'; ctx.lineWidth = w + 2.5; ctx.stroke();
+    ctx.strokeStyle = col; ctx.lineWidth = w; ctx.stroke();
+    if (gap > 0) { // chevrons along the line, from the start
+      ctx.strokeStyle = '#ffffff'; ctx.lineWidth = Math.max(1.4, w * 0.32); const c = w * 0.42;
+      let next = gap * 0.6; ctx.beginPath();
+      for (let i = 1, acc = 0; i < sp.length; i++) {
+        const ax = sp[i - 1][0], ay = sp[i - 1][1], dx = sp[i][0] - ax, dy = sp[i][1] - ay, l = Math.hypot(dx, dy); if (l < 1e-3) continue;
+        const ux = dx / l, uy = dy / l;
+        while (next <= acc + l) {
+          const u = next - acc, x = ax + ux * u, y = ay + uy * u; next += gap;
+          if (vis && !vis(x, y)) continue;
+          ctx.moveTo(x - ux * c - uy * c, y - uy * c + ux * c); ctx.lineTo(x + ux * c * 0.6, y + uy * c * 0.6); ctx.lineTo(x - ux * c + uy * c, y - uy * c - ux * c);
+        }
+        acc += l;
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+  // a drop pin with a star: the story objective on the big map
+  function drawObjectivePin(x, y) {
+    g.save(); g.translate(x, y);
+    g.fillStyle = 'rgba(0,0,0,0.25)'; g.beginPath(); g.ellipse(0, 0, 6, 2.4, 0, 0, TAU); g.fill();
+    g.fillStyle = '#f6b93b'; g.strokeStyle = '#141634'; g.lineWidth = 2.2;
+    g.beginPath(); g.moveTo(0, 0); g.bezierCurveTo(-13, -15, -11, -33, 0, -33); g.bezierCurveTo(11, -33, 13, -15, 0, 0); g.fill(); g.stroke();
+    g.restore(); drawStar(g, x, y - 20, 7.5);
+  }
+  const fuelScale = s => clamp(0.6 + 0.2 * Math.log2(s / 0.25), 0.6, 1.15); // pump icons grow with the zoom
   function drawArrow(ctx, x, y, dir, sz, fill = '#141634') { // the player: navy arrow with a white rim and a soft halo (co-op teammates: their colour, no halo)
     ctx.save(); ctx.translate(x, y);
     if (fill === '#141634') { ctx.fillStyle = 'rgba(232,49,122,0.16)'; ctx.beginPath(); ctx.arc(0, 0, sz * 1.9, 0, TAU); ctx.fill(); }
@@ -797,21 +835,17 @@ export function createCityMap({ M, buildings = null, world = null, getState, act
       g.stroke();
     }
     const route = st.route;
-    if (route && route.pts && route.pts.length > 1) {
-      g.beginPath(); route.pts.forEach(([x, z], i) => g[i ? 'lineTo' : 'moveTo'](X(x), Y(z)));
-      g.strokeStyle = '#ffffff'; g.lineWidth = 9; g.stroke();
-      g.strokeStyle = route.pin ? '#e8317a' : '#e8a317'; g.lineWidth = 5.5; g.stroke();
-    }
+    if (route && route.pts && route.pts.length > 1) drawRoute(g, route.pts, (x, z) => [X(x), Y(z)], route.pin ? '#e8317a' : '#e8a317', 5.5, 46, (x, y) => vis(x, y, 10));
     // labels and icons, placed without overlaps
     areaLabelPass(W, H, X, Y);
-    const placeIcon = (kind, wx, wz, title, sub, r = 10) => {
+    const placeIcon = (kind, wx, wz, title, sub, r = 10, k = 1) => {
       const x = X(wx), y = Y(wz); if (!vis(x, y, 12)) return false;
-      const box = [[x - r, y - r, x + r, y + r]]; if (!collFits(box)) return false;
-      collAdd(box); drawSprite(kind, x, y); hits.push({ x, y, r: r + 3, wx, wz, title, sub }); return true;
+      r *= k; const box = [[x - r, y - r, x + r, y + r]]; if (!collFits(box)) return false;
+      collAdd(box); drawSprite(kind, x, y, k); hits.push({ x, y, r: Math.max(8, r + 3), wx, wz, title, sub }); return true;
     };
     if (layers.fuel) {
-      const fuel = st.fuel && st.fuel.length ? st.fuel : fuelPois;
-      for (const f of fuel) placeIcon('p', f.x, f.z, (f.en || f.bn ? pick(f.en, f.bn) : f.name) || pick(...POI_KIND.p), pick(...POI_KIND.p), 11);
+      const fuel = st.fuel && st.fuel.length ? st.fuel : fuelPois, fk = fuelScale(s);
+      for (const f of fuel) placeIcon('p', f.x, f.z, (f.en || f.bn ? pick(f.en, f.bn) : f.name) || pick(...POI_KIND.p), pick(...POI_KIND.p), 11, fk);
     }
     roadLabels(W, H, X, Y);
     if (layers.mosques && s >= 0.9) {
@@ -878,7 +912,7 @@ export function createCityMap({ M, buildings = null, world = null, getState, act
     }
     if (st.objective) {
       const x = X(st.objective.x), y = Y(st.objective.z);
-      if (vis(x, y)) { drawStar(g, x, y, 11); hits.push({ x, y, r: 14, wx: st.objective.x, wz: st.objective.z, title: st.objective.text || pick('Objective', 'লক্ষ্য'), sub: pick('Objective', 'লক্ষ্য') }); }
+      if (vis(x, y, 40)) { drawObjectivePin(x, y); hits.push({ x, y: y - 18, r: 16, wx: st.objective.x, wz: st.objective.z, title: st.objective.text || pick('Objective', 'লক্ষ্য'), sub: pick('Objective', 'লক্ষ্য') }); }
     }
     // pins: the active one pink with its route distance
     const pins = st.pins || [], act = pins.find(p => p.n === st.activePin) || null, p0 = st.player || { x: 0, z: 0 };
@@ -1097,10 +1131,15 @@ export function createCityMap({ M, buildings = null, world = null, getState, act
     }
     const P = (x, z) => [R + (x - p.x) * ms, R + (z - p.z) * ms], inside = (x, y, m) => (x - R) ** 2 + (y - R) ** 2 < (R - m) ** 2;
     ctx.lineCap = ctx.lineJoin = 'round';
+    if (layers.fuel) { // petrol pumps (the layer toggle of the big map applies here too)
+      const fuel = st.fuel && st.fuel.length ? st.fuel : fuelPois, k = [0.5, 0.58, 0.68][z] * size / 200, rr = 11 * k;
+      for (const f of fuel) { const [x, y] = P(f.x, f.z); if (inside(x, y, rr)) drawSprite('p', x, y, k, ctx); }
+    }
     const route = st.route;
     if (route && route.pts && route.pts.length > 1) {
-      ctx.beginPath(); route.pts.forEach(([x, z], i) => { const [a, b] = P(x, z); ctx[i ? 'lineTo' : 'moveTo'](a, b); });
-      ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 6.5; ctx.stroke(); ctx.strokeStyle = route.pin ? '#e8317a' : '#e8a317'; ctx.lineWidth = 4; ctx.stroke();
+      drawRoute(ctx, route.pts, P, route.pin ? '#e8317a' : '#e8a317', 4, 30, (x, y) => inside(x, y, 6));
+      const e = route.pts[route.pts.length - 1], [ex, ey] = P(e[0], e[1]);
+      if (inside(ex, ey, 6)) { ctx.fillStyle = '#141634'; ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(ex, ey, 4.5, 0, TAU); ctx.fill(); ctx.stroke(); }
     }
     for (const v of st.vehicles || []) {
       const [x, y] = P(v.x, v.z); if (!inside(x, y, 4)) continue;

@@ -64,8 +64,9 @@ export function createLimiter(rate = MSG_RATE * 0.85, burst = 20, now = () => Da
   };
 }
 
+export const STORY_ROLES = ['asif', 'saadad', 'shihab', 'mueen', 'nowshad']; // netroom.js ROLES
 export const ANIMS = ['Idle', 'Walk', 'Run', 'Swing', 'Pedal', 'Sit', 'Death', 'Talk'];
-export const RIDE_RE = /^\d{1,10}:[0-9]$/; // a passenger's seat in a teammate's vehicle: 'driverId:seat'
+export const RIDE_RE = /^v?\d{1,10}:[0-9]$/; // 'v<vehicle id>:seat': sitting in a parked vehicle; // a passenger's seat in a teammate's vehicle: 'driverId:seat'
 export const GIVE_ITEMS = ['food', 'water', 'med', 'fuel', 'scrap'], GIVE_MAX = 50;
 const LOWER = ['lungi', 'pants', 'salwar', 'saree'], HATS = ['none', 'tupi', 'gamchha', 'cap', 'hijab', 'orna'];
 const hex = v => Number.isInteger(+v) && +v >= 0 && +v <= 0xffffff ? +v : undefined;
@@ -146,7 +147,10 @@ export function advanceClock(c, secs) {
 
 // ------------------------------------------------------------------ messages (client -> server)
 export const msg = {
-  hello: (name, look) => ({ t: 'hello', v: PROTO_V, name: cleanText(name, NAME_MAX), look: cleanLook(look) }),
+  hello: (name, look, role) => ({ t: 'hello', v: PROTO_V, name: cleanText(name, NAME_MAX), look: cleanLook(look), ...(STORY_ROLES.includes(role) ? { role } : {}) }),
+  story: (beat, arg) => ({ t: 'story', beat: beat | 0, ...(arg === undefined ? {} : { arg }) }),
+  task: (id, done) => ({ t: 'task', id: String(id), done: !!done }),
+  flags: f => ({ t: 'flags', flags: f }),
   host: () => ({ t: 'host' }),
   join: code => ({ t: 'join', code: normCode(code) }),
   leave: () => ({ t: 'leave' }),
@@ -461,6 +465,9 @@ export function createNet({ now = () => (globalThis.performance ? performance.no
     loot: i => net.send(msg.loot(i)),
     barrel: (x, z) => net.send(msg.barrel(x, z)),
     quest: (stage, accepted) => net.send(msg.quest(stage, accepted)),
+    story: (beat, arg) => net.send(msg.story(beat, arg)),
+    task: (id, done) => net.send(msg.task(id, done)),
+    flags: f => net.send(msg.flags(f)),
     chat: text => { const m = msg.chat(text); return m.text ? net.send(m) : false; },
     hit: (nishi, dmg) => net.send(msg.hit(nishi, dmg)),
     give: (to, item, n) => net.send(msg.give(to, item, n)),
@@ -498,7 +505,7 @@ export function createNet({ now = () => (globalThis.performance ? performance.no
     if (t.kind !== 'ws') { try { await t.open(); } catch (e) { tr = null; net.transport = null; t.onmessage = t.onclose = null; try { t.close(); } catch { /* */ } throw e; } }
     opts.transport = t.kind === 'inproc' ? 'inproc' : t.kind; // reconnects use the same kind
     const got = new Promise((res, rej) => { pending = { res, rej, to: setTimeout(() => { pending = null; rej(new Error('no answer from the room')); }, 12000) }; });
-    net.send(msg.hello(opts.name, opts.look));
+    net.send(msg.hello(opts.name, opts.look, opts.role));
     if (t.kind === 'p2p' && t.role === 'join') net.send(msg.join(code));
     else if (mode === 'host') net.send(msg.host());
     else net.send(msg.join(code));
@@ -521,7 +528,7 @@ export function createNet({ now = () => (globalThis.performance ? performance.no
   function startPing() {
     clearInterval(pingT); pingT = null;
     if (!tr || (tr.kind === 'p2p' && tr.role === 'join')) return;
-    pingT = setInterval(() => { if (tr && tr.ready && net.inRoom) { pingAt = now(); net.send(msg.hello(opts.name, opts.look)); } }, 3000);
+    pingT = setInterval(() => { if (tr && tr.ready && net.inRoom) { pingAt = now(); net.send(msg.hello(opts.name, opts.look, opts.role)); } }, 3000);
   }
   function setClock(c) {
     if (!c || !Number.isFinite(+c.t)) return;
@@ -531,8 +538,9 @@ export function createNet({ now = () => (globalThis.performance ? performance.no
   const addPlayer = p => {
     if (!p || p.id == null || p.id === net.id) return null;
     const ex = net.players.get(p.id);
-    if (ex) { ex.name = cleanText(p.name, NAME_MAX) || ex.name; ex.look = cleanLook(p.look); return ex; }
-    const q = { id: p.id, name: cleanText(p.name, NAME_MAX) || '?', look: cleanLook(p.look), buf: createInterp(), raw: null, lastT: -1e9 };
+    const role = STORY_ROLES.includes(p.role) ? p.role : null;
+    if (ex) { ex.name = cleanText(p.name, NAME_MAX) || ex.name; ex.look = cleanLook(p.look); ex.role = role; return ex; }
+    const q = { id: p.id, name: cleanText(p.name, NAME_MAX) || '?', look: cleanLook(p.look), role, buf: createInterp(), raw: null, lastT: -1e9 };
     net.players.set(p.id, q); return q;
   };
   function onText(text) {
@@ -635,12 +643,18 @@ export function createNet({ now = () => (globalThis.performance ? performance.no
 // Full mesh of audio between players. With the p2p transport the link to the host reuses that RTCPeerConnection
 // (the track is added and renegotiated over its 'sig' channel); every other pair (ws mode, or joiner to joiner) gets its
 // own connection signalled with `rtc` messages through the room. The microphone is asked for only on enable().
-// Remote audio: MediaStreamSource -> analyser (speaking level) -> gain (mute) -> PannerNode at the player -> speakers,
-// on the game's AudioContext; the AudioListener follows the camera (update()).
+// Remote audio: MediaStreamSource -> analyser (speaking level) -> gain (mute) -> near gain -> PannerNode at the player ->
+// speakers, on the game's AudioContext; the AudioListener follows the camera (update()).
+// The team radio (setRadio(true), after the relay task): a player more than `range` m (60) away is routed around the
+// panner instead, through a walkie-talkie chain (300-3000 Hz band-pass, light overdrive, a compressor for one fixed
+// level wherever they are, a faint hiss while they talk) with a squelch click as they start and a squelch tail as they
+// stop. Nearer players stay positional. Off by default. isRadio(id): heard over the radio right now.
 export function createVoice({ net, getAC, getPos, onStatus = () => {}, onChange = () => {}, iceServers = ICE_SERVERS, RTC = globalThis.RTCPeerConnection, getOut = () => null } = {}) {
-  const peers = new Map();  // player id -> { pc?, neg?, link?, sender?, stream?, nodes?, el?, level, muted }
+  const peers = new Map();  // player id -> { pc?, neg?, link?, sender?, stream?, nodes?, el?, level, muted, far?, radio?, rtalk? }
   const muted = new Set();
   let local = null, track = null, openMic = false, ptt = false, enabling = null, localAn = null, localLevel = 0, buf = null;
+  let radio = false, radioRange = 60, hissBuf = null;
+  const RADIO_LEVEL = 0.9;
   const voice = {
     get enabled() { return !!track; }, get openMic() { return openMic; }, get talking() { return !!track && track.enabled; },
     get localLevel() { return localLevel; },
@@ -670,6 +684,15 @@ export function createVoice({ net, getAC, getPos, onStatus = () => {}, onChange 
     setPTT(down) { if (ptt === !!down) return; ptt = !!down; if (track) track.enabled = openMic || ptt; onChange(); },
     mute(id, on) { if (on) muted.add(id); else muted.delete(id); const p = peers.get(id); if (p?.nodes) p.nodes.gain.gain.value = on ? 0 : 1; onChange(); },
     isMuted: id => muted.has(id),
+    // the team radio: far players (beyond `range` m) come over the walkie-talkie chain at a fixed level
+    setRadio(on, { range } = {}) {
+      radio = !!on; if (range > 0) radioRange = range;
+      if (!radio) { const AC = getAC(); for (const p of peers.values()) if (p.far) route(p, false, AC); }
+      onChange();
+    },
+    get radio() { return radio; },
+    get radioRange() { return radioRange; },
+    isRadio: id => !!peers.get(id)?.far,
     level: id => peers.get(id)?.level || 0,
     speaking: id => (peers.get(id)?.level || 0) > 0.025,
     hasAudio: id => !!peers.get(id)?.nodes,
@@ -696,6 +719,11 @@ export function createVoice({ net, getAC, getPos, onStatus = () => {}, onChange 
         const pos = getPos(p.id);
         if (pos) { const P = p.nodes.pan; if (P.positionX) { P.positionX.value = pos.x; P.positionY.value = pos.y + 1.6; P.positionZ.value = pos.z; } else P.setPosition?.(pos.x, pos.y + 1.6, pos.z); }
         p.level = p.level * 0.7 + rms(p.nodes.an) * 0.3;
+        if (radio && pos) { // over the radio beyond the range (4 m of hysteresis so a player at the edge does not flicker)
+          const d = Math.hypot(pos.x - cam.position.x, pos.z - cam.position.z), far = p.far ? d > radioRange - 4 : d > radioRange + 4;
+          if (far !== !!p.far) route(p, far, AC);
+        }
+        if (p.far) squelchUpdate(p, AC);
       }
       localLevel = localAn && track && track.enabled ? localLevel * 0.7 + rms(localAn) * 0.3 : 0;
     },
@@ -738,14 +766,65 @@ export function createVoice({ net, getAC, getPos, onStatus = () => {}, onChange 
       const src = AC.createMediaStreamSource(p.stream), an = AC.createAnalyser(), gain = AC.createGain(), pan = AC.createPanner();
       an.fftSize = 512; gain.gain.value = muted.has(p.id) ? 0 : 1;
       pan.panningModel = 'HRTF'; pan.distanceModel = 'inverse'; pan.refDistance = 4; pan.maxDistance = 120; pan.rolloffFactor = 1.1;
-      src.connect(an); src.connect(gain); gain.connect(pan); pan.connect(getOut() || AC.destination); // (the mixer's voice bus)
-      p.nodes = { src, an, gain, pan }; onChange();
+      const near = AC.createGain(); near.gain.value = 1;
+      src.connect(an); src.connect(gain); gain.connect(near); near.connect(pan); pan.connect(getOut() || AC.destination); // (the mixer's voice bus)
+      p.nodes = { src, an, gain, near, pan }; onChange();
     } catch (e) { console.warn('[voice] audio graph', e); }
+  }
+  // ---- the team radio
+  const setG = (prm, v, AC) => { if (prm.setTargetAtTime && AC && Number.isFinite(AC.currentTime)) { prm.cancelScheduledValues?.(AC.currentTime); prm.setTargetAtTime(v, AC.currentTime, 0.06); } else prm.value = v; };
+  function radioChain(p, AC) { // mute gain -> band-pass -> overdrive -> compressor -> level -> the chat bus (built on first use)
+    if (p.radio) return p.radio;
+    try {
+      const hp = AC.createBiquadFilter(), lp = AC.createBiquadFilter(), drive = AC.createGain(), sh = AC.createWaveShaper(), comp = AC.createDynamicsCompressor(), out = AC.createGain();
+      hp.type = 'highpass'; hp.frequency.value = 300; hp.Q.value = 0.7; lp.type = 'lowpass'; lp.frequency.value = 3000; lp.Q.value = 0.9;
+      drive.gain.value = 2.5; const c = new Float32Array(256); for (let i = 0; i < 256; i++) { const x = i / 127.5 - 1; c[i] = Math.tanh(x * 1.6) / Math.tanh(1.6); } sh.curve = c;
+      comp.threshold.value = -32; comp.knee.value = 8; comp.ratio.value = 8; comp.attack.value = 0.005; comp.release.value = 0.15; out.gain.value = 0;
+      p.nodes.gain.connect(hp); hp.connect(lp); lp.connect(drive); drive.connect(sh); sh.connect(comp); comp.connect(out); out.connect(getOut() || AC.destination);
+      p.radio = { hp, lp, drive, sh, comp, out, fx: lp, hiss: null };
+    } catch (e) { console.warn('[voice] radio chain', e); p.radio = null; }
+    return p.radio;
+  }
+  function route(p, far, AC) {
+    if (!p.nodes) return;
+    if (far && !radioChain(p, AC)) far = false; // no radio graph (old browser): stay positional
+    p.far = far;
+    setG(p.nodes.near.gain, far ? 0 : 1, AC);
+    if (p.radio) setG(p.radio.out.gain, far ? RADIO_LEVEL : 0, AC);
+    if (!far && p.rtalk) { squelch(p, false, AC); p.rtalk = false; }
+    onChange();
+  }
+  function noise(AC) {
+    if (!hissBuf) { hissBuf = AC.createBuffer(1, AC.sampleRate | 0, AC.sampleRate); const d = hissBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; }
+    return hissBuf;
+  }
+  // the squelch: a click and a hiss bed as they key up; the "kssh" tail as they let go
+  function squelch(p, start, AC) {
+    const R = p.radio; if (!R) return;
+    if (!start && R.hiss) { try { R.hiss.stop(AC.currentTime + 0.03); } catch { /* */ } R.hiss = null; }
+    if (muted.has(p.id)) return;
+    try {
+      const t = AC.currentTime + 0.01, s = AC.createBufferSource(), g = AC.createGain(); s.buffer = noise(AC); s.connect(g); g.connect(R.fx);
+      if (start) {
+        g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.5, t + 0.004); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.05); s.start(t, Math.random() * 0.5); s.stop(t + 0.06);
+        const o = AC.createOscillator(), og = AC.createGain(); o.type = 'square'; o.frequency.value = 1250; o.connect(og); og.connect(R.fx);
+        og.gain.setValueAtTime(0.0001, t); og.gain.exponentialRampToValueAtTime(0.12, t + 0.003); og.gain.exponentialRampToValueAtTime(0.0001, t + 0.035); o.start(t); o.stop(t + 0.04);
+        if (!R.hiss) { const h = AC.createBufferSource(), hg = AC.createGain(); h.buffer = noise(AC); h.loop = true; hg.gain.value = 0.012; h.connect(hg); hg.connect(R.fx); h.start(t); R.hiss = h; }
+      } else {
+        g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.35, t + 0.01); g.gain.setValueAtTime(0.35, t + 0.12); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.24); s.start(t, Math.random() * 0.5); s.stop(t + 0.26);
+      }
+    } catch (e) { console.warn('[voice] squelch', e); }
+  }
+  function squelchUpdate(p, AC) { // keyed up while they speak; let go after 0.35 s of quiet
+    const now = Number.isFinite(AC.currentTime) ? AC.currentTime : 0, talk = p.level > 0.025;
+    if (talk) { p.quietAt = null; if (!p.rtalk) { p.rtalk = true; squelch(p, true, AC); } }
+    else if (p.rtalk) { if (p.quietAt == null) p.quietAt = now; else if (now - p.quietAt > 0.35) { p.rtalk = false; p.quietAt = null; squelch(p, false, AC); } }
   }
   function drop(id) {
     const p = peers.get(id); if (!p) return;
     peers.delete(id);
-    if (p.nodes) { try { p.nodes.src.disconnect(); p.nodes.gain.disconnect(); p.nodes.pan.disconnect(); } catch { /* */ } }
+    if (p.nodes) { try { p.nodes.src.disconnect(); p.nodes.gain.disconnect(); p.nodes.near?.disconnect(); p.nodes.pan.disconnect(); } catch { /* */ } }
+    if (p.radio) { try { p.radio.hiss?.stop(); p.radio.out.disconnect(); } catch { /* */ } }
     if (p.el) { p.el.srcObject = null; }
     if (p.pc) { try { p.pc.close(); } catch { /* */ } }
     if (p.link && p.sender) { try { p.link.removeTrack(p.sender); } catch { /* */ } }

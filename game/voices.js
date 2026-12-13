@@ -7,7 +7,12 @@
 //
 // const voices = createVoices({ getAC: () => audioContext or null, getLang: () => 'bn' | 'en', VOICES })
 // voices.say(id, text, { key, gain })    key names a recorded clip (e.g. 'idle2'); gain 0..1 for distance
-// voices.stop(), voices.speaking()
+// voices.stop(), voices.speaking(), voices.voiceOf(id) -> the voice parameters (survivor or story cast) or null
+//
+// The story cast (CAST_VOICES, below) speaks through the same say(): the five friends (asif, saadad, shihab, mueen,
+// nowshad), 'mother' (each player's mother), Rahim's family ('family_woman', 'family_child') and 'mufti'. Survivor ids
+// in the VOICES passed in win over cast ids of the same name.
+// synthCall(AC, name, V, dest, opts): a name called out across the dark in voice V (soundscape.js nameCall uses it).
 
 const F = { a: [800, 1250], e: [480, 1900], i: [300, 2300], o: [520, 880], u: [340, 820], O: [600, 950] }; // vowel formants; O = Bangla inherent অ
 const VOWELS = Object.values(F);
@@ -28,7 +33,63 @@ function vowelsOf(text) {
   return out;
 }
 
+// the story cast: same fields as survivor_lines.js VOICES (base pitch Hz, formant scale, syllables per second, pitch
+// wobble, waveform; text-to-speech gender, pitch and rate for English). Five young men kept apart in pitch, timbre and
+// pace (the survivors sit at 92, 105, 128 and 140 Hz), two women, a child and an old man.
+export const CAST_VOICES = {
+  asif: { pitch: 116, formant: 0.98, rate: 8.0, wobble: 0.06, wave: 'sawtooth', gender: 'm', ttsPitch: 0.92, ttsRate: 1.0 }, // the engineer: level, steady
+  saadad: { pitch: 134, formant: 1.05, rate: 9.2, wobble: 0.05, wave: 'triangle', gender: 'm', ttsPitch: 1.08, ttsRate: 1.12 }, // the radio operator: quick, clear
+  shihab: { pitch: 150, formant: 1.08, rate: 8.4, wobble: 0.08, wave: 'sawtooth', gender: 'm', ttsPitch: 1.2, ttsRate: 1.02 }, // the medical student: lightest
+  mueen: { pitch: 110, formant: 0.95, rate: 9.8, wobble: 0.13, wave: 'square', gender: 'm', ttsPitch: 0.85, ttsRate: 1.2 }, // the cricketer: fast, bouncy
+  nowshad: { pitch: 97, formant: 0.89, rate: 7.0, wobble: 0.07, wave: 'square', gender: 'm', ttsPitch: 0.68, ttsRate: 0.94 }, // the mechanic: low, unhurried
+  mother: { pitch: 200, formant: 1.12, rate: 6.2, wobble: 0.09, wave: 'triangle', gender: 'f', ttsPitch: 0.88, ttsRate: 0.84 }, // warm, older, slow
+  family_woman: { pitch: 218, formant: 1.16, rate: 6.8, wobble: 0.11, wave: 'triangle', gender: 'f', ttsPitch: 1.0, ttsRate: 0.88 }, // Rahim's wife
+  family_child: { pitch: 305, formant: 1.32, rate: 8.2, wobble: 0.1, wave: 'triangle', gender: 'f', ttsPitch: 1.75, ttsRate: 1.0 }, // Rahim's grandchild
+  mufti: { pitch: 96, formant: 0.9, rate: 5.4, wobble: 0.05, wave: 'sawtooth', gender: 'm', ttsPitch: 0.7, ttsRate: 0.8 }, // older man, calm
+};
+
+// a name called out across the dark: the name's own vowels, the last one held with the rise and fall of a call
+// ("Aa-siiif"), sung `reps` times with a breath between. `eerie` (a Nishi wearing the voice): each repeat a little slower,
+// lower and darker, and breathier, so it is almost right. Renders into `dest` (any AudioNode); returns { dur, stop() }.
+// opts: { t0, reps = 2, eerie = false, gain = 1, noise: AudioBuffer (white or brown noise for breath; made if absent) }
+export function synthCall(AC, name, V, dest, { t0 = AC.currentTime + 0.05, reps = 2, eerie = false, gain = 1, noise = null } = {}) {
+  let vs = vowelsOf(String(name || '')).filter(v => v !== '|').slice(0, 4);
+  if (!vs.length) vs = ['a', 'o'];
+  if (!noise) { noise = AC.createBuffer(1, AC.sampleRate | 0, AC.sampleRate); const d = noise.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; }
+  const out = AC.createGain(); out.gain.value = 0.3 * gain; out.connect(dest);
+  const srcs = [], pace = Math.sqrt(7 / V.rate);
+  let t = t0;
+  for (let r = 0; r < reps; r++) {
+    const slow = 1 + (eerie ? 0.3 * r : 0.08 * r), low = eerie ? 1 - 0.07 * r : 1, fm = V.formant * (eerie ? 1 - 0.05 * r : 1), breath = eerie ? 0.35 + 0.15 * r : 0.12;
+    for (let i = 0; i < vs.length; i++) {
+      const last = i === vs.length - 1, dur = (last ? 0.85 : 0.24) * slow * pace, f = V.pitch * 1.22 * low * (1 + 0.05 * i); // a raised calling voice
+      const [F1, F2] = F[vs[i]] || F.a;
+      if (i > 0) { // the consonant before the syllable: a short hiss
+        const c = AC.createBufferSource(), hp = AC.createBiquadFilter(), cg = AC.createGain(); c.buffer = noise; hp.type = 'highpass'; hp.frequency.value = 2600;
+        c.connect(hp); hp.connect(cg); cg.connect(out); cg.gain.setValueAtTime(0.0001, t - 0.06); cg.gain.exponentialRampToValueAtTime(0.18, t - 0.03); cg.gain.exponentialRampToValueAtTime(0.0001, t);
+        c.start(t - 0.06, Math.random() * 0.5); c.stop(t + 0.01); srcs.push(c);
+      }
+      const o = AC.createOscillator(), env = AC.createGain(), b1 = AC.createBiquadFilter(), b2 = AC.createBiquadFilter(), b3 = AC.createBiquadFilter();
+      o.type = V.wave; o.frequency.setValueAtTime(f, t);
+      if (last) { o.frequency.linearRampToValueAtTime(f * 1.12, t + dur * 0.35); o.frequency.linearRampToValueAtTime(f * (eerie ? 0.8 : 0.88), t + dur); } // the call's rise and fall
+      else o.frequency.linearRampToValueAtTime(f * 1.03, t + dur);
+      if (last) { const vib = AC.createOscillator(), vg = AC.createGain(); vib.frequency.value = 5 + Math.random(); vg.gain.value = f * (V.wobble * 0.12); vib.connect(vg); vg.connect(o.frequency); vib.start(t); vib.stop(t + dur + 0.05); srcs.push(vib); }
+      b1.type = b2.type = b3.type = 'bandpass'; b1.frequency.value = F1 * fm; b2.frequency.value = F2 * fm; b3.frequency.value = 2800 * fm; b1.Q.value = 6; b2.Q.value = 8; b3.Q.value = 5;
+      const g3 = AC.createGain(); g3.gain.value = 0.35; b3.connect(g3); g3.connect(env);
+      o.connect(b1); o.connect(b2); o.connect(b3); b1.connect(env); b2.connect(env); env.connect(out);
+      const n = AC.createBufferSource(), ng = AC.createGain(); n.buffer = noise; n.loop = true; ng.gain.value = breath; n.connect(ng); ng.connect(b1); ng.connect(b2); // breath through the same vowel
+      const rel = last ? 0.35 : 0.06;
+      env.gain.setValueAtTime(0.0001, t); env.gain.exponentialRampToValueAtTime(1, t + 0.05); env.gain.setValueAtTime(1, t + dur - rel); env.gain.exponentialRampToValueAtTime(0.0001, t + dur + rel);
+      o.start(t); o.stop(t + dur + rel + 0.02); n.start(t, Math.random() * 0.5); n.stop(t + dur + rel + 0.02); srcs.push(o, n);
+      t += dur + (last ? 0 : 0.03);
+    }
+    t += 0.7 * slow; // the breath between the two calls
+  }
+  return { dur: t - t0, stop() { for (const s of srcs) try { s.stop(); } catch { /* done */ } } };
+}
+
 export function createVoices({ getAC, getLang, VOICES, getOut = () => null }) {
+  const voiceOf = id => (VOICES && VOICES[id]) || CAST_VOICES[id] || null;
   const outOf = AC => getOut() || AC.destination; // the mixer's voice bus
   const clipState = new Map(); // url -> 'missing' | AudioBuffer | Promise
   let current = null, endsAt = 0;
@@ -101,7 +162,7 @@ export function createVoices({ getAC, getLang, VOICES, getOut = () => null }) {
   }
 
   async function say(id, text, { key = null, gain = 1 } = {}) {
-    const AC = getAC(), V = VOICES[id]; if (!V || !text) return;
+    const AC = getAC(), V = voiceOf(id); if (!V || !text) return;
     stop();
     const lang = getLang();
     if (AC && key) {
@@ -112,5 +173,5 @@ export function createVoices({ getAC, getLang, VOICES, getOut = () => null }) {
     if (AC) babble(AC, text, V, gain);
   }
 
-  return { say, stop, speaking };
+  return { say, stop, speaking, voiceOf };
 }

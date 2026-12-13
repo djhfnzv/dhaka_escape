@@ -19,7 +19,8 @@
 export const PROTOCOL_VERSION = 1;
 
 export const LIMITS = Object.freeze({
-  maxPlayers: 8,          // players per room
+  maxPlayers: 8,          // players per room (free roam)
+  storyMaxPlayers: 5,     // a story room: one player per character (STORY_HANDOFF.md)
   maxRooms: 256,          // rooms per room server
   maxMsgBytes: 4096,      // per message (UTF-8 bytes)
   maxRtcBytes: 16384,     // rtc messages only: an SDP offer with escaped line breaks can pass 4 KB
@@ -52,7 +53,10 @@ const CODE_RE = /^[A-HJ-NP-Z2-9]{5}$/;
 const DAY_SECONDS = 600; // main.js: one in-game day = 10 real minutes
 const ANIM_RE = /^[A-Za-z_]{1,16}$/;
 const VEH_T_RE = /^[a-z_]{1,12}$/;
-const RIDE_RE = /^\d{1,10}:[0-9]$/; // passenger seat in a teammate's vehicle: 'driverId:seat'
+// the story's five characters (story.js CAST): one each in a story room
+export const ROLES = ['asif', 'saadad', 'shihab', 'mueen', 'nowshad'];
+const TASK_RE = /^[a-z][a-z0-9_]{0,23}$/, FLAG_RE = /^[a-zA-Z][a-zA-Z0-9_]{0,23}$/;
+const RIDE_RE = /^v?\d{1,10}:[0-9]$/; // passenger seat: 'driverId:seat' in a teammate's vehicle, 'v<vehicle id>:seat' in a parked one
 const GIVE_ITEMS = new Set(['food', 'water', 'med', 'fuel', 'scrap']);
 const KEY_RE = /^[A-Za-z_][A-Za-z0-9_]{0,23}$/;
 const BAD_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -232,18 +236,21 @@ export function createRoomServer(opts = {}) {
   function snapshotClock(r) { return { t: r3(r.clock.t), day: r.clock.day, rate: dayRate }; }
   function snapshotWeather(r) { const w = r.weather; return { rain: r3(w.rain), target: r3(w.target), left: r3(w.left), flood: r3(w.flood), did1: w.did1 }; }
   function lootLeft(r) { const t = now(), out = []; for (const [i, l] of r.loot) if (l.until > t) out.push([i, Math.ceil((l.until - t) / 1000)]); return out; }
-  function playerInfo(p) { return { id: p.id, name: p.name, look: p.look }; }
+  function playerInfo(p) { return { id: p.id, name: p.name, look: p.look, role: p.role || null }; }
+  const roomMax = r => r.story ? L.storyMaxPlayers : L.maxPlayers;
   function roomMsg(r, p) {
     return { t: 'room', code: r.code, you: p.id, host: r.host, players: [...r.players.values()].map(playerInfo),
       clock: snapshotClock(r), weather: snapshotWeather(r), loot: lootLeft(r), barrels: r.barrels.map(b => [b.x, b.z, b.by]),
-      quest: { stage: r.quest.stage, accepted: r.quest.accepted }, chat: r.chat.slice() };
+      quest: { stage: r.quest.stage, accepted: r.quest.accepted }, chat: r.chat.slice(),
+      story: r.story ? { beat: r.storyState.beat, tasks: { ...r.storyState.tasks }, flags: { ...r.storyState.flags } } : null };
   }
   function newRoom() {
     let code = null;
     for (let i = 0; i < 100 && !code; i++) { const c = String(makeCode()).toUpperCase(); if (CODE_RE.test(c) && !rooms.has(c)) code = c; }
     if (!code) return null;
     const r = { code, players: new Map(), host: null, clock: { t: 8, day: 1 }, weather: { rain: 0, target: 0, left: 0, flood: 0, did1: false },
-      loot: new Map(), barrels: [], quest: { stage: 0, accepted: false }, chat: [], emptySince: null, syncAt: now() };
+      loot: new Map(), barrels: [], quest: { stage: 0, accepted: false }, chat: [], emptySince: null, syncAt: now(),
+      story: false, storyState: { beat: 0, tasks: {}, flags: {} } };
     rooms.set(code, r); return r;
   }
   function addToRoom(p, r) {
@@ -276,12 +283,14 @@ export function createRoomServer(opts = {}) {
       if (m.v !== PROTOCOL_VERSION) { error(p, 'unsupported protocol version'); return kick(p, 1008, 'version'); }
       p.name = cleanText(m.name, L.nameMax) || `Player ${p.id}`;
       p.look = cleanLook(m.look);
+      p.role = ROLES.includes(m.role) ? m.role : null;
       sendTo(p, { t: 'welcome', id: p.id });
     },
     host(p) {
       if (rooms.size >= L.maxRooms) return error(p, 'server full');
       leaveRoom(p, 'leave');
       const r = newRoom(); if (!r) return error(p, 'could not create room');
+      r.story = !!p.role; // a host playing a story character makes a story room (at most 5, one per character)
       log(`room ${r.code} created by player=#${p.id}`);
       addToRoom(p, r);
     },
@@ -292,11 +301,42 @@ export function createRoomServer(opts = {}) {
       const r = rooms.get(code);
       if (!r) return error(p, 'no such room');
       if (r === p.room) return error(p, 'already in this room');
-      if (r.players.size >= L.maxPlayers) return error(p, 'room full');
+      if (r.players.size >= roomMax(r)) return error(p, 'room full');
+      if (r.story && p.role && [...r.players.values()].some(q => q.role === p.role)) return error(p, 'role taken');
       leaveRoom(p, 'leave');
       addToRoom(p, r);
     },
     leave(p) { if (p.room) leaveRoom(p, 'leave'); },
+    // ---- the story (story rooms): the host moves the beats and sets the shared flags; anyone completes tasks
+    story(p, m) {
+      const r = p.room; if (!r || !r.story) return;
+      if (!int(m.beat, 0, 99)) return error(p, 'bad story');
+      const arg = m.arg === undefined ? null : cleanJson(m.arg); if (arg === undefined) return error(p, 'bad story');
+      if (r.host !== p.id) { // anyone may share a live pose (the train they drive, the wheel they hold) without moving the beat
+        if (arg && typeof arg === 'object' && (arg.train || arg.steer !== undefined) && m.beat === r.storyState.beat) broadcast(r, { t: 'story', beat: m.beat, arg, by: p.id }, p);
+        return;
+      }
+      r.storyState.beat = m.beat;
+      broadcast(r, { t: 'story', beat: m.beat, arg, by: p.id });
+    },
+    task(p, m) {
+      const r = p.room; if (!r || !r.story) return;
+      if (typeof m.id !== 'string' || !TASK_RE.test(m.id) || typeof m.done !== 'boolean') return error(p, 'bad task');
+      const T = r.storyState.tasks; if (!(m.id in T) && Object.keys(T).length >= 64) return error(p, 'too many tasks');
+      T[m.id] = m.done;
+      broadcast(r, { t: 'task', id: m.id, done: m.done, by: p.id });
+    },
+    flags(p, m) { // any player: the one who made a choice or finished a job sets the shared switch
+      const r = p.room; if (!r || !r.story) return;
+      if (!m.flags || typeof m.flags !== 'object' || Array.isArray(m.flags)) return error(p, 'bad flags');
+      const F = r.storyState.flags;
+      for (const [k, v] of Object.entries(m.flags)) {
+        if (!FLAG_RE.test(k) || !(typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v)) || (typeof v === 'string' && v.length <= 24))) return error(p, 'bad flags');
+        if (!(k in F) && Object.keys(F).length >= 24) return error(p, 'too many flags');
+      }
+      Object.assign(F, m.flags);
+      broadcast(r, { t: 'flags', flags: { ...F }, by: p.id });
+    },
     pose(p, m) {
       if (!p.room) return;
       const pose = cleanPose(m); if (!pose) return error(p, 'bad pose');

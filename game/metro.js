@@ -18,21 +18,23 @@
 //   createMetroAsync({ THREE, scene, M, roads, insideBuilding, createCanvas, trains = 3 }) => {
 //     setVisibleAround(x, z, R),        show tiles whose centre is within R (trains are drawn within R + 400)
 //     update(dt, { x, z, y, day, time }),  trains, night lighting (day = main.js dayRaw), the rider; returns null, or a
-//                                       platform spot { x, y, z } when (x, z, y) is stranded on the viaduct track deck
-//     heightAt(x, z, y = 0),            highest metro walk surface (stairs, landings, concourse, platforms, track deck)
-//                                       at most 1 m above y, else -Infinity: take Math.max with roads.heightAt.
-//                                       Between the platforms it returns platform level to anyone at track level or above,
-//                                       so walkers can't drop onto the track and stranded ones snap back up.
-//     collide(p, r, y = 0),             pushes p {x, z} out of columns, station walls, platform screen doors,
-//                                       balustrades, stair sides and solid stair bodies, viaduct parapets; true if pushed.
+//                                       safe spot { x, y, z, nameEn, nameBn, pushed: true, msg } when a walker at (x, z, y)
+//                                       stands on the track bed in a train's way (see "Track access" below): put them there
+//     heightAt(x, z, y = 0),            highest metro walk surface (stairs, landings, concourse, platforms, track bed,
+//                                       service stairs) at most 1 m above y, else -Infinity: take Math.max with roads.heightAt.
+//     collide(p, r, y = 0),             pushes p {x, z} out of columns, station walls, platform screen doors, the platform
+//                                       edge (from the track bed), balustrades, stair sides and solid stair bodies, viaduct
+//                                       parapets, service trains (walkers on the track bed); true if pushed.
 //                                       Anything wider than r = 0.55 (vehicles) treats whole stair flights as solid.
 //     prompt(x, z, y = 0),              { id, text } or null (ids 'metro:board' | 'metro:alight' | 'metro:info')
 //     interact(id),                     board: { ride: true, msg, x, y, z }; alight: { ride: false, msg, x, y, z }
 //                                       (put the player there); info: { msg }; anything else: null
 //     riding(), riderPose(),            pose { x, y (floor), z, heading (vehicle convention), yaw (= heading - PI/2,
-//                                       main.js player.yaw convention), dHeading (turn since last update), moving, station }
+//                                       main.js player.yaw convention), dHeading (turn since last update), moving, station,
+//                                       halted (the train stands between stations: haltTrain) }
 //     cancelRide(),                     drop the rider (death, load); then escapeTrack() finds a platform
 //     escapeTrack(x, z, y),             a platform spot { x, y, z, nameEn, nameBn } if (x, z, y) is on the track deck, else null
+//                                       (main.js calls it after a load; metro.update no longer does: the track is walkable)
 //     skipRing(ring, h),                true for a footprint ([x0, z0, x1, z1, ...], any winding) that a station replaces or the
 //                                       viaduct cuts through; fast reject away from the line (for the streaming skipBuilding hook)
 //     skipBuildings,                    Set of M.buildings indices that the stations/viaduct replace (OSM station outlines,
@@ -41,7 +43,49 @@
 //     trains,                           live states [{ x, y, z, heading, speed, s, o, f, stopped, station, next, dwellLeft, eta }]
 //     trainAt(x, z, r = 4, y),          the train whose body is within r of (x, z) (and near height y if given), else null
 //     tiles, stats, materials, debug
+//     haltTrain(seconds = 30, x?, z?)   a night event: the running service train nearest (x, z) (default: the last update
+//                                       position) that is cruising between stations brakes gently to a stop, waits
+//                                       `seconds`, then goes on (the delay is made good by shorter dwells). Returns the
+//                                       train state (tr.halted is true while it stands) or null if no train qualifies now.
+//     stalled                           the story's stalled train (below); inert stub if the line has no Secretariat/Motijheel
 //   }
+// stalled: a 6-car set halted mid-span between Bangladesh Secretariat and Motijheel (on the track towards Motijheel), not part
+// of the service. Inactive (invisible, no effect at all) until setActive(true) / reset(). While it is shown, service trains
+// turn back at Secretariat (a crossover appears there), so that span's track bed is a quiet walkway (escapeTrack leaves it
+// alone), reached by the service stairs at Secretariat's far platform end and Motijheel's near one (info().gates).
+// It appears once no service train is in the span. metro.update() steps it, carries its lights and its riders' motion.
+// Track access: the whole track bed (between the parapets, and between the platforms in the stations) is walkable at
+// rail level - 0.25. The platform screen doors stop END_OPEN (8) m short of each platform end, so a walker can step or jump
+// off the platform edge there; the platform edge (1.35 m) is a wall seen from the track bed. Beyond each platform end, on
+// both sides, a service stair (GATE_RUN 2.7 m long, |o| from SVC_IN 3.5 to the parapet) runs from platform level down to
+// the track bed through an opening in the end railing (|o| from PSD to PSD + GATE_W). Service trains are solid to walkers
+// on the track bed (pushed out sideways, or off the nose of a standing train), and a train about to run into one (inside
+// its body, or less than 1.5 m + 0.6 s ahead of its nose) makes metro.update return a safe spot: the platform on the
+// walker's side inside a station (platform ends and service stairs included), else the cess beside that track (|o| 3.92,
+// clear of the train). Trains never stop or change for walkers; the stalled train counts too while it is driven.
+//     setActive(on), reset()            show it / hide it (normal service returns); reset = halted mid-span, doors jammed, dark
+//     available, active, shown, arrived, inCab, doors ('jammed' | 'open')   read-only
+//     prompt(x, z, y), interact(id)     { id, text, hint } like metro.prompt: 'metro:stalled:force' (beside a jammed door on the
+//                                       walkway side), 'metro:stalled:cab' (inside, at the front cab door), 'metro:stalled:drive'
+//                                       (in the cab), 'metro:stalled:exit' (in the cab at Motijheel). interact runs the default
+//                                       action (forceDoors / enterCab / exitCab) and returns its result; main.js decides who may.
+//     forceDoors()                      opens the walkway-side doors (detrainment steps drop): { doors: 'open', msg } or null
+//     enterCab() / exitCab()            { cab: true, x, y, z, yaw, msg } (power on, lights on) / { cab: false, x, y, z, yaw, msg }
+//                                       (a spot in the front car); with nobody in the cab the train coasts to a stop
+//     setInput(throttle, brake)         0..1 each, read while someone is in the cab
+//     cabPose()                         { x, y (eye), z, floorY, yaw, pitch, heading, dYaw, kmh, toStop } for the driver's camera
+//     muftiPose()                       { x, y (floor), z, yaw, heading, modelYaw (rotation.y of a +z-facing model, as ai.js) }:
+//                                       standing in the second car, facing the walkway-side doors
+//     pos(), door(x, z), cab()          story points { x, y, z }: the train's centre (rail level); the deck spot in front of the
+//                                       walkway-side door nearest (x, z); the front cab door inside the first car (floor level)
+//     carry(x, y, z)                    { dx, dy, dz, dYaw } the train moved a body standing in it during the last update, or null
+//     state()                           { active, shown, doors, moving, arrived, x, y, z, s, speed, kmh, toStop, inCab, power, blocking }
+//     snapshot(), applySnapshot(snap)   compact state for co-op: the driver's client sends, the others follow
+//     info()                            { sMid, sStop, from, to, gates: [{ x, z, y (deck), platformY, station }] }
+//     update(dt)                        only for pages that never call metro.update (a no-op right after metro.update)
+// Driving: 40 km/h cap, throttle 0.6 m/s2, brake 0.9 m/s2, and train protection that brakes at 0.6 m/s2 so it always stops
+// exactly at Motijheel's platform; arriving sets arrived and opens the platform-side doors.
+// Pure helpers exported for tests: driveStep(v, s, stop, dt, throttle, brake, opts, out), clampToBoxes(u, d, r, boxes, n, out).
 // Buildings: with M.buildings (dhaka.json) the module indexes them itself and ignores the ones it asks main.js to skip
 // (call it before main.js deletes M.buildings). Without M.buildings (world/base.json + streamed tiles) it falls back to
 // the optional insideBuilding(x, z) for column/stair placement; pass skipRing to the stream's skipBuilding callback.
@@ -59,6 +103,13 @@ const PST_O0 = 5.4, PST_O1 = 8.2, PST_S = 16;
 const CAR_L = 19.5, CAR_P = 20, NCAR = 6, BOGIE = 7;
 const VMAX = 22, ACC = 0.9, DWELL = 20, TERM_DWELL = 45;
 const EYE = 1.7, STEP_OVER = 0.45;
+// the stalled train (story): body half-width, interior half-width, train half-length (nose to nose), door half-width,
+// detrainment step depth, maintenance-gate gap width and stair run at the platform ends, driving numbers
+const HALF_W = 1.47, IN_W = 1.42, HALF_L = 59.9, DOOR_HW = 0.7, RAMP_D = 1.6, GATE_W = 1.0, GATE_RUN = 2.7;
+// track access (see the header): screen doors open for the last END_OPEN m of each platform, service stairs from SVC_IN out
+// to the parapet, a train's lead zone ahead of its nose (LEAD_0 + speed * LEAD_T), the cess spot beside a track
+const END_OPEN = 8, SVC_IN = 3.5, LEAD_0 = 1.5, LEAD_T = 0.6, CESS_O = 3.92;
+const ST_VMAX = 40 / 3.6, ST_ACC = 0.6, ST_BRK = 0.9, ST_ATP = 0.6, ST_DRAG = 0.04, HALT_BR = 0.9;
 
 // colours (sRGB hex)
 const K = {
@@ -84,6 +135,40 @@ const gk = (ix, iz) => (ix + 32768) * 65536 + (iz + 32768);
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const smooth01 = t => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
 function plen(a) { let L = 0; for (let i = 1; i < a.length; i++) L += Math.hypot(a[i][0] - a[i - 1][0], a[i][1] - a[i - 1][1]); return L; }
+
+// ------------------------------------------------------------------ stalled train: pure helpers (exported for tests)
+// One step of the driven train along the line towards `stop` (s increasing): throttle and brake 0..1, a speed cap, and an
+// automatic protection curve that brakes gently (atp m/s^2) so the train always comes to rest exactly at `stop`.
+// Returns out = { v, s, arrived }.
+export function driveStep(v, s, stop, dt, thr, brk, o, out = { v: 0, s: 0, arrived: false }) {
+  const vmax = o && o.vmax != null ? o.vmax : ST_VMAX, acc = o && o.acc != null ? o.acc : ST_ACC, br = o && o.brk != null ? o.brk : ST_BRK;
+  const atp = o && o.atp != null ? o.atp : ST_ATP, drag = o && o.drag != null ? o.drag : ST_DRAG;
+  const a = clamp(thr || 0, 0, 1) * acc - clamp(brk || 0, 0, 1) * br - (v > 0 ? drag : 0);
+  v = clamp(v + a * dt, 0, vmax);
+  const rem = stop - s, vAllow = Math.sqrt(2 * atp * Math.max(0, rem));
+  if (v > vAllow) v = vAllow;
+  out.arrived = false;
+  if (rem <= 0.03 || (v > 0 && rem - v * dt <= 0.03)) { out.v = 0; out.s = stop; out.arrived = true; return out; }
+  out.v = v; out.s = s + v * dt; return out;
+}
+// Keep a disc of radius r inside a union of axis-aligned boxes B = [u0, u1, d0, d1, ...] (first n numbers): unchanged
+// when it fits in one box, else moved to the nearest spot where it fits in some box. out = { u, d }; true if moved.
+export function clampToBoxes(u, d, r, B, n, out) {
+  let best = Infinity, bu = u, bd = d;
+  for (let i = 0; i + 3 < n; i += 4) {
+    const u0 = B[i] + r, u1 = B[i + 1] - r, d0 = B[i + 2] + r, d1 = B[i + 3] - r; if (u0 > u1 || d0 > d1) continue;
+    const cu = u < u0 ? u0 : u > u1 ? u1 : u, cd = d < d0 ? d0 : d > d1 ? d1 : d, e = (cu - u) * (cu - u) + (cd - d) * (cd - d);
+    if (e < best) { best = e; bu = cu; bd = cd; if (e === 0) break; }
+  }
+  out.u = bu; out.d = bd; return best > 0 && best < Infinity;
+}
+// What createMetroAsync hands out when there is no stalled train (no line, or the stations are missing).
+function stalledStub() {
+  return { available: false, active: false, shown: false, arrived: false, inCab: false, doors: 'jammed', setActive() {}, reset() {}, forceDoors: () => null, enterCab: () => null, exitCab: () => null,
+    cabPose: () => null, muftiPose: () => null, carry: () => null, setInput() {}, update() {}, prompt: () => null, interact: () => null,
+    state: () => ({ active: false, shown: false, doors: 'jammed', moving: false, arrived: false, x: 0, y: 0, z: 0, s: 0, speed: 0, kmh: 0, toStop: 0, inCab: false, power: false, blocking: false }),
+    snapshot: () => null, applySnapshot() {}, info: () => null };
+}
 
 // ------------------------------------------------------------------ geometry buffer
 // position f32, normal i8, colour u8 (linear), uv f32, index u32
@@ -290,7 +375,7 @@ export async function createMetroAsync({ THREE, scene, M, roads, insideBuilding 
     return a;
   }).filter(a => a.length >= 2 && plen(a) >= 3); // tiny connector bits are ignored; short track pieces still join
   const chains = joinChains(ways, 1.5).map(c => clipChain(c, HX + 150, HZ + 150)).filter(c => c && plen(c) > 300).sort((a, b) => plen(b) - plen(a));
-  const empty = () => ({ skipBuildings: new Set(), skipRing: () => false, escapeTrack: () => null, setVisibleAround() {}, update() {}, heightAt: () => -Infinity, collide: () => false, prompt: () => null, interact: () => null, riding: () => false, riderPose: () => null, cancelRide() {}, stations: [], trains: [], trainAt: () => null, stats, debug: {} });
+  const empty = () => ({ skipBuildings: new Set(), skipRing: () => false, escapeTrack: () => null, setVisibleAround() {}, update() {}, heightAt: () => -Infinity, collide: () => false, prompt: () => null, interact: () => null, riding: () => false, riderPose: () => null, cancelRide() {}, stations: [], trains: [], trainAt: () => null, stats, debug: {}, stalled: stalledStub(), haltTrain: () => null });
   if (!chains.length) return empty();
   const A = chains[0];
   let B = null;
@@ -436,6 +521,12 @@ export async function createMetroAsync({ THREE, scene, M, roads, insideBuilding 
   for (let k = ST.length - 1; k > 0; k--) if (ST[k].s0 - ST[k - 1].s0 < 2 * LP + 60) ST.splice(k, 1);
   ST.forEach((st, k) => { st.idx = k; });
   stats.stations = ST.length;
+  // the stalled train sits between Bangladesh Secretariat and Motijheel (the terminus). The service stairs at the platform
+  // ends facing that span (Secretariat's far end, Motijheel's near end), on the side away from the stalled train's track,
+  // are the story's "gates" (info().gates).
+  const SEC = ST.findIndex(st => /secretariat/i.test(st.en)), MOT = ST.findIndex(st => /motijheel/i.test(st.en));
+  let HAS_STALL = SEC >= 1 && MOT === SEC + 1 && MOT === ST.length - 1;
+  const GSG = -1; // gate side (the stalled train runs on o = +TRACK_O, towards Motijheel)
 
   // ---------------------------------------------------------------- rail level: clear every road deck by 7 m, flat stations, <= 3.5 % grades
   const dk = [];
@@ -689,9 +780,11 @@ export async function createMetroAsync({ THREE, scene, M, roads, insideBuilding 
       let a = s0 - LP;
       for (const [h0, h1] of holes) { surf(a, h0, sg * PSD, sg * WP, pY, pY); surf(h0, h1, sg * PSD, sg * PST_O0, pY, pY); surf(h0, h1, sg * PST_O1, sg * WP, pY, pY); a = h1; }
       surf(a, s0 + LP, sg * PSD, sg * WP, pY, pY);
-      wall(s0 - LP, sg * PSD, s0 + LP, sg * PSD, pY, pY + 1.6);      // platform screen doors
+      wall(s0 - LP + END_OPEN, sg * PSD, s0 + LP - END_OPEN, sg * PSD, pY, pY + 1.6); // platform screen doors (open at the ends)
+      st.walls[st.walls.length - 1].psd = true;
+      wall(s0 - LP, sg * PSD, s0 + LP, sg * PSD, rY + DECK_TOP, pY);  // the platform edge, a wall to walkers on the track bed
       wall(s0 - LP, sg * WP, s0 + LP, sg * WP, pY, pY + 1.1);        // outer balustrade
-      wall(s0 - LP, sg * PSD, s0 - LP, sg * WP, pY, pY + 1.1); wall(s0 + LP, sg * PSD, s0 + LP, sg * WP, pY, pY + 1.1);
+      for (const f of [-1, 1]) wall(s0 + f * LP, sg * (PSD + GATE_W), s0 + f * LP, sg * WP, pY, pY + 1.1); // end railings, open onto the service stairs
     }
     for (const p of st.pstairs) {
       surf(p.sFoot, p.sTop, p.oa, p.ob, cY, pY);
@@ -826,6 +919,7 @@ export async function createMetroAsync({ THREE, scene, M, roads, insideBuilding 
     }
   }
   const boards = ST.map(st => ({ en: st.en, bn: st.bn }));
+  const XG = { cross: new GB(64) }; // stalled-train extras: the turn-back crossover
   for (const st of ST) {
     const { s0, rY, pY, cY } = st, T = tileAt(...xz(s0, 0)), S = T.S, Lm = T.L, yE = pY + EAVE, SR = slotRect(st.idx, ST.length);
     const tileOpt = { tile: T, abs: true, step: 6 };
@@ -850,10 +944,21 @@ export async function createMetroAsync({ THREE, scene, M, roads, insideBuilding 
       // hole edges
       for (const p of st.pstairs.filter(q => q.sg === sg)) for (const o of [p.oa, p.ob]) longPanel(S, Math.min(p.sFoot, p.sTop), Math.max(p.sFoot, p.sTop), o, pY - 0.5, pY, Math.abs(o) === PST_O0 ? sg : -sg, K.slabSide, null, 12);
       // platform screen doors (both faces), outer balustrade, end railings
-      for (const f of [-1, 1]) bays(S, s0 - LP, s0 + LP, sg * (PSD + 0.04), pY, pY + 1.6, f, K.white, PSDR, 2.6);
+      for (const f of [-1, 1]) bays(S, s0 - LP + END_OPEN, s0 + LP - END_OPEN, sg * (PSD + 0.04), pY, pY + 1.6, f, K.white, PSDR, 2.6);
+      for (const f of [-1, 1]) obox(S, s0 + f * (LP - END_OPEN), sg * (PSD + 0.04), 0.06, 0.06, pY, pY + 1.7, K.mast, 1 | 4 | 8 | 16 | 32); // end posts
       for (const f of [-1, 1]) longPanel(S, s0 - LP, s0 + LP, sg * WP, pY, pY + 1.05, f, K.glass, null, 6);
       sweep(s0 - LP, s0 + LP, [sg * WP - 0.04, pY + 1.05, sg * WP + 0.04, pY + 1.05, sg * WP + 0.04, pY + 1.12, sg * WP - 0.04, pY + 1.12], [K.rail], tileOpt);
-      for (const f of [-1, 1]) for (const ff of [-1, 1]) capQuad(S, s0 + f * LP, sg * PSD, sg * WP, pY, pY + 1.05, ff, K.glass);
+      for (const f of [-1, 1]) {
+        for (const ff of [-1, 1]) capQuad(S, s0 + f * LP, sg * (PSD + GATE_W), sg * WP, pY, pY + 1.05, ff, K.glass);
+        // service stairs beyond the platform end: the opening in the end railing, steps down to the track bed on the cess,
+        // a handrail on the parapet side; the hollow under the platform end closed off behind them
+        const sE = s0 + f * LP, dk0 = rY + DECK_TOP, nS7 = 7, tr = GATE_RUN / nS7, drop = pY - dk0, om = sg * (SVC_IN + PARA_IN - 0.05) / 2, hw = (PARA_IN - 0.05 - SVC_IN) / 2;
+        for (let k = 1; k <= nS7; k++) obox(S, sE + f * (k - 0.5) * tr, om, tr / 2, hw, dk0, pY - (k - 0.5) * drop / nS7, K.stair, 1 | (f > 0 ? 4 : 8) | (sg < 0 ? 16 : 32));
+        capQuad(S, sE, sg * PSD, sg * PARA_IN, dk0, pY - 0.5, f, K.slabSide);
+        const oR = sg * (PARA_IN - 0.08);
+        beam(S, pt(sE, oR, pY + 0.95), pt(sE + f * GATE_RUN, oR, dk0 + 0.95), 0.06, 0.06, K.rail);
+        for (const k of [0, 1]) { const s = sE + f * k * GATE_RUN, yb = k ? dk0 : pY; beam(S, pt(s, oR, yb), pt(s, oR, yb + 0.97), 0.06, 0.06, K.rail); }
+      }
       // facade: concourse glazing (lit) with openings, perforated band, platform-level band with glazed bays, fascia
       const openings = st.stairs.filter(t => t.sg === sg).map(t => t.sl).sort((x, y) => x - y);
       let a2 = s0 - LC; const segs = []; for (const c of openings) { segs.push([a2, c - LAND_HW]); a2 = c + LAND_HW; } segs.push([a2, s0 + LC]);
@@ -994,9 +1099,38 @@ export async function createMetroAsync({ THREE, scene, M, roads, insideBuilding 
     }
   }
   function bodyCap(g, x, prof, face, col) { for (let e = 0; e < prof.length; e++) { const p = prof[e], q = prof[(e + 1) % prof.length]; tri(g, P3(x, 2.3, 0), P3(x, p[1], p[0]), P3(x, q[1], q[0]), col, [face, 0, 0]); } }
-  function carGeo(cab, panto) {
+  // stalled-train variant (V): real door openings in the body (the leaves are separate instances), walk-through gangways
+  const HOLE_Y0 = 1.1, HOLE_Y1 = 3.05;
+  const DOOR_X = DOORS.map(d => [d - DOOR_HW, d + DOOR_HW]);
+  function bodySweepHoles(g, x0, x1, prof) {
+    const xs = [x0]; for (const [a, b] of DOOR_X) if (a > x0 && b < x1) xs.push(a, b); xs.push(x1); xs.sort((p, q) => p - q);
+    for (let k = 0; k + 1 < xs.length; k++) {
+      const xa = xs[k], xb = xs[k + 1], xm = (xa + xb) / 2, hole = DOOR_X.some(([a, b]) => xm > a && xm < b);
+      for (let e = 0; e < prof.length; e++) {
+        const p = prof[e], q = prof[(e + 1) % prof.length], mw = (p[0] + q[0]) / 2, my = (p[1] + q[1]) / 2;
+        if (hole && p[0] === q[0] && Math.abs(p[0]) === 1.45) { // a vertical side strip: keep what is below and above the opening
+          const lo = Math.min(p[1], q[1]), hi = Math.max(p[1], q[1]);
+          for (const [ya, yb] of [[lo, Math.min(hi, HOLE_Y0)], [Math.max(lo, HOLE_Y1), hi]]) if (yb > ya + 1e-6) quad(g, P3(xa, ya, p[0]), P3(xa, yb, p[0]), P3(xb, yb, p[0]), P3(xb, ya, p[0]), p[2], null, [0, 0, Math.sign(p[0])]);
+        } else quad(g, P3(xa, p[1], p[0]), P3(xa, q[1], q[0]), P3(xb, q[1], q[0]), P3(xb, p[1], p[0]), p[2], null, [0, my - 2.3, mw]);
+      }
+    }
+  }
+  function frameWall(g, x, face, zi, y0, y1, yo, col) { // a wall across the car (|z| <= zi) with an opening |z| < 0.55, y0..yo
+    const R = (z0, z1, ya, yb) => quad(g, P3(x, ya, z0), P3(x, ya, z1), P3(x, yb, z1), P3(x, yb, z0), col, null, [face, 0, 0]);
+    R(-zi, -0.55, y0, y1); R(0.55, zi, y0, y1); R(-0.55, 0.55, yo, y1);
+  }
+  function gangCap(g, x, face) { // outer end with the gangway opening, plus a short bellows out to the half gap between cars
+    quad(g, P3(x, 0.75, -1.45), P3(x, 0.75, 1.45), P3(x, 1.1, 1.45), P3(x, 1.1, -1.45), K.gangway, null, [face, 0, 0]);
+    frameWall(g, x, face, 1.45, 1.1, 3.35, 3.0, K.gangway);
+    quad(g, P3(x, 3.35, -1.45), P3(x, 3.35, 1.45), P3(x, 3.8, 1.2), P3(x, 3.8, -1.2), K.gangway, null, [face, 0, 0]);
+    const xb = x + face * 0.26;
+    for (const sd of [-1, 1]) for (const f of [-1, 1]) quad(g, P3(x, 1.1, sd * 0.6), P3(xb, 1.1, sd * 0.6), P3(xb, 3.05, sd * 0.6), P3(x, 3.05, sd * 0.6), K.bogie, null, [0, 0, sd * f]);
+    for (const f of [-1, 1]) quad(g, P3(x, 3.05, -0.6), P3(xb, 3.05, -0.6), P3(xb, 3.05, 0.6), P3(x, 3.05, 0.6), K.bogie, null, [0, f, 0]);
+    quad(g, P3(x, 1.1, -0.6), P3(xb, 1.1, -0.6), P3(xb, 1.1, 0.6), P3(x, 1.1, 0.6), K.inFloor, null, [0, 1, 0]);
+  }
+  function carGeo(cab, panto, V = false) {
     const S = new GB(), Lg = new GB(), xe = cab ? 8.3 : 9.75;
-    bodySweep(S, -9.75, xe, BODY); bodyCap(S, -9.75, BODY, -1, K.gangway);
+    if (V) { bodySweepHoles(S, -9.75, xe, BODY); gangCap(S, -9.75, -1); } else { bodySweep(S, -9.75, xe, BODY); bodyCap(S, -9.75, BODY, -1, K.gangway); }
     if (cab) { // nose: loft to a smaller, lower front
       const front = BODY.map(([w, y, c]) => [w * 0.86, 0.75 + (y - 0.75) * 0.82, c]);
       for (let e = 0; e < BODY.length; e++) {
@@ -1007,21 +1141,34 @@ export async function createMetroAsync({ THREE, scene, M, roads, insideBuilding 
       quad(S, P3(9.91, 1.85, -1.0), P3(9.91, 1.85, 1.0), P3(9.91, 2.75, 1.0), P3(9.91, 2.75, -1.0), K.wind, null, [1, 0, 0]);
       quad(S, P3(9.91, 1.0, -1.18), P3(9.91, 1.0, 1.18), P3(9.91, 1.3, 1.18), P3(9.91, 1.3, -1.18), K.red, null, [1, 0, 0]);
       quad(S, P3(9.91, 2.9, -0.9), P3(9.91, 2.9, 0.9), P3(9.91, 3.05, 0.9), P3(9.91, 3.05, -0.9), K.green, null, [1, 0, 0]);
-    } else bodyCap(S, 9.75, BODY, 1, K.gangway);
+    } else if (V) gangCap(S, 9.75, 1); else bodyCap(S, 9.75, BODY, 1, K.gangway);
     for (const sd of [-1, 1]) {
       const w = sd * 1.47, want = [0, 0, sd];
       // as seen from outside on side sd, the viewer's right is -x when sd > 0
       const side = (x0, x1, y0, y1, g, col, r) => { const [xa, xb] = sd > 0 ? [x1, x0] : [x0, x1]; quad(g, P3(xa, y0, w), P3(xb, y0, w), P3(xb, y1, w), P3(xa, y1, w), col, r ? uvQ(r) : null, want); };
       for (const [a, b] of WINS) { if (cab && a > 7) continue; side(a, b, 1.5, 2.5, Lg, K.white, WINR); }
-      for (const d of DOORS) side(d - 0.7, d + 0.7, 1.08, 3.05, S, K.white, DOORR);
+      if (!V) for (const d of DOORS) side(d - 0.7, d + 0.7, 1.08, 3.05, S, K.white, DOORR);
       if (cab) side(7.8, 8.25, 1.55, 2.05, S, K.white, LOGO);
       side(-0.45, 0.45, 2.78, 3.25, S, K.white, LOGO);
     }
     // interior: floor, ceiling, wall bands under and over the windows, seats, end walls
     quad(S, P3(-9.6, 1.1, -1.42), P3(xe - 0.15, 1.1, -1.42), P3(xe - 0.15, 1.1, 1.42), P3(-9.6, 1.1, 1.42), K.inFloor, null, [0, 1, 0]);
     quad(S, P3(-9.6, 3.5, -1.42), P3(xe - 0.15, 3.5, -1.42), P3(xe - 0.15, 3.5, 1.42), P3(-9.6, 3.5, 1.42), K.inWall, null, [0, -1, 0]);
-    for (const sd of [-1, 1]) for (const [y0, y1] of [[1.1, 1.5], [2.5, 3.5]]) quad(S, P3(-9.6, y0, sd * 1.42), P3(xe - 0.15, y0, sd * 1.42), P3(xe - 0.15, y1, sd * 1.42), P3(-9.6, y1, sd * 1.42), K.inWall, null, [0, 0, -sd]);
-    for (const x of [-9.6, xe - 0.15]) quad(S, P3(x, 1.1, -1.42), P3(x, 1.1, 1.42), P3(x, 3.5, 1.42), P3(x, 3.5, -1.42), K.gangway, null, [x < 0 ? 1 : -1, 0, 0]);
+    if (!V) {
+      for (const sd of [-1, 1]) for (const [y0, y1] of [[1.1, 1.5], [2.5, 3.5]]) quad(S, P3(-9.6, y0, sd * 1.42), P3(xe - 0.15, y0, sd * 1.42), P3(xe - 0.15, y1, sd * 1.42), P3(-9.6, y1, sd * 1.42), K.inWall, null, [0, 0, -sd]);
+      for (const x of [-9.6, xe - 0.15]) quad(S, P3(x, 1.1, -1.42), P3(x, 1.1, 1.42), P3(x, 3.5, 1.42), P3(x, 3.5, -1.42), K.gangway, null, [x < 0 ? 1 : -1, 0, 0]);
+    } else {
+      const xs = [-9.6]; for (const [a, b] of DOOR_X) xs.push(a, b); xs.push(xe - 0.15);
+      for (let k = 0; k + 1 < xs.length; k += 2) for (const sd of [-1, 1]) for (const [y0, y1] of [[1.1, 1.5], [2.5, 3.5]]) quad(S, P3(xs[k], y0, sd * 1.42), P3(xs[k + 1], y0, sd * 1.42), P3(xs[k + 1], y1, sd * 1.42), P3(xs[k], y1, sd * 1.42), K.inWall, null, [0, 0, -sd]);
+      for (const x of [-9.6, xe - 0.15]) frameWall(S, x, x < 0 ? 1 : -1, 1.42, 1.1, 3.5, 3.0, K.gangway);
+      if (cab) { // driver's cab behind the windscreen: floor, ceiling, side walls under and over the side windows, console
+        quad(S, P3(xe - 0.15, 1.1, -1.25), P3(9.7, 1.1, -1.25), P3(9.7, 1.1, 1.25), P3(xe - 0.15, 1.1, 1.25), K.inFloor, null, [0, 1, 0]);
+        quad(S, P3(xe - 0.15, 3.3, -1.25), P3(9.7, 3.3, -1.25), P3(9.7, 3.3, 1.25), P3(xe - 0.15, 3.3, 1.25), K.inWall, null, [0, -1, 0]);
+        for (const sd of [-1, 1]) for (const [y0, y1] of [[1.1, 1.75], [2.7, 3.3]]) quad(S, P3(xe - 0.15, y0, sd * 1.25), P3(9.6, y0, sd * 1.25), P3(9.6, y1, sd * 1.25), P3(xe - 0.15, y1, sd * 1.25), K.inWall, null, [0, 0, -sd]);
+        const cb = (x0, x1, y0, y1, w, col) => { quad(S, P3(x0, y1, -w), P3(x1, y1, -w), P3(x1, y1, w), P3(x0, y1, w), col, null, [0, 1, 0]); quad(S, P3(x0, y0, -w), P3(x0, y0, w), P3(x0, y1, w), P3(x0, y1, -w), col, null, [-1, 0, 0]); for (const sd of [-1, 1]) quad(S, P3(x0, y0, sd * w), P3(x1, y0, sd * w), P3(x1, y1, sd * w), P3(x0, y1, sd * w), col, null, [0, 0, sd]); };
+        cb(9.15, 9.75, 1.1, 1.85, 1.05, K.dark); cb(9.25, 9.6, 1.85, 1.95, 0.5, K.machine); cb(8.45, 8.85, 1.1, 1.6, 0.3, K.seat);
+      }
+    }
     for (const sd of [-1, 1]) for (const [a, b] of [[-9.4, -7.65], [-6.15, -3.05], [-1.55, 1.55], [3.05, 6.15], [7.65, 9.4]]) {
       if (cab && a > 7) continue;
       quad(S, P3(a, 1.55, sd * 1.42), P3(b, 1.55, sd * 1.42), P3(b, 1.55, sd * 0.98), P3(a, 1.55, sd * 0.98), K.seat, null, [0, 1, 0]);
@@ -1072,10 +1219,10 @@ export async function createMetroAsync({ THREE, scene, M, roads, insideBuilding 
     for (let i = nS - 1; i > 0; i--) { const D = SS[i] - SS[i - 1]; push({ kind: 1, a: i, b: i - 1, dir: -1, D, dur: runTime(D) }); if (i - 1 > 0) push({ kind: 0, a: i - 1, dur: DWELL, f0: -1, flip: false }); }
   }
   const trains = [];
-  for (let k = 0; k < NT; k++) trains.push({ k, x: 0, y: 0, z: 0, heading: 0, speed: 0, s: 0, o: 0, oc: 0, f: 1, cross: 0, stopped: true, station: -1, next: -1, dwellLeft: 0, eta: 0, visible: true, fx: 0, fz: 0, rx: 0, rz: 0 });
+  for (let k = 0; k < NT; k++) trains.push({ k, x: 0, y: 0, z: 0, heading: 0, speed: 0, s: 0, o: 0, oc: 0, f: 1, cross: 0, stopped: true, station: -1, next: -1, dwellLeft: 0, eta: 0, visible: true, fx: 0, fz: 0, rx: 0, rz: 0, halted: false, ev: 0, et: 0, lag: 0, halt: null });
   function evalTrain(tc, tr) {
     let lo = 0, hi = EV.length - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (EV[m].t0 <= tc) lo = m; else hi = m - 1; }
-    const e = EV[lo], t = tc - e.t0;
+    const e = EV[lo], t = tc - e.t0; tr.ev = lo; tr.et = t;
     if (e.kind === 0) {
       tr.s = SS[e.a]; tr.speed = 0; tr.stopped = true; tr.station = e.a; tr.dwellLeft = e.dur - t; tr.cross = 0;
       tr.f = e.flip ? (t < e.dur / 2 ? e.f0 : -e.f0) : e.f0;
@@ -1086,7 +1233,10 @@ export async function createMetroAsync({ THREE, scene, M, roads, insideBuilding 
       tr.cross = e.dir > 0 && e.b === nS - 1 ? 2 : e.dir < 0 && e.b === 0 ? 1 : 0; tr.oc = e.dir * TRACK_O; tr.next = e.b; tr.eta = e.dur - t;
     }
   }
-  const trackO = (tr, s) => (tr.cross === 1 ? crossK(s) : tr.cross === 2 ? crossM(s) : tr.oc);
+  // while the stalled train blocks the last span, trains turn back at Secretariat and cross to their track beyond it
+  const XS = HAS_STALL ? [SS[SEC] - LP - 75, SS[SEC] - LP - 15] : [0, 1];
+  const crossS = s => TRACK_O - 2 * TRACK_O * smooth01((XS[1] - s) / (XS[1] - XS[0]));  // +2 at Secretariat, -2 towards Dhaka University
+  const trackO = (tr, s) => (tr.cross === 1 ? crossK(s) : tr.cross === 2 ? crossM(s) : tr.cross === 3 ? crossS(s) : tr.oc);
   const WPt = { x: 0, y: 0, z: 0, tx: 1, tz: 0 };
   function wpos(s, o) {
     if (s < 0) s = 0; else if (s > Ltot) s = Ltot;
@@ -1105,8 +1255,8 @@ export async function createMetroAsync({ THREE, scene, M, roads, insideBuilding 
   }
   let clock = 0, viewR = 1500, px = 0, pz = 0;
   const phase = k => (k * Tc) / Math.max(1, NT);
-  function placeTrain(tr, hide) {
-    const k = tr.k, f = tr.f;
+  function placeTrain(tr, hide, ims = null, onCar = null) { // ims: other instanced meshes (the stalled train), onCar(j, x, y, z, a, p, nose)
+    const k = tr.k, f = tr.f, I = ims || IM;
     for (let j = 0; j < NCAR; j++) {
       const sc = tr.s + f * (2.5 - j) * CAR_P;
       const sF = sc + BOGIE, sR = sc - BOGIE;
@@ -1115,18 +1265,49 @@ export async function createMetroAsync({ THREE, scene, M, roads, insideBuilding 
       const x = (xf + xr) / 2, y = (yf + yr) / 2, z = (zf + zr) / 2;
       const nose = j === NCAR - 1 ? -f : f; // car 0 and the middle cars face the travel direction; the last cab faces back
       const dx = (xf - xr) * nose, dz = (zf - zr) * nose, a = Math.atan2(-dz, dx), p = Math.atan2((yf - yr) * nose, 2 * BOGIE);
-      if (j === 0) { setM(IM.cab, 2 * k, x, y, z, a, p, hide); setM(IM.litCab, 2 * k, x, y, z, a, p, hide); setM(IM.head, k, x, y, z, a, p, hide); tr.fx = x + Math.cos(a) * CAR_L / 2; tr.fz = z - Math.sin(a) * CAR_L / 2; }
-      else if (j === NCAR - 1) { setM(IM.cab, 2 * k + 1, x, y, z, a, p, hide); setM(IM.litCab, 2 * k + 1, x, y, z, a, p, hide); setM(IM.tail, k, x, y, z, a, p, hide); tr.rx = x + Math.cos(a) * CAR_L / 2; tr.rz = z - Math.sin(a) * CAR_L / 2; }
-      else if (j === 1 || j === NCAR - 2) setM(IM.midP, 2 * k + (j === 1 ? 0 : 1), x, y, z, a, p, hide);
-      else setM(IM.mid, 2 * k + (j === 2 ? 0 : 1), x, y, z, a, p, hide);
-      if (j > 0 && j < NCAR - 1) setM(IM.litMid, 4 * k + j - 1, x, y, z, a, p, hide);
+      if (j === 0) { setM(I.cab, 2 * k, x, y, z, a, p, hide); setM(I.litCab, 2 * k, x, y, z, a, p, hide); setM(I.head, k, x, y, z, a, p, hide); tr.fx = x + Math.cos(a) * CAR_L / 2; tr.fz = z - Math.sin(a) * CAR_L / 2; }
+      else if (j === NCAR - 1) { setM(I.cab, 2 * k + 1, x, y, z, a, p, hide); setM(I.litCab, 2 * k + 1, x, y, z, a, p, hide); setM(I.tail, k, x, y, z, a, p, hide); tr.rx = x + Math.cos(a) * CAR_L / 2; tr.rz = z - Math.sin(a) * CAR_L / 2; }
+      else if (j === 1 || j === NCAR - 2) setM(I.midP, 2 * k + (j === 1 ? 0 : 1), x, y, z, a, p, hide);
+      else setM(I.mid, 2 * k + (j === 2 ? 0 : 1), x, y, z, a, p, hide);
+      if (j > 0 && j < NCAR - 1) setM(I.litMid, 4 * k + j - 1, x, y, z, a, p, hide);
+      if (onCar) onCar(j, x, y, z, a, p, nose);
     }
     wpos(tr.s, trackO(tr, tr.s)); tr.x = WPt.x; tr.z = WPt.z; tr.y = WPt.y; tr.o = trackO(tr, tr.s);
     tr.heading = Math.atan2(-WPt.tz * f, WPt.tx * f);
   }
-  function stepTrains() {
+  // the turn-back at Secretariat: the five timetable events from the dwell before the last span to the dwell after it
+  // become one hold at Secretariat (arrived on +2, the train reverses at half time), and the next run crosses to -2
+  let iD1 = -1, HOLD_T = 0;
+  if (HAS_STALL) {
+    iD1 = EV.findIndex(e => e.kind === 0 && e.a === SEC && e.f0 === 1);
+    const ok = iD1 >= 0 && iD1 + 5 < EV.length && EV[iD1 + 1].kind === 1 && EV[iD1 + 1].b === MOT && EV[iD1 + 2].kind === 0 && EV[iD1 + 2].a === MOT
+      && EV[iD1 + 3].kind === 1 && EV[iD1 + 3].b === SEC && EV[iD1 + 4].kind === 0 && EV[iD1 + 4].a === SEC && EV[iD1 + 5].kind === 1 && EV[iD1 + 5].b === SEC - 1;
+    if (!ok && NT) HAS_STALL = false; else if (ok) HOLD_T = EV[iD1 + 4].t0 + EV[iD1 + 4].dur - EV[iD1].t0;
+  }
+  let block = false; // service trains turn back at Secretariat (the stalled train is on the line)
+  const heldEv = i => i >= iD1 && i <= iD1 + 4;
+  const unsafeEv = i => i > iD1 && i <= iD1 + 5; // a train here would jump if the turn-back started or ended now
+  const spanClear = () => { for (const tr of trains) if (unsafeEv(tr.ev)) return false; return true; };
+  function stepTrains(dt = 0) {
     for (const tr of trains) {
-      evalTrain(((clock + phase(tr.k)) % Tc + Tc) % Tc, tr);
+      // a halt (haltTrain): the train's timetable clock slows to a stop, holds, then picks up again; the lag it built up
+      // is made good later by shorter dwells
+      if (tr.halt) {
+        const h = tr.halt;
+        if (h.ph === 0) { h.r = Math.max(0, h.r - dt / h.tb); if (h.r === 0) h.ph = 1; }
+        else if (h.ph === 1) { h.hold -= dt; if (h.hold <= 0) h.ph = 2; }
+        else { h.r = Math.min(1, h.r + dt / h.tb); if (h.r === 1) tr.halt = null; }
+        tr.lag += (1 - (tr.halt ? h.r : 1)) * dt;
+      } else if (tr.lag > 0 && tr.stopped && tr.dwellLeft > 4) tr.lag = Math.max(0, tr.lag - dt * 0.75);
+      const tc = ((clock + phase(tr.k) - tr.lag) % Tc + Tc) % Tc;
+      evalTrain(tc, tr);
+      if (block && heldEv(tr.ev)) {
+        const tH = tc - EV[iD1].t0;
+        tr.s = SS[SEC]; tr.speed = 0; tr.stopped = true; tr.station = SEC; tr.dwellLeft = HOLD_T - tH; tr.cross = 0;
+        tr.f = tH < HOLD_T / 2 ? 1 : -1; tr.oc = TRACK_O; tr.next = SEC - 1; tr.eta = tr.dwellLeft + runTime(SS[SEC] - SS[SEC - 1]);
+      } else if (block && tr.ev === iD1 + 5) tr.cross = 3;
+      tr.halted = !!tr.halt;
+      if (tr.halt) tr.speed *= tr.halt.r;
       wpos(tr.s, 0); const far = (WPt.x - px) ** 2 + (WPt.z - pz) ** 2 > (viewR + 400) ** 2;
       tr.visible = !far; placeTrain(tr, far);
     }
@@ -1135,7 +1316,7 @@ export async function createMetroAsync({ THREE, scene, M, roads, insideBuilding 
 
   // ---------------------------------------------------------------- riding
   let rider = null;
-  const pose = { x: 0, y: 0, z: 0, heading: 0, yaw: 0, dHeading: 0, moving: false, station: -1 };
+  const pose = { x: 0, y: 0, z: 0, heading: 0, yaw: 0, dHeading: 0, moving: false, station: -1, halted: false };
   const wrapA = a => Math.atan2(Math.sin(a), Math.cos(a));
   function updRider() {
     const tr = trains[rider.k];
@@ -1144,24 +1325,353 @@ export async function createMetroAsync({ THREE, scene, M, roads, insideBuilding 
     const at = Math.atan2(-WPt.tz, WPt.tx); // heading of +s
     pose.dHeading = rider.at == null ? 0 : wrapA(at - rider.at); rider.at = at;
     pose.x = WPt.x; pose.z = WPt.z; pose.y = WPt.y + PLAT_H; pose.heading = tr.f > 0 ? at : wrapA(at + Math.PI); pose.yaw = pose.heading - Math.PI / 2;
-    pose.moving = !tr.stopped; pose.station = tr.station;
+    pose.moving = !tr.stopped && !tr.halted; pose.station = tr.station; pose.halted = !!tr.halted;
+  }
+
+  // ---------------------------------------------------------------- the stalled train (story)
+  // A 6-car set halted mid-span between Bangladesh Secretariat and Motijheel on the +2 track (towards Motijheel), not part
+  // of the timetable. While it is shown, service trains turn back at Secretariat, so the span's track deck is a walkway
+  // (reached by the maintenance stairs at the two platform ends). Doors: [0] inner side (towards the middle of the
+  // viaduct), [1] outer side (Motijheel's platform). The inner doors are jammed until forceDoors(); the outer ones open on
+  // arrival. Train-local coordinates: u = metres from the train's centre towards Motijheel, d = o - track offset.
+  const S_MID = HAS_STALL ? (SS[SEC] + LP + SS[MOT] - LP) / 2 : 0, S_STOP = HAS_STALL ? SS[MOT] : 0;
+  const SV = { k: 0, x: 0, y: 0, z: 0, heading: 0, speed: 0, s: S_MID, o: TRACK_O, oc: TRACK_O, f: 1, cross: 0, stopped: true, station: -1, fx: 0, fz: 0, rx: 0, rz: 0 };
+  const STL = { active: false, shown: false, doors: [false, false], doorT: [0, 0], arrived: false, inCab: false, power: false, thr: 0, brk: 0, sPrev: S_MID, ds: 0, dHead: 0, net: null, netAge: 0 };
+  const CPS = Array.from({ length: NCAR }, () => ({ x: 0, y: 0, z: 0, a: 0, p: 0, nose: 1 }));
+  const CAR_U = Array.from({ length: NCAR }, (_, j) => (NCAR / 2 - 0.5 - j) * CAR_P);
+  const UD = []; for (const uc of CAR_U) for (const d of DOORS) UD.push(uc + d);
+  const BX = new Float64Array(4 * (2 * NCAR - 1 + 2 * UD.length)); let BX0 = 0;
+  { // car interiors (the cabs end at their cab walls), gangways overlapping 1 m into each car
+    const put = (u0, u1, d0, d1) => { BX[BX0++] = u0; BX[BX0++] = u1; BX[BX0++] = d0; BX[BX0++] = d1; };
+    CAR_U.forEach((uc, j) => put(j === NCAR - 1 ? uc - 8.15 : uc - 9.6, j === 0 ? uc + 8.15 : uc + 9.6, -IN_W, IN_W));
+    for (let j = 0; j + 1 < NCAR; j++) put(CAR_U[j + 1] + 9.6 - 1, CAR_U[j] - 9.6 + 1, -0.55, 0.55);
+  }
+  const TL = { u: 0, d: 0, s: 0, o: 0 }, CLP = { u: 0, d: 0 };
+  const sNear = (s, o) => { TL.u = (s - SV.s) * SV.f; TL.d = o - SV.oc; return Math.abs(TL.d) < HALF_W + RAMP_D + 1 && Math.abs(TL.u) < HALF_L + 2; };
+  const passable = side => STL.doorT[side] > 0.9 && SV.speed < 0.3 && (side === 1 || !inPlatformZone(SV.s));
+  const inDoor = (u, d, r) => { const side = d < 0 ? 0 : 1; if (!passable(side)) return false; for (const ud of UD) if (Math.abs(u - ud) < DOOR_HW - r + 0.05) return true; return false; };
+  function interiorBoxes() {
+    let n = BX0;
+    for (const side of [0, 1]) if (passable(side)) for (const ud of UD) { BX[n++] = ud - DOOR_HW; BX[n++] = ud + DOOR_HW; BX[n++] = side ? 0 : -9; BX[n++] = side ? 9 : 0; }
+    return n;
+  }
+  const rampsOn = () => passable(0);
+  // the story's gates: the service stairs (see svcH) at Secretariat's far platform end and Motijheel's near one, gate side
+  const GATES = HAS_STALL ? [[ST[SEC], 1], [ST[MOT], -1]].map(([st, e]) => ({ st, e, sEnd: st.s0 + e * LP, deck: ryAt(st.s0 + e * LP) + DECK_TOP })) : [];
+  // stalled-train surfaces at (s, o): the car floor (inside the body), the detrainment steps at open inner doors;
+  // -Infinity elsewhere. Only ones at most 0.4 m above y (a walker steps onto them, never snaps up a wall).
+  let SH_IN = false; // set by stalledH: (s, o, y) is on the car floor
+  function stalledH(s, o, y) {
+    SH_IN = false; if (!STL.shown) return -Infinity;
+    let h = -Infinity;
+    if (sNear(s, o)) {
+      const fl = ryAt(s) + PLAT_H, ad = Math.abs(TL.d);
+      if (ad < HALF_W && Math.abs(TL.u) < HALF_L) { if (y >= fl - 1.0) { SH_IN = true; return fl; } }
+      else if (TL.d < 0 && ad < HALF_W + RAMP_D && rampsOn()) for (const ud of UD) if (Math.abs(TL.u - ud) < DOOR_HW) { const r = fl + (ryAt(s) + DECK_TOP - fl) * (ad - HALF_W) / RAMP_D; if (r <= y + 0.4) h = r; break; }
+    }
+    return h;
+  }
+  // collision with the stalled train: 0 = not involved, 1 = pushed out of the body (TL.s, TL.o), 2 = inside the cars,
+  // held in by the walls (TL.s, TL.o); open doors let walkers through when the train stands still
+  function stalledCol(s, o, r, y) {
+    if (!STL.shown || !sNear(s, o)) return 0;
+    const u = TL.u, d = TL.d, ad = Math.abs(d), ry = ryAt(s), fl = ry + PLAT_H;
+    if (y < ry + DECK_BOT - EYE || y > fl + 3.5) return 0;
+    if (y >= fl - 0.6 && ad < HALF_W && Math.abs(u) < HALF_L) {
+      clampToBoxes(u, d, r, BX, interiorBoxes(), CLP);
+      TL.s = SV.s + CLP.u * SV.f; TL.o = SV.oc + CLP.d; return 2;
+    }
+    if (ad >= HALF_W + r || Math.abs(u) >= HALF_L + r || inDoor(u, d, r)) return 0;
+    const pd = HALF_W + r - ad, pf = HALF_L + r - u, pb = u + HALF_L + r;
+    TL.s = s; TL.o = o;
+    if (pd <= pf && pd <= pb) TL.o = SV.oc + (d < 0 ? -1 : 1) * (HALF_W + r);
+    else TL.s = SV.s + (pf <= pb ? 1 : -1) * (HALF_L + r) * SV.f;
+    return 1;
+  }
+  // inside the span the stalled train blocks (track deck, gate stairs) or inside the train: no escapeTrack there
+  function stalledHolds(s, o) {
+    if (!STL.shown) return false;
+    if (s > SS[SEC] + LP - 0.5 && s < SS[MOT] - LP + 0.5) return true;
+    return sNear(s, o) && Math.abs(TL.d) < HALF_W + 0.5 && Math.abs(TL.u) < HALF_L + 0.5;
+  }
+
+  // stalled train meshes: the 7 train parts (variant cars with door openings), door leaves, detrainment steps,
+  // and the turn-back crossover at Secretariat
+  function leafGeo() {
+    const g = new GB(), x0 = -DOOR_HW / 2, x1 = DOOR_HW / 2, y0 = 1.08, y1 = 3.05, t = 0.015, U = uvQ(DOORR, 0, 0.5);
+    for (const sd of [-1, 1]) { const [xa, xb] = sd > 0 ? [x1, x0] : [x0, x1]; quad(g, P3(xa, y0, sd * t), P3(xb, y0, sd * t), P3(xb, y1, sd * t), P3(xa, y1, sd * t), K.white, U, [0, 0, sd]); }
+    for (const x of [x0, x1]) quad(g, P3(x, y0, -t), P3(x, y0, t), P3(x, y1, t), P3(x, y1, -t), K.dark, null, [Math.sign(x), 0, 0]);
+    quad(g, P3(x0, y1, -t), P3(x1, y1, -t), P3(x1, y1, t), P3(x0, y1, t), K.dark, null, [0, 1, 0]);
+    return g;
+  }
+  function rampGeo() { // two steps from the car floor down to the deck; outwards is +z
+    const g = new GB(), w = DOOR_HW - 0.1, y0 = DECK_TOP;
+    for (const [z0, z1, yt] of [[0, RAMP_D / 2, 0.62], [RAMP_D / 2, RAMP_D, 0.18]]) {
+      quad(g, P3(-w, yt, z0), P3(w, yt, z0), P3(w, yt, z1), P3(-w, yt, z1), K.mast, null, [0, 1, 0]);
+      quad(g, P3(-w, y0, z1), P3(w, y0, z1), P3(w, yt, z1), P3(-w, yt, z1), K.mast, null, [0, 0, 1]);
+      for (const sx of [-1, 1]) quad(g, P3(sx * w, y0, z0), P3(sx * w, y0, z1), P3(sx * w, yt, z1), P3(sx * w, yt, z0), K.mast, null, [sx, 0, 0]);
+    }
+    return g;
+  }
+  // instance matrix for a part at car-local (lx, ly, lz) of car pose C (flip: turned 180 degrees about y)
+  function setML(im, idx, C, lx, ly, lz, flip, hide) {
+    const A = im.instanceMatrix.array, o = idx * 16;
+    if (hide) { for (let q = 0; q < 16; q++) A[o + q] = 0; return; }
+    const c = Math.cos(C.a), s = Math.sin(C.a), cp = Math.cos(C.p), sp = Math.sin(C.p), fl = flip ? -1 : 1;
+    A[o] = c * cp * fl; A[o + 1] = sp * fl; A[o + 2] = -s * cp * fl; A[o + 3] = 0;
+    A[o + 4] = -c * sp; A[o + 5] = cp; A[o + 6] = s * sp; A[o + 7] = 0;
+    A[o + 8] = s * fl; A[o + 9] = 0; A[o + 10] = c * fl; A[o + 11] = 0;
+    A[o + 12] = C.x + lx * c * cp - ly * c * sp + lz * s; A[o + 13] = C.y + lx * sp + ly * cp; A[o + 14] = C.z - lx * s * cp + ly * s * sp + lz * c; A[o + 15] = 1;
+  }
+  function l2w(C, lx, ly, lz, out) {
+    const c = Math.cos(C.a), s = Math.sin(C.a), cp = Math.cos(C.p), sp = Math.sin(C.p);
+    out.x = C.x + lx * c * cp - ly * c * sp + lz * s; out.y = C.y + lx * sp + ly * cp; out.z = C.z - lx * s * cp + ly * s * sp + lz * c; return out;
+  }
+  let SIM = null, leafIM = null, rampIM = null, matWS = null, matHeadS = null, matTailS = null; const TAIL_ON = [1, 0.2, 0.1];
+  const XGM = {};
+  {
+    const mkMesh = gb => { if (!gb.m) return null; const m = new THREE.Mesh(toGeo(gb), matS); m.castShadow = true; m.receiveShadow = true; if (m.updateMatrix) { m.matrixAutoUpdate = false; m.updateMatrix(); } if (scene) scene.add(m); return m; };
+    if (HAS_STALL) {
+      for (let s = XS[0]; s < XS[1] - 1e-6; s += 2) { // the turn-back crossover (shown while trains turn back)
+        const sb = Math.min(XS[1], s + 2);
+        for (const d of [-GAUGE, GAUGE]) {
+          const oa = crossS(s) + d, ob = crossS(sb) + d, ya = ryAt(s) + 0.005, yb = ryAt(sb) + 0.005;
+          const A0 = pt(s, oa - 0.036, ya), A1 = pt(s, oa + 0.036, ya), B1 = pt(sb, ob + 0.036, yb), B0 = pt(sb, ob - 0.036, yb);
+          quad(XG.cross, A0, A1, B1, B0, K.railTop, null, [0, 1, 0]);
+          quad(XG.cross, pt(s, oa - 0.036, ya - 0.17), A0, B0, pt(sb, ob - 0.036, yb - 0.17), K.railSide, null, null);
+          quad(XG.cross, pt(s, oa + 0.036, ya - 0.17), A1, B1, pt(sb, ob + 0.036, yb - 0.17), K.railSide, null, null);
+        }
+      }
+      const gCabV = carGeo(true, false, true), gMidPV = carGeo(false, true, true), gMidV = carGeo(false, false, true);
+      matWS = new THREE.MeshLambertMaterial({ vertexColors: true, map: tex, emissive: new THREE.Color(0xffe8c4), emissiveMap: tex, emissiveIntensity: 0 });
+      matHeadS = new THREE.MeshBasicMaterial({ color: 0xfff4d6 }); matTailS = new THREE.MeshBasicMaterial({ color: 0xff2a18 });
+      TAIL_ON[0] = matTailS.color.r; TAIL_ON[1] = matTailS.color.g; TAIL_ON[2] = matTailS.color.b;
+      const mk = (gb, mat, count, shadow) => {
+        const im = new THREE.InstancedMesh(toGeo(gb), mat, count); im.frustumCulled = false; im.castShadow = shadow; im.receiveShadow = !!shadow;
+        if (im.instanceMatrix.setUsage && THREE.DynamicDrawUsage) im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        im.instanceMatrix.array.fill(0); im.visible = false; if (scene) scene.add(im); return im;
+      };
+      SIM = { cab: mk(gCabV.S, matS, 2, true), midP: mk(gMidPV.S, matS, 2, true), mid: mk(gMidV.S, matS, 2, true), litCab: mk(gCabV.L, matWS, 2, false), litMid: mk(gMidV.L, matWS, 4, false), head: mk(gLamp, matHeadS, 1, false), tail: mk(gLamp, matTailS, 1, false) };
+      leafIM = mk(leafGeo(), matS, UD.length * 4, true); rampIM = mk(rampGeo(), matS, UD.length, true);
+    }
+    XGM.cross = mkMesh(XG.cross);
+    if (XGM.cross) XGM.cross.visible = false;
+    XG.cross = null;
+  }
+  const onStalledCar = (j, x, y, z, a, p, nose) => { const C = CPS[j]; C.x = x; C.y = y; C.z = z; C.a = a; C.p = p; C.nose = nose; };
+  function placeStalled(hide) {
+    const h0 = CPS[0].a;
+    placeTrain(SV, hide, SIM, onStalledCar);
+    STL.dHead = wrapA(CPS[0].a - h0);
+    const ramps = !hide && rampsOn(); let li = 0, ri = 0;
+    for (let j = 0; j < NCAR; j++) {
+      const C = CPS[j], sdIn = Math.sign(SV.oc) * C.nose; // car-local +z is -nose * N and the inner side is -sign(oc) * N
+      for (const d of DOORS) {
+        for (const sd of [-1, 1]) { const t = smooth01(STL.doorT[sd === sdIn ? 0 : 1]); for (const hs of [-1, 1]) setML(leafIM, li++, C, d + hs * (DOOR_HW / 2 + 0.66 * t), 0, sd * 1.488, false, hide); }
+        setML(rampIM, ri++, C, d, 0, sdIn * HALF_W, sdIn < 0, !ramps);
+      }
+    }
+    for (const k in SIM) SIM[k].instanceMatrix.needsUpdate = true;
+    leafIM.instanceMatrix.needsUpdate = true; rampIM.instanceMatrix.needsUpdate = true;
+  }
+  function showStalled(v) {
+    if (!SIM) return;
+    for (const k in SIM) SIM[k].visible = v; leafIM.visible = v; rampIM.visible = v;
+  }
+  function arrive() {
+    STL.arrived = true; SV.s = S_STOP; SV.speed = 0; STL.doors[1] = true;
+  }
+  const DS_OUT = { v: 0, s: 0, arrived: false }; let autoStepped = false;
+  function stalledStep(dt) {
+    if (!HAS_STALL) return;
+    // show / hide, and the service turn-back, only while no service train is in the span (or about to cross)
+    if (STL.active && !STL.shown && spanClear()) { STL.shown = true; block = true; }
+    if (!STL.active && STL.shown) { STL.shown = false; STL.inCab = false; }
+    if (!STL.shown && block && spanClear()) block = false;
+    if (XGM.cross) XGM.cross.visible = block;
+    STL.ds = 0;
+    if (!STL.shown) { showStalled(false); return; }
+    for (const i of [0, 1]) STL.doorT[i] = clamp(STL.doorT[i] + (STL.doors[i] ? 1 : -1) * dt / 1.4, 0, 1);
+    const sPrev = SV.s;
+    if (STL.net && !STL.inCab) { // following the driver's client (applySnapshot)
+      STL.netAge += dt; const tgt = STL.net.s + STL.net.v * Math.min(STL.netAge, 1);
+      SV.speed = STL.net.v; SV.s += SV.speed * dt; SV.s += Math.abs(tgt - SV.s) > 8 ? tgt - SV.s : (tgt - SV.s) * Math.min(1, dt * 3);
+      if (STL.net.ar && !STL.arrived) arrive();
+      if (STL.netAge > 2) STL.net = null;
+    } else if (!STL.arrived) {
+      // nobody in the cab: the train coasts to a stop (gentle automatic brake)
+      driveStep(SV.speed, SV.s, S_STOP, dt, STL.inCab ? STL.thr : 0, STL.inCab ? STL.brk : 0.6, null, DS_OUT);
+      SV.speed = DS_OUT.v; SV.s = DS_OUT.s; if (DS_OUT.arrived) arrive();
+    }
+    if (STL.arrived) { SV.s = S_STOP; SV.speed = 0; }
+    SV.stopped = SV.speed < 0.05; STL.sPrev = sPrev; STL.ds = SV.s - sPrev;
+    wpos(SV.s, 0); const far = (WPt.x - px) ** 2 + (WPt.z - pz) ** 2 > (viewR + 400) ** 2;
+    showStalled(!far); placeStalled(far);
+  }
+
+  const CAB = { x: 0, y: 0, z: 0, floorY: 0, yaw: 0, pitch: -0.05, heading: 0, dYaw: 0, kmh: 0, toStop: 0 }, MUF = { x: 0, y: 0, z: 0, yaw: 0, heading: 0, modelYaw: 0, car: 1 };
+  const PPOS = { x: 0, y: 0, z: 0 }, PDOOR = { x: 0, y: 0, z: 0, u: 0 }, PCAB = { x: 0, y: 0, z: 0 };
+  const CR = { dx: 0, dy: 0, dz: 0, dYaw: 0 }, TMP = { x: 0, y: 0, z: 0 };
+  function cabPose() {
+    if (!STL.shown) return null;
+    const C = CPS[0]; l2w(C, 8.75, 2.5, 0, CAB); CAB.floorY = l2w(C, 8.75, PLAT_H, 0, TMP).y;
+    CAB.heading = C.a; CAB.yaw = C.a - Math.PI / 2; CAB.dYaw = STL.dHead; CAB.kmh = Math.round(SV.speed * 3.6); CAB.toStop = Math.max(0, S_STOP - SV.s);
+    return CAB;
+  }
+  function muftiPose() {
+    if (!STL.shown) return null;
+    const C = CPS[1], sdIn = Math.sign(SV.oc) * C.nose; l2w(C, 4.6, PLAT_H, -sdIn * 0.8, MUF);
+    const vx = sdIn * Math.sin(C.a), vz = sdIn * Math.cos(C.a); // he faces the inner doors
+    MUF.yaw = Math.atan2(-vx, -vz); MUF.heading = MUF.yaw + Math.PI / 2; MUF.modelYaw = Math.atan2(vx, vz); return MUF;
+  }
+  // how the train moved a body standing in it during the last update (call once per frame per body, after update)
+  function carry(x, y, z) {
+    if (!STL.shown || !STL.ds || !locate(x, z)) return null;
+    const s = L.s, o = L.o, u = (s - STL.sPrev) * SV.f, d = o - SV.oc, fl = ryAt(s) + PLAT_H;
+    if (Math.abs(d) > HALF_W + 0.3 || Math.abs(u) > HALF_L + 0.3 || y < fl - 0.8 || y > fl + 3) return null;
+    wpos(s, o); const x1 = WPt.x, z1 = WPt.z, h1 = Math.atan2(-WPt.tz, WPt.tx);
+    const s2 = s + STL.ds; wpos(s2, o);
+    CR.dx = WPt.x - x1; CR.dz = WPt.z - z1; CR.dy = ryAt(s2) - ryAt(s); CR.dYaw = wrapA(Math.atan2(-WPt.tz, WPt.tx) - h1);
+    return CR;
+  }
+  function forceDoors() {
+    if (!STL.shown || STL.doors[0]) return null;
+    STL.doors[0] = true;
+    return { doors: 'open', msg: pick('The jammed doors grind open.', 'আটকে থাকা দরজাগুলো ঘষটে খুলে গেল।') };
+  }
+  function enterCab() {
+    if (!STL.shown || STL.inCab) return null;
+    STL.inCab = true; STL.power = true; STL.thr = 0; STL.brk = 0;
+    const p = cabPose();
+    return { cab: true, x: p.x, y: p.floorY, z: p.z, yaw: p.yaw, msg: STL.arrived ? pick(`The train stands at ${ST[MOT].en}.`, `ট্রেন ${ST[MOT].bn} স্টেশনে দাঁড়িয়ে।`)
+      : pick(`You open the panel and wake the train by hand. W throttle, S brake. Take it into ${ST[MOT].en}.`, `প্যানেল খুলে হাতে ট্রেন চালু করলেন। W গতি, S ব্রেক। ${ST[MOT].bn} স্টেশনে নিয়ে চলুন।`) };
+  }
+  function exitCab() {
+    if (!STL.inCab) return null;
+    STL.inCab = false; STL.thr = 0; STL.brk = 0;
+    l2w(CPS[0], 7.2, PLAT_H, 0, TMP);
+    return { cab: false, x: TMP.x, y: TMP.y, z: TMP.z, yaw: CPS[0].a - Math.PI / 2, msg: STL.arrived ? pick(`${ST[MOT].en}. Everyone off.`, `${ST[MOT].bn}। সবাই নামুন।`) : pick('You leave the cab. The train coasts to a stop.', 'ক্যাব ছেড়ে দিলেন। ট্রেন ধীরে থেমে যাবে।') };
+  }
+  const SP = { id: '', text: '', hint: '' };
+  function stalledPrompt(x, z, y = 0) {
+    if (!STL.shown) return null;
+    SP.hint = '';
+    if (STL.inCab) {
+      if (STL.arrived) { SP.id = 'metro:stalled:exit'; SP.text = pick(`E  Leave the cab · ${ST[MOT].en}`, `E  ক্যাব থেকে বের হোন · ${ST[MOT].bn}`); return SP; }
+      const kmh = Math.round(SV.speed * 3.6), m = Math.max(0, Math.round(S_STOP - SV.s));
+      SP.id = 'metro:stalled:drive';
+      SP.text = pick(`W throttle · S brake · E leave the cab · ${kmh} km/h · ${ST[MOT].en} ${m} m`, `W গতি · S ব্রেক · E ক্যাব ছাড়ুন · ${digits(kmh)} কিমি/ঘণ্টা · ${ST[MOT].bn} ${digits(m)} মি.`);
+      return SP;
+    }
+    if (!locate(x, z) || !sNear(L.s, L.o)) return null;
+    const u = TL.u, d = TL.d, ad = Math.abs(d), ry = ryAt(L.s), fl = ry + PLAT_H;
+    if (ad < HALF_W && Math.abs(u) < HALF_L && y > fl - 0.7) {
+      if (!STL.arrived && u > CAR_U[0] + 2 && SV.speed < 0.3) { SP.id = 'metro:stalled:cab'; SP.text = pick('E  Take the driver\'s cab', 'E  চালকের কেবিনে বসুন'); return SP; }
+      return null;
+    }
+    if (!STL.doors[0] && d < 0 && ad < HALF_W + 2 && Math.abs(y - (ry + DECK_TOP)) < 1.2) for (const ud of UD) if (Math.abs(u - ud) < 1.6) {
+      SP.id = 'metro:stalled:force'; SP.text = pick('E  Force the jammed doors', 'E  আটকে থাকা দরজা খুলুন');
+      SP.hint = pick('The doors are jammed shut. A mechanic can force them.', 'দরজাগুলো আটকে আছে। মেকানিক জোর করে খুলতে পারবে।'); return SP;
+    }
+    return null;
+  }
+  function stalledInteract(id) {
+    if (id === 'metro:stalled:force') return forceDoors();
+    if (id === 'metro:stalled:cab') return enterCab();
+    if (id === 'metro:stalled:exit' || id === 'metro:stalled:drive') return exitCab();
+    return null;
+  }
+  function stalledReset() {
+    if (!HAS_STALL) return;
+    STL.active = true; STL.doors[0] = STL.doors[1] = false; STL.doorT[0] = STL.doorT[1] = 0; STL.arrived = false; STL.inCab = false; STL.power = false;
+    STL.thr = STL.brk = 0; STL.net = null; STL.ds = 0; SV.s = STL.sPrev = S_MID; SV.speed = 0; SV.stopped = true;
+    if (!block) STL.shown = false; // shown again once the span is clear of service trains
+  }
+  const stalled = {
+    get available() { return HAS_STALL; },
+    get active() { return STL.active; }, get shown() { return STL.shown; }, get arrived() { return STL.arrived; }, get inCab() { return STL.inCab; },
+    get doors() { return STL.doors[0] ? 'open' : 'jammed'; },
+    setActive(on) { if (!HAS_STALL) return; STL.active = !!on; if (!on) { STL.inCab = false; STL.net = null; } },
+    reset: stalledReset, forceDoors, enterCab, exitCab, cabPose, muftiPose, carry,
+    // story points: the train (rail level), where to stand to force the nearest walkway-side door (deck level), the cab door
+    pos: () => { if (!STL.shown) return null; PPOS.x = SV.x; PPOS.y = SV.y; PPOS.z = SV.z; return PPOS; },
+    door(x = px, z = pz) {
+      if (!STL.shown) return null; let bu = UD[0], bd = Infinity;
+      for (const ud of UD) { wpos(SV.s + ud * SV.f, SV.oc - HALF_W - 0.9); const d = (WPt.x - x) ** 2 + (WPt.z - z) ** 2; if (d < bd) { bd = d; bu = ud; } }
+      wpos(SV.s + bu * SV.f, SV.oc - HALF_W - 0.9); PDOOR.x = WPt.x; PDOOR.z = WPt.z; PDOOR.y = WPt.y + DECK_TOP; PDOOR.u = bu; return PDOOR;
+    },
+    cab: () => { if (!STL.shown) return null; l2w(CPS[0], 7.2, PLAT_H, 0, PCAB); return PCAB; },
+    setInput(throttle = 0, brake = 0) { STL.thr = clamp(+throttle || 0, 0, 1); STL.brk = clamp(+brake || 0, 0, 1); },
+    update: dt => { if (autoStepped) { autoStepped = false; return; } stalledStep(Math.min(Math.max(dt || 0, 0), 0.5)); }, // metro.update already does this
+    prompt: stalledPrompt, interact: stalledInteract,
+    state: () => ({ active: STL.active, shown: STL.shown, doors: STL.doors[0] ? 'open' : 'jammed', moving: SV.speed > 0.05, arrived: STL.arrived, x: SV.x, y: SV.y, z: SV.z, s: SV.s, speed: SV.speed, kmh: Math.round(SV.speed * 3.6), toStop: Math.max(0, S_STOP - SV.s), inCab: STL.inCab, power: STL.power, blocking: block }),
+    snapshot: () => ({ a: STL.active ? 1 : 0, s: Math.round(SV.s * 100) / 100, v: Math.round(SV.speed * 100) / 100, d: (STL.doors[0] ? 1 : 0) | (STL.doors[1] ? 2 : 0), ar: STL.arrived ? 1 : 0, pw: STL.power ? 1 : 0 }),
+    applySnapshot(n) {
+      if (!n || !HAS_STALL) return;
+      if (!!n.a !== STL.active) { if (n.a) stalledReset(); else { STL.active = false; STL.inCab = false; } }
+      STL.doors[0] = !!(n.d & 1); STL.doors[1] = !!(n.d & 2); STL.power = !!n.pw;
+      if (n.ar && !STL.arrived) arrive(); else if (!n.ar && STL.arrived) { STL.arrived = false; }
+      if (!STL.inCab) { STL.net = { s: +n.s || S_MID, v: +n.v || 0, ar: !!n.ar }; STL.netAge = 0; }
+    },
+    // positions along the line (metres) and the stations either side, for tests and story placement
+    info: () => (HAS_STALL ? { sMid: S_MID, sStop: S_STOP, from: { nameEn: ST[SEC].en, nameBn: ST[SEC].bn, s: SS[SEC] }, to: { nameEn: ST[MOT].en, nameBn: ST[MOT].bn, s: SS[MOT] }, gates: GATES.map(g => { wpos(g.sEnd + g.e * (GATE_RUN + 1.5), GSG * 3.7); return { x: WPt.x, z: WPt.z, y: g.deck, platformY: g.st.pY, station: g.st.en }; }) } : null),
+  };
+
+  // a night event: the nearest running service train between stations slows to a stop, waits, then goes on
+  function haltTrain(seconds = 30, x = px, z = pz) {
+    let best = null, bd = Infinity;
+    for (const tr of trains) {
+      if (tr.halt || tr.stopped) continue;
+      const e = EV[tr.ev]; if (!e || e.kind !== 1 || (block && unsafeEv(tr.ev))) continue;
+      const v = tr.speed; if (v < VMAX - 0.5) continue; const tb = v / HALT_BR; // at cruising speed, so it brakes evenly
+      if (e.dur - tr.et - tb / 2 < VMAX / ACC + 2) continue; // and stops before its own braking for the next station
+      const d = (tr.x - x) ** 2 + (tr.z - z) ** 2; if (d < bd) { bd = d; best = tr; }
+    }
+    if (!best) return null;
+    best.halt = { ph: 0, r: 1, tb: best.speed / HALT_BR, hold: Math.max(0, +seconds || 0) };
+    return best;
   }
 
   // ---------------------------------------------------------------- pure lookups
+  // service stairs beyond the platform ends of station st (both sides): platform level at the end, down to the track bed
+  // GATE_RUN further out, between SVC_IN and the parapet; -Infinity off them
+  function svcH(st, s, o) {
+    const ao = o < 0 ? -o : o; if (ao < SVC_IN || ao > PARA_IN) return -Infinity;
+    const dd = (s < st.s0 ? st.s0 - s : s - st.s0) - LP; if (dd < 0 || dd > GATE_RUN) return -Infinity;
+    return st.pY - (st.pY - st.rY - DECK_TOP) * dd / GATE_RUN;
+  }
+  // a station's track zone: its platforms, their ends and the service stairs (inside it walkers are lifted onto a platform)
+  const inTrackZone = (st, s) => !!st && Math.abs(s - st.s0) < LP + GATE_RUN + 2;
   function heightAt(x, z, y = 0) {
     if (!locate(x, z)) return -Infinity;
     const s = L.s, o = L.o; let best = -Infinity;
+    if (STL.shown) { const h = stalledH(s, o, y); if (SH_IN) return h; if (h > best) best = h; }
     const st = stationOfS(s), inPZ = st && s > st.s0 - LP && s < st.s0 + LP;
-    if (inPZ) {
-      // between the platforms nobody stands on the track: anyone at track level or above is held at platform level
-      // (collide then moves them onto the nearer platform), so a walker can never drop from a platform to the track
-      if (Math.abs(o) < PSD + 0.05 && y > st.rY - 2.5) best = st.pY;
-    } else if (Math.abs(o) < PARA_IN) { const h = ryAt(s) + DECK_TOP; if (h <= y + 1 && h > best) best = h; }
+    if (inPZ) { if (Math.abs(o) < PSD) { const h = st.rY + DECK_TOP; if (h <= y + 1 && h > best) best = h; } } // the track bed between the platforms
+    else if (Math.abs(o) < PARA_IN) { const h = ryAt(s) + DECK_TOP; if (h <= y + 1 && h > best) best = h; }
     if (st) {
       const A2 = st.surf;
       for (let q = 0; q < A2.length; q++) { const S2 = A2[q]; if (s < S2.sa || s > S2.sb || o < S2.oa || o > S2.ob) continue; const h = S2.sb > S2.sa ? S2.ha + (S2.hb - S2.ha) * (s - S2.sa) / (S2.sb - S2.sa) : S2.ha; if (h <= y + 1 && h > best) best = h; }
+      if (!inPZ) { const h = svcH(st, s, o); if (h <= y + 0.4 && h > best) best = h; } // stepped onto, never snapped up from the side
     }
     return best;
+  }
+  // service trains against a walker on the track bed at (s, o, y): 0 = clear, else 1 and TL.s / TL.o = where to push them:
+  // sideways out of the body (outwards to the cess; inwards between the tracks along a platform, where the platform edge
+  // leaves no room outside), or off the nose / tail of a standing train when that is the shorter way out
+  function trainCol(s, o, r, y, st) {
+    const dk = ryAt(s) + DECK_TOP; if (y < dk - 0.6 || y > dk + 1.25) return 0;
+    let got = 0;
+    for (let k = 0; k < trains.length; k++) {
+      const tr = trains[k], u = (s - tr.s) * tr.f; if (u <= -HALF_L - r || u >= HALF_L + r) continue;
+      const oT = trackO(tr, s), d = o - oT; if (d <= -HALF_W - r || d >= HALF_W + r) continue;
+      const sgT = oT > 0.5 ? 1 : oT < -0.5 ? -1 : (d < 0 ? -1 : 1), side = st && Math.abs(s - st.s0) < LP + r ? -sgT : sgT;
+      const oN = oT + side * (HALF_W + r); let sN = s;
+      if (tr.speed < 0.3) { const pf = HALF_L + r - u, pb = u + HALF_L + r, pl = Math.abs(oN - o); if (pf < pl && pf <= pb) sN = tr.s + (HALF_L + r) * tr.f; else if (pb < pl) sN = tr.s - (HALF_L + r) * tr.f; }
+      if (sN !== s) { TL.s = sN; TL.o = o; } else { TL.s = s; TL.o = oN; }
+      s = TL.s; o = TL.o; got = 1;
+    }
+    return got;
   }
   function collide(p, r, y = 0) {
     let hit = false;
@@ -1173,10 +1683,16 @@ export async function createMetroAsync({ THREE, scene, M, roads, insideBuilding 
     }
     if (!locate(p.x, p.z)) return hit;
     const s0 = L.s, o0 = L.o, tx = L.tx, tz = L.tz; let s = s0, o = o0;
-    const st = stationOfS(s), inPZ = st && s > st.s0 - LP - 0.3 && s < st.s0 + LP + 0.3;
-    if (inPZ && r <= 0.55 && y > st.rY - 2.5 && Math.abs(o) < PSD + r + 0.08) { // platform edge: walkers always end up on the platform side
-      o = (o < 0 ? -1 : 1) * (PSD + r + 0.08); hit = true;
+    let doorEdge = false; // stalled train: through an open door onto Motijheel's platform
+    if (STL.shown) {
+      const m = stalledCol(s, o, r, y);
+      if (m === 1 || (m === 2 && (TL.s !== s || TL.o !== o))) { s = TL.s; o = TL.o; hit = true; }
+      if (m === 2) { const ds = s - s0, dO = o - o0; if (ds || dO) { p.x += ds * tx + dO * tz; p.z += ds * tz - dO * tx; } return hit; }
+      doorEdge = sNear(s, o) && TL.d > 0 && inDoor(TL.u, TL.d, r);
     }
+    let st = stationOfS(s);
+    if (r <= 0.55 && NT && Math.abs(o) < PARA_IN + 0.5 && trainCol(s, o, r, y, st)) { s = TL.s; o = TL.o; hit = true; st = stationOfS(s); }
+    const inPZ = st && s > st.s0 - LP - 0.3 && s < st.s0 + LP + 0.3;
     if (!inPZ) { // viaduct parapets
       const ry = ryAt(s);
       if (y > ry + DECK_BOT - EYE && y < ry + PARA_TOP - STEP_OVER) {
@@ -1188,7 +1704,8 @@ export async function createMetroAsync({ THREE, scene, M, roads, insideBuilding 
     if (st) {
       const W2 = st.walls;
       for (let q = 0; q < W2.length; q++) {
-        const w = W2[q], dx = w.sb - w.sa, dz = w.ob - w.oa, l2 = dx * dx + dz * dz || 1e-9;
+        const w = W2[q]; if (w.psd && doorEdge) continue;
+        const dx = w.sb - w.sa, dz = w.ob - w.oa, l2 = dx * dx + dz * dz || 1e-9;
         let t = ((s - w.sa) * dx + (o - w.oa) * dz) / l2; t = t < 0 ? 0 : t > 1 ? 1 : t;
         const y0 = w.y0a + (w.y0b - w.y0a) * t, y1 = w.y1a + (w.y1b - w.y1a) * t;
         if (y <= y0 - EYE || y >= y1 - STEP_OVER) continue;
@@ -1207,6 +1724,13 @@ export async function createMetroAsync({ THREE, scene, M, roads, insideBuilding 
         if (mn === d1) s = w.sa - r; else if (mn === d2) s = w.sb + r; else if (mn === d3) o = w.oa - r; else o = w.ob + r;
         hit = true;
       }
+      // service stairs: the parapet beside them (they rise above it), and their side seen from the track bed
+      const dd = (s < st.s0 ? st.s0 - s : s - st.s0) - LP;
+      if (dd >= 0 && dd <= GATE_RUN + 0.5 && y > st.rY - 1.0) {
+        const ao = Math.abs(o), sg = o < 0 ? -1 : 1;
+        if (ao > PARA_IN - r) { if (ao < DECK_HW + 0.6) { o = sg * (PARA_IN - r); hit = true; } }
+        else if (dd < GATE_RUN && ao > SVC_IN - r && ao < SVC_IN + 0.25 && y < st.pY - (st.pY - st.rY - DECK_TOP) * dd / GATE_RUN - STEP_OVER) { o = sg * (SVC_IN - r); hit = true; }
+      }
     }
     const ds = s - s0, dO = o - o0;
     if (ds || dO) { p.x += ds * tx + dO * tz; p.z += ds * tz - dO * tx; }
@@ -1224,10 +1748,40 @@ export async function createMetroAsync({ THREE, scene, M, roads, insideBuilding 
 
   // someone on the track deck (a save made while riding, a glitch): the nearest platform spot, else null
   function escapeTrack(x, z, y = 0) {
+    if (STL.shown && locate(x, z) && stalledHolds(L.s, L.o)) return null; // the stalled train's walkway, or inside it
     if (!locate(x, z) || !nS || y < ryAt(L.s) - 1.5 || Math.abs(L.o) > (inPlatformZone(L.s) ? PSD - 0.1 : PARA_IN + 0.5)) return null;
     let st = ST[0]; for (const q of ST) if (Math.abs(q.s0 - L.s) < Math.abs(st.s0 - L.s)) st = q;
     const sg = L.o < 0 ? -1 : 1, s = clamp(L.s, st.s0 - LP + 4, st.s0 + LP - 4); wpos(s, sg * (PSD + 1.2));
     return { x: WPt.x, y: st.pY, z: WPt.z, nameEn: st.en, nameBn: st.bn };
+  }
+
+  // a walker on the track bed in a train's way: inside its body, or less than LEAD_0 + speed * LEAD_T ahead of its nose.
+  // A safe spot (GS, reused): the platform on the walker's side in a station's track zone, else the cess beside the train's
+  // track (clear of its body); null when nobody is in danger. Trains themselves never change.
+  const GS = { x: 0, y: 0, z: 0, nameEn: '', nameBn: '', pushed: true, msg: '' };
+  function threat(sT, f, speed, oT, s, o) {
+    const u = (s - sT) * f, lead = speed > 0.3 ? LEAD_0 + speed * LEAD_T : 0;
+    return u > -HALF_L - 0.3 && u < HALF_L + lead && Math.abs(o - oT) < HALF_W + 0.3;
+  }
+  function trackGuard(x, z, y) {
+    if (!locate(x, z)) return null;
+    const s = L.s, o = L.o, dk = ryAt(s) + DECK_TOP;
+    if (y < dk - 0.6 || y > dk + 1.25 || Math.abs(o) > PARA_IN) return null;
+    let oT = 0, hitT = false;
+    for (let k = 0; k < trains.length && !hitT; k++) { const tr = trains[k], ot = trackO(tr, s); if (threat(tr.s, tr.f, tr.speed, ot, s, o)) { hitT = true; oT = ot; } }
+    if (!hitT && STL.shown && SV.speed > 0.3 && threat(SV.s, SV.f, SV.speed, SV.oc, s, o)) { hitT = true; oT = SV.oc; }
+    if (!hitT) return null;
+    const st = stationOfS(s);
+    if (inTrackZone(st, s)) {
+      const sg = o < -0.05 ? -1 : o > 0.05 ? 1 : (oT < 0 ? -1 : 1);
+      wpos(clamp(s, st.s0 - LP + 4, st.s0 + LP - 4), sg * (PSD + 1.2)); GS.y = st.pY; GS.nameEn = st.en; GS.nameBn = st.bn;
+      GS.msg = pick('A train! You scramble up onto the platform.', 'ট্রেন আসছে! আপনি হাঁচড়ে-পাঁচড়ে প্ল্যাটফর্মে উঠে পড়লেন।');
+    } else {
+      const sg = oT > 0.5 ? 1 : oT < -0.5 ? -1 : (o < oT ? -1 : 1);
+      wpos(s, sg * CESS_O); GS.y = WPt.y + DECK_TOP; GS.nameEn = ''; GS.nameBn = '';
+      GS.msg = pick('A train! You press yourself flat against the parapet.', 'ট্রেন আসছে! আপনি রেলিংয়ের গা ঘেঁষে সেঁটে দাঁড়ালেন।');
+    }
+    GS.x = WPt.x; GS.z = WPt.z; return GS;
   }
 
   // ---------------------------------------------------------------- prompts and interaction
@@ -1237,6 +1791,7 @@ export async function createMetroAsync({ THREE, scene, M, roads, insideBuilding 
   function prompt(x, z, y = 0) {
     if (rider) {
       const tr = trains[rider.k];
+      if (tr.halted) { P_INFO.text = pick('The train has stopped between stations…', 'ট্রেনটা দুই স্টেশনের মাঝখানে থেমে গেছে…'); return P_INFO; }
       if (tr.stopped && tr.dwellLeft > 1.2) { P_ALIGHT.text = pick('E  Get off', 'E  নামুন') + ' · ' + stName(tr.station); return P_ALIGHT; }
       P_INFO.text = pick(`Next station: ${stName(tr.next)} (${Math.ceil(tr.eta)} s)`, `পরবর্তী স্টেশন: ${stName(tr.next)} (${digits(Math.ceil(tr.eta))} সে.)`); return P_INFO;
     }
@@ -1274,13 +1829,19 @@ export async function createMetroAsync({ THREE, scene, M, roads, insideBuilding 
   }
   function update(dt, state) {
     if (state) { if (state.x != null) px = state.x; if (state.z != null) pz = state.z; }
-    clock += Math.min(Math.max(dt || 0, 0), 0.5);
+    const dtc = Math.min(Math.max(dt || 0, 0), 0.5); clock += dtc;
     const day = state && state.day != null ? clamp(state.day, 0, 1) : 1, night = 1 - day;
     matL.emissiveIntensity = night * 1.35; matW.emissiveIntensity = night * 3.2;
     matHead.color.setRGB(0.75 + 0.25 * night, 0.72 + 0.24 * night, 0.62 + 0.2 * night);
-    if (NT && Tc > 0) { stepTrains(); if (rider) updRider(); }
-    // someone stranded on the track deck outside a station: hand main.js a platform spot to put them on
-    if (!rider && state && state.x != null && state.y != null && state.y > 5) return escapeTrack(state.x, state.z, state.y);
+    if (NT && Tc > 0) { stepTrains(dtc); if (rider) updRider(); }
+    if (HAS_STALL) { // the stalled train: dark until someone wakes it from the cab
+      stalledStep(dtc); autoStepped = true;
+      const on = STL.power ? 1 : 0; matWS.emissiveIntensity = night * 3.2 * on;
+      if (on) { matHeadS.color.setRGB(matHead.color.r, matHead.color.g, matHead.color.b); matTailS.color.setRGB(TAIL_ON[0], TAIL_ON[1], TAIL_ON[2]); }
+      else { matHeadS.color.setRGB(0.05, 0.05, 0.045); matTailS.color.setRGB(0.06, 0.012, 0.008); }
+    }
+    // a walker on the track bed in a train's way: hand main.js a safe spot to put them on (platform or cess)
+    if (!rider && state && state.x != null && state.y != null && state.y > 5) return trackGuard(state.x, state.z, state.y);
     return null;
   }
   if (NT && Tc > 0) stepTrains();
@@ -1292,8 +1853,11 @@ export async function createMetroAsync({ THREE, scene, M, roads, insideBuilding 
   stats.atlasDrawn = drawn;
   return {
     setVisibleAround, update, heightAt, collide, prompt, interact, trainAt, escapeTrack,
+    stalled: HAS_STALL ? stalled : stalledStub(), haltTrain,
     riding: () => !!rider, riderPose: () => (rider ? pose : null), cancelRide: () => { rider = null; },
     stations, trains, tiles, stats, skipBuildings: skipB, skipRing, materials: { struct: matS, lit: matL, windows: matW, atlas: tex },
-    debug: { shift, shiftRaw, line0, ST, COLS, RY, CX, CZ, n, Ltot, locate, L, frame, xz, ryAt, stationOfS, EV, Tc: () => Tc, clock: () => clock, setClock: t => { clock = t; }, evalTrain, trackO, crossK, crossM, IM, UPROF, wpos, WPt, sweepCheck: { UPROF, SPROF } },
+    debug: { shift, shiftRaw, line0, ST, COLS, RY, CX, CZ, n, Ltot, locate, L, frame, xz, ryAt, stationOfS, EV, Tc: () => Tc, clock: () => clock, setClock: t => { clock = t; }, evalTrain, trackO, crossK, crossM, IM, UPROF, wpos, WPt, sweepCheck: { UPROF, SPROF },
+      stalled: { SV, STL, CPS, GATES, XS, crossS, SIM, XGM, block: () => block, spanClear, iD1, HOLD_T, S_MID, S_STOP, SEC, MOT, stalledH, stalledCol, TL },
+      track: { svcH, trainCol, trackGuard, inTrackZone, END_OPEN, SVC_IN, GATE_RUN, GATE_W, PSD, PARA_IN, DECK_TOP, LP, HALF_W, HALF_L, CESS_O } },
   };
 }

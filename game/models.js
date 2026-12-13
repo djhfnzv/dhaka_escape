@@ -413,10 +413,12 @@ function markSprite(ch, color) {
   const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: t, depthTest: false, fog: false })); s.scale.set(0.7, 0.7, 1); s.renderOrder = 11; return s;
 }
 // opts: female, skin, shirt, lower, lowerType ('lungi' | 'pants' | 'salwar' | 'saree'), hat ('none' | 'tupi' | 'gamchha' | 'cap' | 'hijab' | 'orna'),
-//       hair, beard, name/role (a floating name tag; omit for the player)
+//       hair, beard (a colour, or 'short' | 'long' with beardColor), top ('jubba': an ankle-length robe in the shirt colour),
+//       name/role (a floating name tag; omit for the player). (The simple stand-in for characters.js's rigged people.)
 export function buildPerson(o) {
-  const female = !!o.female, skin = o.skin ?? 0x8d5a3b, shirt = o.shirt ?? 0x3b6ea5, lower = o.lower ?? 0x2f5d3a, hair = o.hair ?? 0x161210;
-  const lowerType = o.lowerType ?? (female ? 'salwar' : 'lungi');
+  const female = !!o.female, skin = o.skin ?? 0x8d5a3b, shirt = o.shirt ?? 0x3b6ea5, hair = o.hair ?? 0x161210, jubba = o.top === 'jubba';
+  const lower = jubba ? shirt : (o.lower ?? 0x2f5d3a), lowerType = jubba ? 'lungi' : (o.lowerType ?? (female ? 'salwar' : 'lungi'));
+  const beardC = typeof o.beard === 'number' ? o.beard : o.beard && o.beard !== 'none' ? (o.beardColor ?? hair) : null;
   const hat = o.hat ?? (female ? 'orna' : (o.cap ? 'tupi' : 'none'));
   const g = new THREE.Group(), lam = hex => new THREE.MeshLambertMaterial({ color: hex });
   const add = (geo, hex, x, y, z, parent = g) => { const m = new THREE.Mesh(geo, lam(hex)); m.position.set(x, y, z); m.castShadow = true; parent.add(m); return m; };
@@ -439,7 +441,8 @@ export function buildPerson(o) {
   add(new THREE.SphereGeometry(0.13, 14, 10), skin, 0, 1.6, 0);
   for (const s of [-1, 1]) add(new THREE.SphereGeometry(0.022, 6, 6), 0x111111, s * 0.05, 1.63, 0.118); // eyes
   add(new THREE.BoxGeometry(0.07, 0.012, 0.01), 0x5a2a20, 0, 1.55, 0.125); // mouth
-  if (o.beard) add(new THREE.SphereGeometry(0.1, 10, 8, 0, Math.PI * 2, Math.PI * 0.5, Math.PI * 0.5), o.beard, 0, 1.54, 0.05);
+  if (beardC !== null && !female) add(new THREE.SphereGeometry(0.1, 10, 8, 0, Math.PI * 2, Math.PI * 0.5, Math.PI * 0.5), beardC, 0, 1.54, 0.05);
+  if (beardC !== null && !female && o.beard === 'long') add(new THREE.ConeGeometry(0.075, 0.16, 8).rotateX(Math.PI), beardC, 0, 1.43, 0.12);
   if (hat !== 'hijab') {
     add(new THREE.SphereGeometry(0.137, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.5), hair, 0, 1.62, -0.005);
     if (female) add(new THREE.BoxGeometry(0.22, 0.34, 0.06), hair, 0, 1.45, -0.11); // long hair / braid
@@ -454,7 +457,7 @@ export function buildPerson(o) {
   for (const s of [-1, 1]) {
     const pivot = new THREE.Group(); pivot.position.set(s * (female ? 0.24 : 0.27), 1.42, 0); g.add(pivot);
     add(new THREE.CylinderGeometry(0.06, 0.06, 0.24, 8), shirt, 0, -0.1, 0, pivot);
-    add(new THREE.CylinderGeometry(0.048, 0.042, 0.4, 8), skin, 0, -0.38, 0, pivot);
+    add(new THREE.CylinderGeometry(0.048, 0.042, 0.4, 8), jubba || o.sleeves === 'long' ? shirt : skin, 0, -0.38, 0, pivot); // (long sleeves: the forearm in the shirt)
     pivot.rotation.z = s * 0.12; arms.push(pivot);
   }
   g.userData = { arms, legs };

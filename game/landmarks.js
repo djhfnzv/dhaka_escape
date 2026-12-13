@@ -6,10 +6,12 @@
 //     ablution pool and the gate. Inside: the prayer hall (carpet rows facing the qibla, west), mihrab and minbar,
 //     columns, chandeliers, and a gallery on three sides reached by two stairs. The Nishi keep out of it (a safe zone).
 //   The dawn launch at Sadarghat, "MV Bhorer Alo" (Morning Light): a three-deck Buriganga passenger launch moored
-//     beside a floating pontoon. Walk up the gangway; stairs lead to the cabin deck and the roof by the wheelhouse.
-//     Boarding it between 5 and 7 AM ends the story (main.js).
+//     beside a floating pontoon. Walk up the gangway; stairs lead to the cabin deck and the roof, and the wheelhouse
+//     opens off the roof. She sails (L.launch.depart()) down the Buriganga with everyone aboard: the ship's colliders
+//     ride a kinematic body (physics.js addKinematicBoxes), people on deck are carried by L.launch.carry(); the pontoon
+//     and the gangway stay. See docs/integration/launch_voyage.md.
 //
-// API: const L = createLandmarks({ THREE, scene, launchAt: { x, z, a } })
+// API: const L = createLandmarks({ THREE, scene, launchAt: { x, z, a }, inWater })   (inWater optional: exact bank test)
 //   L.skipRing(ring)            true for OSM outlines a landmark replaces (worldstream skipBuilding hook)
 //   L.addColliders(phys, ai)    fixed boxes; the mosque's walls for the AI navmesh
 //   L.update(x, z, R, night)    show what is within R; night 0..1 lights lamps and floodlights
@@ -17,7 +19,11 @@
 //   L.aboard(x, y, z)           true when standing on the launch
 //   L.indoors(x, y, z)          true under a roof (the prayer hall, the launch's main deck): no rain there
 //   L.places                    goto targets: [{ keys, x, z, name: [en, bn] }]
-//   L.launchGate                { x, z }: the foot of the pontoon steps (the story's last waypoint)
+//   L.launchGate                { x, z }: the foot of the pontoon steps (the story's last waypoint; the pontoon stays)
+//   L.launch                    the ship: depart(), update(dt), setEngine(on), steer(-1..1), setSearchlight(on),
+//                               state(), carry(x, y, z), posts { searchlight, engine, stern, wheel }, deckSpot(k),
+//                               toWorld(u, v), toLocal(x, z), snapshot(), applySnapshot(a), reset()
+//   createVoyage, riverPath     the voyage maths alone (no three.js), for tests and tools
 // Coordinates: world metres (x east, z south); local frames are mapped like fuelstations.js: a heading a turns local
 // (u, v) into (x + u cos a + v sin a, z - u sin a + v cos a), which is three.js rotation.y = a and physics addBox(.., a).
 
@@ -136,6 +142,16 @@ function textures(THREE, mk) {
     g.fillStyle = '#8d6c49'; g.fillRect(0, 0, w, h);
     for (let y = 0; y < h; y += 16) { g.fillStyle = y % 32 ? '#7e5f3f' : '#94724e'; g.fillRect(0, y, w, 15); g.fillStyle = '#4e3a26'; g.fillRect(0, y + 15, w, 1); }
   });
+  // the searchlight's pool on the water: a soft round glow (not repeating)
+  T.glow = canvasTex(THREE, mk, 64, 64, (g, w, h) => {
+    const r = g.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, w / 2); r.addColorStop(0, 'rgba(255,255,255,1)'); r.addColorStop(0.55, 'rgba(255,255,255,0.45)'); r.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = r; g.fillRect(0, 0, w, h);
+  }, false);
+  // the wake: foam streaks, bright at the stern (canvas top = uv v 1) and gone by the far end, faded at the sides
+  T.wake = canvasTex(THREE, mk, 64, 256, (g, w, h) => {
+    g.clearRect(0, 0, w, h);
+    for (let i = 0; i < 420; i++) { const x = Math.random() * w, y = Math.random() * h, f = (1 - y / h) ** 1.6 * Math.sin(Math.PI * x / w); g.fillStyle = `rgba(235,245,250,${(0.25 + 0.6 * Math.random()) * f})`; g.fillRect(x, y, 1 + Math.random() * 2, 4 + Math.random() * 14); }
+  }, false);
   T.water = canvasTex(THREE, mk, 64, 64, (g, w, h) => { g.fillStyle = '#3b8fa0'; g.fillRect(0, 0, w, h); g.fillStyle = 'rgba(255,255,255,0.18)'; for (let i = 0; i < 40; i++) g.fillRect(Math.random() * w, Math.random() * h, 8, 1); });
   // sign atlas (not repeating): 0 mosque name, 1 launch name (hull), 2 mihrab, 3 cabin doors, 4 launch name (wheelhouse)
   T.sign = canvasTex(THREE, mk, 1024, 1024, (g) => {
@@ -235,10 +251,18 @@ function buildMosque(B) {
 }
 
 // ================================================================ the launch (local frame: u along the bank, v out into the river)
-// pontoon v 0..9 (deck 0.6), gangway v 9..11, hull v 11..23 and u -30..37 (main deck 1.8, cabin deck 4.9, roof 7.8)
-const LN = { MAIN: 1.8, MID: 4.9, ROOF: 7.8, V0: 11, V1: 23, U0: -30, U1: 30, BOW: 37 };
-function buildLaunch(B) {
-  const { box, stairs, quad, tri } = B, { MAIN, MID, ROOF, V0, V1, U0, U1, BOW } = LN, VC = (V0 + V1) / 2;
+// pontoon v 0..9 (deck 0.6), gangway v 9..11, hull v 11..23 and u -30..37 (main deck 1.8, cabin deck 4.9, roof 7.8).
+// The pontoon and the gangway stay at the ghat (fixed colliders); the ship, from the hull up, sails (createVoyage) with
+// its colliders on a kinematic body. The wheelhouse (u WU0..WU1, v WV0..WV1) is a room level with the roof deck.
+const LN = { MAIN: 1.8, MID: 4.9, ROOF: 7.8, V0: 11, V1: 23, U0: -30, U1: 30, BOW: 37, VC: 17, WU0: 12, WU1: 20, WV0: 13.5, WV1: 20.5 };
+// story posts (local u, y = floor, v): where a player stands to work the searchlight switch (roof deck, beside the
+// wheelhouse door), the engine-room hatch (main deck, aft), the stern rail, and the wheel (inside the wheelhouse)
+const POSTS = { searchlight: [LN.WU0 - 0.9, LN.ROOF, LN.VC + 1.45], engine: [-25.5, LN.MAIN, LN.VC + 1.7], stern: [LN.U0 + 0.8, LN.MAIN, LN.VC], wheel: [LN.WU1 - 2.4, LN.ROOF, LN.VC] };
+const LAMP = { u: LN.WU1 - 0.04, y: LN.ROOF + 3.675, v: LN.VC, tilt: 0.095, len: 130, half: 0.055 }; // the searchlight's lens; beam tilt (rad, down), length, half-angle
+// open spots on the main deck (local u, v) for people put aboard (spawns, NPCs, someone pulled back out of the river)
+const DECK_SPOTS = [[-12, 13.6], [-12, 20.4], [-4, 13.6], [-4, 20.4], [4, 13.6], [4, 20.4], [12, 13.6], [12, 20.4], [20, 13.6], [20, 20.4], [-24, 13.6], [-27, 17]];
+function buildPontoon(B) {
+  const { box, stairs } = B;
   // pontoon: steel float with a plank deck, steps up from the bank, railings
   box(-14, -0.8, 0, 14, 0.6, 9, { all: C.steel, py: 0xffffff }, { py: 'deck', all: 'body' });
   box(-3, 0, -0.9, 3, 0.3, 0, C.steel, { py: 'deck', all: 'body' });
@@ -254,6 +278,9 @@ function buildLaunch(B) {
   // gangway: four steps from the pontoon to the main deck, with handrails
   stairs(-1.5, 9, 0.6, 4, 0.3, 0.5, 3, '+z', C.deck, 'deck');
   for (const u of [-1.65, 1.5]) box(u, 0.9, 9, u + 0.15, 2.4, 11, C.rail, 'body');
+}
+function buildShip(B) {
+  const { box, stairs, quad, tri } = B, { MAIN, MID, ROOF, V0, V1, U0, U1, BOW, VC, WU0, WU1, WV0, WV1 } = LN;
   // hull: dark red below the waterline band, white above with red / blue / green stripes; pointed bow (u 30..37)
   box(U0, -1.6, V0, U1, MAIN, V1, { all: C.hullWhite, py: 0xffffff }, { py: 'deck', all: 'paint' });
   box(U0 - 0.02, -1.6, V0 - 0.02, U1, 0.35, V1 + 0.02, C.hullRed, 'body', { solid: false, skip: 'pyny' });
@@ -287,11 +314,35 @@ function buildLaunch(B) {
   // roof deck over the cabins (reached by stairs at the stern end), the wheelhouse forward, funnel and mast aft
   box(CU0 - 0.4, ROOF - 0.3, DV0 - 1.2, CU1 + 0.4, ROOF, DV1 + 1.2, C.cabin, { py: 'deck', ny: 'lit', all: 'paint' });
   rail(CU0 - 0.4, DV0 - 1.2, CU1 + 0.4, DV0 - 1.08, ROOF); rail(CU0 - 0.4, DV1 + 1.08, CU1 + 0.4, DV1 + 1.2, ROOF);
-  rail(CU1 + 0.28, DV0 - 1.2, CU1 + 0.4, DV1 + 1.2, ROOF); rail(CU0 - 0.4, DV0 - 1.2, CU0 - 0.28, DV0 - 0.05, ROOF); rail(CU0 - 0.4, DV0 + 1.5, CU0 - 0.28, DV1 + 1.2, ROOF); // gap at the stairs
+  rail(CU1 + 0.28, DV0 - 1.2, CU1 + 0.4, WV0, ROOF); rail(CU1 + 0.28, WV1, CU1 + 0.4, DV1 + 1.2, ROOF); // forward: the wheelhouse door
+  rail(CU0 - 0.4, DV0 - 1.2, CU0 - 0.28, DV0 - 0.05, ROOF); rail(CU0 - 0.4, DV0 + 1.5, CU0 - 0.28, DV1 + 1.2, ROOF); // gap at the stairs
   stairs(CU0 - 3.6, DV0, MID, 10, 0.29, 0.31, 1.4, '+x', C.deck, 'deck');
-  box(CU1, MID, DV0 - 1, CU1 + 8, ROOF + 2.6, DV1 + 1, { all: C.hullWhite }, 'paint');                            // wheelhouse
-  box(CU1 + 8, ROOF + 0.2, DV0 - 0.8, CU1 + 8.05, ROOF + 1.8, DV1 + 0.8, C.glass, 'body', { solid: false });
-  box(CU1 - 0.2, ROOF + 2.6, DV0 - 1.3, CU1 + 8.3, ROOF + 2.9, DV1 + 1.3, C.red, 'body');
+  // the wheelhouse: a room level with the roof deck (door aft), open windows, the console and the wheel
+  const WT = 0.15, WH = ROOF + 2.6;
+  box(WU0, MID, WV0, WU1, ROOF, WV1, { all: C.hullWhite, py: 0xffffff }, { py: 'deck', all: 'paint' });          // its base; floor = ROOF
+  B.wall('z', WV0, WV1, WU0, WU0 + WT, ROOF, WH, [{ a: VC - 0.7, b: VC + 0.7, y0: ROOF, y1: ROOF + 2.1 }], C.hullWhite, 'paint', 'lit', '-');
+  B.wall('z', WV0, WV1, WU1 - WT, WU1, ROOF, WH, [{ a: WV0 + 0.8, b: WV1 - 0.8, y0: ROOF + 1.1, y1: ROOF + 2.3 }], C.hullWhite, 'paint', 'lit', '+');
+  B.wall('x', WU0 + WT, WU1 - WT, WV0, WV0 + WT, ROOF, WH, [{ a: WU0 + 1.2, b: WU1 - 1, y0: ROOF + 1.1, y1: ROOF + 2.3 }], C.hullWhite, 'paint', 'lit', '-');
+  B.wall('x', WU0 + WT, WU1 - WT, WV1 - WT, WV1, ROOF, WH, [{ a: WU0 + 1.2, b: WU1 - 1, y0: ROOF + 1.1, y1: ROOF + 2.3 }], C.hullWhite, 'paint', 'lit', '+');
+  box(CU1 - 0.2, ROOF + 2.6, DV0 - 1.3, CU1 + 8.3, ROOF + 2.9, DV1 + 1.3, { all: C.red, ny: C.cabin }, { ny: 'lit', all: 'body' });
+  box(WU1 - 1.3, ROOF, VC - 1.8, WU1 - WT, ROOF + 1.05, VC + 1.8, C.wood, 'body');                               // console
+  box(WU1 - 1.31, ROOF + 0.7, VC - 1.4, WU1 - 1.29, ROOF + 0.95, VC - 0.7, 0x9fe8b8, 'glow', { solid: false }); // dials
+  { // the wheel: a rim of short bars, two spokes and the shaft, in the v-y plane facing aft
+    const wu = WU1 - 1.48, wy = ROOF + 1.45, wr = 0.5;
+    for (let k = 0; k < 16; k++) { const t = k / 16 * 2 * Math.PI, cv = VC + Math.cos(t) * wr, cy = wy + Math.sin(t) * wr; box(wu - 0.04, cy - 0.07, cv - 0.07, wu + 0.04, cy + 0.07, cv + 0.07, C.wood, 'body', { solid: false }); }
+    box(wu - 0.03, wy - wr, VC - 0.03, wu + 0.03, wy + wr, VC + 0.03, C.wood, 'body', { solid: false });
+    box(wu - 0.03, wy - 0.03, VC - wr, wu + 0.03, wy + 0.03, VC + wr, C.wood, 'body', { solid: false });
+    box(wu, wy - 0.05, VC - 0.05, WU1 - 1.3, wy + 0.05, VC + 0.05, C.steel, 'body', { solid: false });
+  }
+  // the searchlight on the wheelhouse roof (its lens is a separate mesh: it switches), its switch box by the door
+  box(LAMP.u - 0.86, ROOF + 2.9, VC - 0.15, LAMP.u - 0.56, ROOF + 3.35, VC + 0.15, C.dark, 'body', { solid: false });
+  box(LAMP.u - 1.16, ROOF + 3.35, VC - 0.38, LAMP.u - 0.02, ROOF + 4.0, VC + 0.38, C.steel, 'body', { solid: false });
+  box(WU0 - 0.12, ROOF + 0.9, VC + 1.2, WU0, ROOF + 1.45, VC + 1.7, C.yellow, 'body', { solid: false });
+  box(WU0 - 0.06, ROOF + 1.45, VC + 1.42, WU0 - 0.02, ROOF + 2.6, VC + 1.48, C.dark, 'body', { solid: false });  // its cable
+  // the engine-room hatch on the main deck, aft, with the fuel cock beside it
+  box(-26.6, MAIN, VC - 1, -24.4, MAIN + 0.05, VC + 1, C.steel, 'body', { solid: false });
+  box(-26.4, MAIN + 0.05, VC - 0.8, -24.6, MAIN + 0.07, VC + 0.8, C.dark, 'body', { solid: false });
+  box(-24.9, MAIN, VC + 1.05, -24.6, MAIN + 0.9, VC + 1.3, C.red, 'body', { solid: false });
   quad('sign', [[CU1 + 8.07, ROOF - 1.6, DV1 + 0.6], [CU1 + 8.07, ROOF - 1.6, DV0 - 0.6], [CU1 + 8.07, ROOF - 0.2, DV0 - 0.6], [CU1 + 8.07, ROOF - 0.2, DV1 + 0.6]], [1, 0, 0], 0xffffff, rectUV(SIGN.wheel));
   box(CU0 + 2, ROOF, VC - 0.9, CU0 + 3.8, ROOF + 4.2, VC + 0.9, C.dark, 'body');                                  // funnel
   box(CU0 + 2, ROOF + 3.2, VC - 0.92, CU0 + 3.8, ROOF + 3.7, VC + 0.92, C.red, 'body', { solid: false });
@@ -304,8 +355,162 @@ function buildLaunch(B) {
   for (let u = U0 + 3; u < U1 - 2; u += 3) for (const v of [V0 - 0.05, V1 - 0.05]) box(u - 0.1, MID + 1.0, v, u + 0.1, MID + 1.15, v + 0.1, 0xfff1c8, 'glow', { solid: false });
 }
 
+// ================================================================ the voyage: MV Bhorer Alo sails down the Buriganga
+// The path of the launch's pivot (local u 0, v VC: the middle of the hull's beam, 30 m from the stern), from the
+// mooring: 50 m straight along the bank, out to the middle of the river, then down the centreline (south-east,
+// downstream, the Barishal route) to 130 m short of the Postogola bridge (a 7 m road deck: lower than the roof).
+const RIVER = { STEP: 20, // generated by game/dev/launch_path.mjs (base.json water): x z pairs, one every STEP m
+  P: [1112.9,4906.3,1130.1,4916.5,1147.3,4926.8,1164.4,4937,1181.3,4947.7,1197.5,4959.5,1212.5,4972.7,1226,4987.4,1237.8,5003.5,1248.1,5020.7,1256.9,5038.7,1264.7,5057.1,1271.9,5075.7,1278.7,5094.5,1285.5,5113.4,1292.6,5132,1300.5,5150.4,1309.3,5168.4,1319.4,5185.6,1331,5201.9,1344.1,5217,1358.5,5230.9,1373.9,5243.7,1389.8,5255.7,1405.7,5267.8,1421.6,5280,1437.5,5292.2,1453.2,5304.5,1468.9,5316.9,1484.4,5329.5,1499.8,5342.2,1515.1,5355.1,1530.3,5368.1,1545.3,5381.3,1560.2,5394.6,1575,5408,1589.7,5421.6,1604.3,5435.3,1618.8,5449.1,1633.1,5463,1647.4,5476.9,1661.7,5491,1675.8,5505.1,1690,5519.2,1704.1,5533.4,1718.2,5547.6,1732.3,5561.7,1746.5,5575.8,1760.6,5590,1774.7,5604.1,1788.8,5618.4,1802.7,5632.7,1816.4,5647.2,1829.9,5661.9,1843.2,5676.8,1856.2,5691.9,1869,5707.2,1881.5,5722.8,1893.8,5738.5,1906.1,5754.3,1918.2,5770.2,1930.4,5786,1942.5,5801.9,1954.6,5817.8,1966.8,5833.7,1978.9,5849.6,1990.9,5865.6,2002.7,5881.6,2014.4,5897.8,2025.9,5914.2,2037.1,5930.7,2048,5947.4,2058.7,5964.2,2069.1,5981.3,2079.1,5998.5,2088.8,6015.9,2098.1,6033.5,2107.1,6051.2,2115.9,6069,2124.6,6086.8,2133.6,6104.3,2142.9,6121.6,2152.9,6138.3,2163.7,6154.4,2175.4,6169.8,2188,6184.6,2201.5,6198.7,2215.5,6212.4,2230,6225.8,2244.7,6239.1,2259.4,6252.5,2274.1,6265.9,2288.7,6279.5,2303.2,6293.2,2317.6,6307,2332,6320.9,2346.4,6334.7,2360.8,6348.5,2375.3,6362.3,2389.8,6376.1,2404.2,6389.9,2418.7,6403.7,2433.1,6417.6,2447.5,6431.5,2461.8,6445.4,2476.2,6459.3,2490.6,6473.2,2505,6487,2519.5,6500.7,2534.1,6514.4,2548.6,6528.1,2563.1,6541.9,2577.4,6555.8,2591.6,6569.8,2605.4,6584.2,2618.9,6598.8,2632.1,6613.7,2644.9,6628.9,2657.3,6644.5,2669.6,6660.1,2681.7,6675.9,2693.9,6691.6,2706.3,6707.1,2719,6722.3,2732.1,6737.1,2745.7,6751.6,2759.6,6765.7,2773.8,6779.6,2788.2,6793.3,2802.8,6806.9,2817.3,6820.6,2831.8,6834.3,2846.3,6848],
+  // room to the banks at each vertex (m), the least over a hull laid along the path there: left (toward local -v, the
+  // city bank at the mooring), right (+v)
+  B: [16,237,16,239,16,242,16,245,15,247,15,250,15,253,18,251,25,247,34,244,48,241,64,236,80,230,94,222,107,214,119,206,125,188,133,164,147,161,151,162,155,161,158,162,160,162,161,163,165,164,167,165,165,166,165,166,165,165,165,164,165,163,164,163,163,162,162,161,161,161,161,160,161,160,161,160,161,160,162,160,163,162,164,162,164,162,164,162,165,165,165,166,166,166,166,167,167,164,166,163,166,160,166,160,164,160,160,160,157,158,154,154,153,150,153,150,153,149,154,149,155,150,156,155,157,164,160,168,165,170,171,171,176,172,172,172,170,172,170,171,170,170,170,169,170,169,171,169,175,169,179,169,181,170,183,171,186,175,190,179,195,182,200,229,204,222,208,215,210,210,213,208,211,207,209,206,208,206,207,205,206,205,206,205,205,205,205,206,204,204,203,203,203,202,202,201,202,201,202,200,202,200,199,200,196,199,195,199,195,199,195,198,195,197,195,196,195,195,196,195,197,195,197,194,196,193,195,192,195,190,193,188,188,186,182,183,176,180,170,176,166,173,164,170,163,167,161,162,158,156,154,148,151,145,148,145,147,145,147,145,147,145,146,146,143,147] };
+
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const wrapPi = a => { a %= 2 * Math.PI; return a > Math.PI ? a - 2 * Math.PI : a < -Math.PI ? a + 2 * Math.PI : a; };
+
+// the path: a Catmull-Rom spline through R.P (uniform STEP; s = metres from the mooring). start = { x, z, tx, tz }
+// snaps the first three (straight) vertices onto the real mooring and its heading, so s = 0 is exactly the moored pose.
+// at(s, out) -> out { x, z, tx, tz (unit tangent), left, right (room to the banks, interpolated) }
+// room(s0, s1, out) -> out { left, right }: the least room over the vertices covering s0..s1 (a hull's length)
+export function riverPath(R = RIVER, start = null) {
+  const P = R.P.slice(), B = R.B, ST = R.STEP, n = P.length / 2, len = (n - 1) * ST;
+  if (start) for (let i = 0; i < 3; i++) { P[2 * i] = start.x + start.tx * ST * i; P[2 * i + 1] = start.z + start.tz * ST * i; }
+  const cx = i => (i < 0 ? 2 * P[0] - P[2] : i >= n ? 2 * P[2 * n - 2] - P[2 * n - 4] : P[2 * i]);
+  const cz = i => (i < 0 ? 2 * P[1] - P[3] : i >= n ? 2 * P[2 * n - 1] - P[2 * n - 3] : P[2 * i + 1]);
+  function at(s, out = {}) {
+    s = clamp(s, 0, len);
+    const i = Math.min(n - 2, Math.floor(s / ST)), t = s / ST - i, t2 = t * t, t3 = t2 * t;
+    const x0 = cx(i - 1), x1 = cx(i), x2 = cx(i + 1), x3 = cx(i + 2), z0 = cz(i - 1), z1 = cz(i), z2 = cz(i + 1), z3 = cz(i + 2);
+    out.x = 0.5 * (2 * x1 + (x2 - x0) * t + (2 * x0 - 5 * x1 + 4 * x2 - x3) * t2 + (3 * x1 - x0 - 3 * x2 + x3) * t3);
+    out.z = 0.5 * (2 * z1 + (z2 - z0) * t + (2 * z0 - 5 * z1 + 4 * z2 - z3) * t2 + (3 * z1 - z0 - 3 * z2 + z3) * t3);
+    const tx = (x2 - x0) + 2 * (2 * x0 - 5 * x1 + 4 * x2 - x3) * t + 3 * (3 * x1 - x0 - 3 * x2 + x3) * t2;
+    const tz = (z2 - z0) + 2 * (2 * z0 - 5 * z1 + 4 * z2 - z3) * t + 3 * (3 * z1 - z0 - 3 * z2 + z3) * t2, l = Math.hypot(tx, tz) || 1;
+    out.tx = tx / l; out.tz = tz / l;
+    out.left = B[2 * i] + (B[2 * i + 2] - B[2 * i]) * t; out.right = B[2 * i + 1] + (B[2 * i + 3] - B[2 * i + 1]) * t;
+    return out;
+  }
+  function room(s0, s1, out = {}) {
+    const i0 = clamp(Math.floor(s0 / ST), 0, n - 1), i1 = clamp(Math.ceil(s1 / ST), 0, n - 1);
+    let l = Infinity, r = Infinity; for (let i = i0; i <= i1; i++) { if (B[2 * i] < l) l = B[2 * i]; if (B[2 * i + 1] < r) r = B[2 * i + 1]; }
+    out.left = l; out.right = r; return out;
+  }
+  return { len, n, STEP: ST, at, room, P, B };
+}
+
+// the voyage controller (no three.js, no physics: landmarks.js applies its pose to the meshes and the colliders).
+// The pose is the launch frame's origin (local u 0, v 0) and heading a, as in launchAt; s runs along the path, off is
+// the pivot's sideways offset from it (+ = toward local +v, starboard), yaw the heading's offset from the path's.
+//   v.depart() / v.setEngine(on, { side, drift }) / v.steer(-1..1, + = to port, like A) / v.setCruise(m/s)
+//   v.update(dt) -> pose    v.carry(x, y, z, out) -> { dx, dy, dz, dyaw }: how this frame's update moved a deck point
+//   v.state() -> { departed, moving, engine, speed, s, length, progress, drift, driftSide, bankDist, atBank, arrived,
+//                  off, x, z, a }      (x, z = the pivot; a = heading)
+//   v.snapshot() / v.applySnapshot(arr) for co-op (host sends, clients apply and keep calling update), v.reset()
+// inWater(x, z) (optional, main.js has one) adds an exact footprint test on top of the path's bank widths.
+export const VOYAGE = { CRUISE: 4.5, ACCEL: 0.22, DRAG_TAU: 14, CURRENT: 0.35, DRIFT: 1.4, STEER: 2.2, CENTRE: 0.05,
+  YAW_MAX: 0.45, CLEAR: 2.5, BRAKE: 0.12, HULL: { u0: -30, u1: 37, hw: 6 } };
+export function createVoyage({ x, z, a, river = RIVER, inWater = null, VC = LN.VC, K = VOYAGE } = {}) {
+  const c0 = Math.cos(a), s0 = Math.sin(a), H = K.HULL;
+  const path = riverPath(river, { x: x + VC * s0, z: z + VC * c0, tx: c0, tz: -s0 });
+  const st = { departed: false, engine: false, s: 0, spd: 0, off: 0, vOff: 0, yaw: 0, steer: 0, driftSide: 0, drift: K.DRIFT, cruise: K.CRUISE, atBank: 0, arrived: false, bankDist: 0 };
+  const pose = { x, z, a }, prev = { x, z, a }, pv = {}, rm = {}, ST = {}, CR = { dx: 0, dy: 0, dz: 0, dyaw: 0 };
+  function poseAt(s, off, yaw, out) {
+    path.at(s, pv);
+    const pa = Math.atan2(-pv.tz, pv.tx) + yaw, px = pv.x - pv.tz * off, pz = pv.z + pv.tx * off;
+    out.a = pa; out.x = px - VC * Math.sin(pa); out.z = pz - VC * Math.cos(pa); return out;
+  }
+  // the hull's outline (with 1 m to spare) in water, for the exact test
+  const FOOT = []; for (let u = H.u0 - 1; u <= H.u1 + 1; u += (H.u1 - H.u0 + 2) / 6) for (const v of [-H.hw - 1, 0, H.hw + 1]) FOOT.push([u, VC + v]);
+  const tmp = { x: 0, z: 0, a: 0 };
+  function wet(p) {
+    if (!inWater) return true;
+    const c = Math.cos(p.a), s = Math.sin(p.a);
+    for (const [u, v] of FOOT) if (!inWater(p.x + u * c + v * s, p.z - u * s + v * c)) return false;
+    return true;
+  }
+  // how far the hull may move sideways at s (bank widths over its length, its half-beam and swing)
+  function limits(s, yaw) {
+    path.room(s + H.u0 - 2, s + H.u1 + 2, rm);
+    const e = H.hw * Math.cos(yaw) + Math.max(-H.u0, H.u1) * Math.abs(Math.sin(yaw)) + K.CLEAR;
+    return [-(rm.left - e), rm.right - e];
+  }
+  function update(dt) {
+    prev.x = pose.x; prev.z = pose.z; prev.a = pose.a;
+    if (!st.departed || !(dt > 0)) return pose;
+    dt = Math.min(dt, 0.1);
+    const k = tau => 1 - Math.exp(-dt / tau);
+    // forward: the engine pushes her up to cruise; without it she slows to the current; she brakes for the end
+    let target = st.engine ? st.cruise : K.CURRENT;
+    target = Math.min(target, Math.sqrt(2 * K.BRAKE * Math.max(0, path.len - st.s - 0.5)));
+    if (st.engine && st.spd < target) st.spd = Math.min(target, st.spd + K.ACCEL * dt);
+    else st.spd += (target - st.spd) * k(st.engine ? 4 : K.DRAG_TAU);
+    // sideways: under power she holds the middle (or goes where the wheel says); without it she drifts to a bank,
+    // and the wheel (rudder in the current, arcade) beats the drift
+    const steering = Math.abs(st.steer) > 0.05;
+    const vt = st.engine ? (steering ? -st.steer * K.STEER : clamp(-st.off * K.CENTRE, -1.2, 1.2)) : st.driftSide * st.drift - st.steer * K.STEER;
+    st.vOff += (vt - st.vOff) * k(3);
+    // the bow points where she goes
+    const yt = clamp(-Math.atan2(st.vOff, Math.max(1.5, st.spd)) * 0.9, -K.YAW_MAX, K.YAW_MAX);
+    st.yaw += (yt - st.yaw) * k(2.5);
+    // move, keeping clear of the banks
+    const s1 = Math.min(path.len, st.s + st.spd * dt);
+    let off1 = st.off + st.vOff * dt;
+    const [lo, hi] = limits(s1, st.yaw);
+    st.atBank = 0;
+    if (lo > hi) off1 = (lo + hi) / 2;
+    else if (off1 <= lo) { off1 = lo; st.atBank = -1; if (st.vOff < 0) st.vOff = 0; }
+    else if (off1 >= hi) { off1 = hi; st.atBank = 1; if (st.vOff > 0) st.vOff = 0; }
+    if (inWater && (lo > hi || Math.min(off1 - lo, hi - off1) < 25) && !wet(poseAt(s1, off1, st.yaw, tmp))) { // near a bank, the exact test: drop the sideways part, then the step
+      st.atBank = Math.sign(off1 - st.off) || st.atBank || 1; st.vOff = 0;
+      if (wet(poseAt(s1, st.off, st.yaw, tmp))) off1 = st.off;
+      else { off1 = st.off - Math.sign(st.off) * 0.5; st.spd *= 0.5; }
+    }
+    st.s = s1; st.off = off1;
+    st.bankDist = Math.max(0, (st.driftSide < 0 ? off1 - lo : st.driftSide > 0 ? hi - off1 : Math.min(off1 - lo, hi - off1))) + K.CLEAR;
+    if (st.s >= path.len - 0.01) { st.s = path.len; if (st.spd < 0.3) { st.spd = 0; st.arrived = true; } }
+    return poseAt(st.s, st.off, st.yaw, pose);
+  }
+  function carry(x, y, z, out = CR) {
+    const dx = x - prev.x, dz = z - prev.z, c = Math.cos(prev.a), s = Math.sin(prev.a), u = dx * c - dz * s, v = dx * s + dz * c;
+    const c1 = Math.cos(pose.a), s1 = Math.sin(pose.a);
+    out.dx = pose.x + u * c1 + v * s1 - x; out.dz = pose.z - u * s1 + v * c1 - z; out.dy = 0; out.dyaw = wrapPi(pose.a - prev.a);
+    return out;
+  }
+  function setEngine(on, { side = 0, drift = K.DRIFT } = {}) {
+    on = !!on; if (on === st.engine) return; st.engine = on;
+    if (!on) { // she drifts to the nearer bank (or the one asked for)
+      path.at(st.s, pv);
+      st.driftSide = side ? Math.sign(side) : st.off < -2 ? -1 : st.off > 2 ? 1 : pv.left <= pv.right ? -1 : 1;
+      st.drift = drift;
+    }
+  }
+  function state() {
+    path.at(st.s, pv);
+    ST.departed = st.departed; ST.moving = st.departed && (st.spd > 0.05 || Math.abs(st.vOff) > 0.05); ST.engine = st.engine;
+    ST.speed = st.spd; ST.s = st.s; ST.length = path.len; ST.progress = st.s / path.len; ST.off = st.off;
+    ST.drift = st.engine ? 0 : st.vOff * st.driftSide; ST.driftSide = st.engine ? 0 : st.driftSide; ST.bankDist = st.bankDist;
+    ST.atBank = st.atBank; ST.arrived = st.arrived; ST.steer = st.steer;
+    ST.x = pv.x - pv.tz * st.off; ST.z = pv.z + pv.tx * st.off; ST.a = pose.a;
+    return ST;
+  }
+  const FIELDS = ['s', 'spd', 'off', 'vOff', 'yaw', 'steer', 'driftSide', 'drift', 'cruise'];
+  function snapshot() { return [st.departed ? 1 : 0, st.engine ? 1 : 0, ...FIELDS.map(f => +st[f].toFixed(3))]; }
+  function applySnapshot(arr) {
+    if (!Array.isArray(arr) || arr.length < 2 + FIELDS.length) return;
+    st.departed = !!arr[0]; st.engine = !!arr[1]; FIELDS.forEach((f, i) => { const v = +arr[2 + i]; if (Number.isFinite(v)) st[f] = v; });
+    st.s = clamp(st.s, 0, path.len); st.arrived = false;
+  }
+  function reset() { Object.assign(st, { departed: false, engine: false, s: 0, spd: 0, off: 0, vOff: 0, yaw: 0, steer: 0, driftSide: 0, atBank: 0, arrived: false }); poseAt(0, 0, 0, pose); prev.x = pose.x; prev.z = pose.z; prev.a = pose.a; return pose; }
+  return {
+    path, pose, prev, update, carry, setEngine, state, snapshot, applySnapshot, reset, wet,
+    depart() { if (st.departed) return; st.departed = true; st.engine = true; st.arrived = false; },
+    steer(x) { st.steer = clamp(+x || 0, -1, 1); },
+    setCruise(v) { st.cruise = clamp(+v || 0, 0, 8); },
+    get departed() { return st.departed; },
+  };
+}
+
 // ================================================================ the module
-export function createLandmarks({ THREE, scene, launchAt, createCanvas = () => document.createElement('canvas') }) {
+export function createLandmarks({ THREE, scene, launchAt, createCanvas = () => document.createElement('canvas'), inWater = null }) {
   const T = textures(THREE, createCanvas);
   const mats = {
     body: new THREE.MeshLambertMaterial({ vertexColors: true }),
@@ -332,14 +537,102 @@ export function createLandmarks({ THREE, scene, launchAt, createCanvas = () => d
   };
   const mosque = make(buildMosque, null, 'baitul-mukarram');
   mosque.cx = (MQ.X0 + MQ.X1) / 2 - 4; mosque.cz = MQ.ZC;
-  let launch = null;
-  if (launchAt) {
+  let launch = null, pontoon = null, nightK = 0;
+  if (launchAt) launch = makeLaunch();
+
+  // ---------------------------------------------------------------- the launch: pontoon (fixed) + ship (sails)
+  function makeLaunch() {
     const { x, z, a } = launchAt, c = Math.cos(a), s = Math.sin(a);
     const m = new THREE.Matrix4().makeRotationY(a).setPosition(x, 0, z);
-    launch = make(buildLaunch, m, 'launch');
-    launch.W = (u, v) => ({ x: x + u * c + v * s, z: z - u * s + v * c });
-    launch.L = (wx, wz) => { const dx = wx - x, dz = wz - z; return { u: dx * c - dz * s, v: dx * s + dz * c }; };
-    launch.a = a;
+    pontoon = make(buildPontoon, m, 'launch-pontoon');
+    pontoon.W = (u, v) => ({ x: x + u * c + v * s, z: z - u * s + v * c });
+    const ship = make(buildShip, m, 'launch');
+    const V = createVoyage({ x, z, a, inWater });
+    const { MAIN, V0 } = LN, add = (geo, mat, name) => { const o = new THREE.Mesh(geo, mat); o.name = name; o.castShadow = false; ship.g.add(o); return o; };
+    // the gate across the gangway gap in the side rail: closed (drawn, solid) once she sails
+    const GATE = [0, MAIN + 0.5, V0 + 0.06, 1.6, 0.5, 0.06];
+    const GB = builder(THREE); GB.box(-1.6, MAIN, V0, 1.6, MAIN + 1.0, V0 + 0.12, C.rail, 'paint', { solid: false });
+    for (const u of [-1.5, -0.5, 0.5, 1.5]) GB.box(u - 0.04, MAIN, V0 - 0.02, u + 0.04, MAIN + 1.0, V0 + 0.14, C.yellow, 'paint', { solid: false });
+    const gate = add(GB.geometries().paint, mats.paint, 'launch-gate'); gate.visible = false;
+    // searchlight: the lens (bright when on), an additive beam fading along its length, the pool where it meets the
+    // water, and one SpotLight added to the scene now (never removed: the scene's light count stays fixed)
+    const lensMat = new THREE.MeshBasicMaterial({ color: 0x3a3f44 });
+    add(new THREE.BoxGeometry(0.06, 0.56, 0.6).translate(LAMP.u, LAMP.y, LAMP.v), lensMat, 'launch-lens');
+    const R0 = LAMP.len * Math.tan(LAMP.half), beamGeo = new THREE.ConeGeometry(R0, LAMP.len, 24, 8, true);
+    beamGeo.translate(0, -LAMP.len / 2, 0).rotateZ(Math.PI / 2).rotateZ(-LAMP.tilt);
+    { const p = beamGeo.attributes.position, col = new Float32Array(p.count * 3);
+      for (let i = 0; i < p.count; i++) { const f = Math.pow(Math.max(0, 1 - Math.hypot(p.getX(i), p.getY(i), p.getZ(i)) / LAMP.len), 1.4); col[3 * i] = col[3 * i + 1] = col[3 * i + 2] = f; }
+      beamGeo.setAttribute('color', new THREE.BufferAttribute(col, 3)); }
+    beamGeo.translate(LAMP.u, LAMP.y, LAMP.v);
+    const glowOpts = { transparent: true, blending: THREE.AdditiveBlending, depthWrite: false };
+    const beamMat = new THREE.MeshBasicMaterial({ color: 0xfff2d6, vertexColors: true, opacity: 0.1, side: THREE.DoubleSide, ...glowOpts });
+    const beam = add(beamGeo, beamMat, 'launch-beam'); beam.visible = false; beam.renderOrder = 2;
+    const D = (LAMP.y - 0.1) / Math.tan(LAMP.tilt), rP = D * Math.tan(LAMP.half);
+    const poolMat = new THREE.MeshBasicMaterial({ color: 0xfff2d6, map: T.glow, opacity: 0.3, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4, ...glowOpts });
+    const pool = add(new THREE.CircleGeometry(1, 32).rotateX(-Math.PI / 2).scale(rP * 2.4, 1, rP).translate(LAMP.u + D, 0.1, LAMP.v), poolMat, 'launch-pool'); pool.visible = false;
+    const spot = new THREE.SpotLight(0xf2f6ff, 0, 180, LAMP.half * 2.2, 0.5, 1); spot.name = 'launch-searchlight'; spot.castShadow = false;
+    scene.add(spot, spot.target);
+    // the wake behind the stern (fades in with speed)
+    const wakeGeo = new THREE.BufferGeometry(), WY = 0.08, wu0 = LN.U0 + 1, wu1 = LN.U0 - 70;
+    wakeGeo.setAttribute('position', new THREE.Float32BufferAttribute([wu0, WY, LN.VC - 5, wu0, WY, LN.VC + 5, wu1, WY, LN.VC + 17, wu1, WY, LN.VC - 17], 3));
+    wakeGeo.setAttribute('uv', new THREE.Float32BufferAttribute([0, 1, 1, 1, 1, 0, 0, 0], 2)); wakeGeo.setIndex([0, 2, 1, 0, 3, 2]);
+    const wakeMat = new THREE.MeshBasicMaterial({ map: T.wake, opacity: 0, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3, side: THREE.DoubleSide, ...glowOpts });
+    const wake = add(wakeGeo, wakeMat, 'launch-wake'); wake.visible = false;
+
+    let phys = null, lightOn = false;
+    const W = (u, v, out = {}) => { const p = V.pose, c1 = Math.cos(p.a), s1 = Math.sin(p.a); out.x = p.x + u * c1 + v * s1; out.z = p.z - u * s1 + v * c1; return out; };
+    const Lc = (wx, wz, out = {}) => { const p = V.pose, dx = wx - p.x, dz = wz - p.z, c1 = Math.cos(p.a), s1 = Math.sin(p.a); out.u = dx * c1 - dz * s1; out.v = dx * s1 + dz * c1; return out; };
+    const posts = {}; for (const k of Object.keys(POSTS)) posts[k] = { x: 0, y: 0, z: 0, u: POSTS[k][0], v: POSTS[k][2], a: 0, name: k };
+    const lamp = { x: 0, y: LAMP.y, z: 0 }, _w = {};
+    function refreshLight() {
+      spot.intensity = lightOn && ship.g.visible ? 260 * (0.25 + 0.75 * nightK) : 0;
+      beamMat.opacity = 0.035 + 0.13 * nightK; poolMat.opacity = 0.06 + 0.3 * nightK;
+    }
+    function applyPose() {
+      const p = V.pose;
+      ship.g.matrix.makeRotationY(p.a).setPosition(p.x, 0, p.z); ship.g.matrixWorldNeedsUpdate = true;
+      if (phys) { phys.setKinematicPose('launch', p.x, 0, p.z, p.a); phys.setKinematicPose('launch-gate', p.x, 0, p.z, p.a); }
+      for (const k in POSTS) { const q = POSTS[k], o = posts[k]; W(q[0], q[2], o); o.y = q[1]; o.a = p.a; }
+      W(LAMP.u, LAMP.v, lamp); spot.position.set(lamp.x, LAMP.y, lamp.z);
+      W(LAMP.u + D, LAMP.v, _w); spot.target.position.set(_w.x, 0, _w.z); spot.target.updateMatrixWorld();
+    }
+    function setGate(on) { gate.visible = on; if (phys && phys.setKinematicEnabled) phys.setKinematicEnabled('launch-gate', on); }
+    function setSearchlight(on) { lightOn = !!on; beam.visible = pool.visible = lightOn; lensMat.color.setHex(lightOn ? 0xfffbe8 : 0x3a3f44); refreshLight(); }
+    applyPose();
+    const api = {
+      g: ship.g, pontoon: pontoon.g, solids: ship.solids, voyage: V, posts, lamp, W, L: Lc,
+      get a() { return V.pose.a; },
+      toWorld: (u, v, out) => W(u, v, out), toLocal: (x2, z2, out) => Lc(x2, z2, out),
+      /** Cast off: the gate closes, the engine starts, the searchlight comes on (light: false keeps it off). */
+      depart({ light = true } = {}) { if (V.departed) return; V.depart(); setGate(true); if (light) setSearchlight(true); },
+      /** Advance the voyage and move the ship (meshes, colliders, posts, searchlight). Call before phys.step. */
+      update(dt) {
+        V.update(dt);
+        if (!V.departed) return V.pose;
+        applyPose();
+        const sp = V.state().speed; wake.visible = sp > 0.2; wakeMat.opacity = 0.5 * Math.min(1, sp / 3);
+        return V.pose;
+      },
+      setEngine: (on, o) => V.setEngine(on, o), steer: v => V.steer(v), setCruise: v => V.setCruise(v), state: () => V.state(),
+      carry: (x2, y2, z2, out) => V.carry(x2, y2, z2, out),
+      setSearchlight, get searchlight() { return lightOn; },
+      /** The k-th open spot on the main deck, in world coordinates (spawns, NPCs, someone pulled out of the river). */
+      deckSpot(k = 0, out = {}) { const d = DECK_SPOTS[((k % DECK_SPOTS.length) + DECK_SPOTS.length) % DECK_SPOTS.length]; W(d[0], d[1], out); out.y = LN.MAIN; return out; },
+      deckSpots: DECK_SPOTS.length,
+      snapshot: () => [...V.snapshot(), lightOn ? 1 : 0],
+      applySnapshot(arr) { if (!Array.isArray(arr)) return; V.applySnapshot(arr); setGate(V.departed); if (arr.length > 11) setSearchlight(!!arr[11]); },
+      /** Back to the mooring (a new game, a load before the river). */
+      reset() { V.reset(); applyPose(); setGate(false); setSearchlight(false); wake.visible = false; },
+      _attach(p) { // addColliders: the ship's boxes as one moving set (physics.js addKinematicBoxes; without it: fixed boxes)
+        const p0 = V.pose, list = ship.solids.map(b => [(b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2, (b[3] - b[0]) / 2, (b[4] - b[1]) / 2, (b[5] - b[2]) / 2]);
+        if (p.addKinematicBoxes) {
+          phys = p; p.addKinematicBoxes('launch', list, { x: p0.x, y: 0, z: p0.z, a: p0.a }); p.addKinematicBoxes('launch-gate', [GATE], { x: p0.x, y: 0, z: p0.z, a: p0.a });
+          p.setKinematicEnabled('launch-gate', V.departed);
+        } else list.forEach((b, k) => { const w = W(b[0], b[2]); p.addBox('launchship' + k, w.x, b[1], w.z, b[3], b[4], b[5], p0.a); });
+      },
+      _light: refreshLight,
+    };
+    return api;
   }
 
   // the OSM outline the mosque replaces (and anything else whose centre falls inside the plinth)
@@ -349,12 +642,19 @@ export function createLandmarks({ THREE, scene, launchAt, createCanvas = () => d
   }
   function addColliders(phys, ai) {
     mosque.solids.forEach((b, k) => phys.addBox('mosque' + k, (b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2, (b[3] - b[0]) / 2, (b[4] - b[1]) / 2, (b[5] - b[2]) / 2, 0));
-    if (launch) launch.solids.forEach((b, k) => { const w = launch.W((b[0] + b[3]) / 2, (b[2] + b[5]) / 2); phys.addBox('launch' + k, w.x, (b[1] + b[4]) / 2, w.z, (b[3] - b[0]) / 2, (b[4] - b[1]) / 2, (b[5] - b[2]) / 2, launch.a); });
+    if (launch) {
+      pontoon.solids.forEach((b, k) => { const w = pontoon.W((b[0] + b[3]) / 2, (b[2] + b[5]) / 2); phys.addBox('launch' + k, w.x, (b[1] + b[4]) / 2, w.z, (b[3] - b[0]) / 2, (b[4] - b[1]) / 2, (b[5] - b[2]) / 2, launchAt.a); });
+      launch._attach(phys);
+    }
     if (ai) ai.addBuildingTile('mosque', [{ ring: new Float32Array([1436.2, 2250.8, MQ.X0, 2250.8, MQ.X0, MQ.Z0, MQ.X1, MQ.Z0, MQ.X1, MQ.Z1, MQ.X0, MQ.Z1, MQ.X0, 2287.5, 1436.2, 2287.5]), h: 31 }]);
   }
   function update(x, z, R, night) {
     mosque.g.visible = Math.hypot(mosque.cx - x, mosque.cz - z) < R + 120;
-    if (launch) { const w = launch.W(0, 17); launch.g.visible = Math.hypot(w.x - x, w.z - z) < R + 80; }
+    if (launch) {
+      const w = launch.W(0, LN.VC), p = pontoon.W(0, 4.5);
+      launch.g.visible = Math.hypot(w.x - x, w.z - z) < R + 80; pontoon.g.visible = Math.hypot(p.x - x, p.z - z) < R + 40;
+      nightK = night; launch._light();
+    }
     mats.facade.emissiveIntensity = 0.1 + 0.3 * night; mats.flood.emissiveIntensity = 0.22 * night; // floodlit at night
     mats.inner.emissiveIntensity = 0.22 + 0.25 * night; mats.carpet.emissiveIntensity = 0.2 + 0.2 * night;
     mats.sign.emissiveIntensity = 0.2 + 0.7 * night;
@@ -363,17 +663,22 @@ export function createLandmarks({ THREE, scene, launchAt, createCanvas = () => d
   function indoors(x, y, z) {
     if (x > MQ.X0 && x < MQ.X1 && z > MQ.Z0 && z < MQ.Z1 && y > MQ.FL - 0.5 && y < MQ.CEIL) return true;
     if (!launch) return false;
-    const { u, v } = launch.L(x, z);
+    const { u, v } = launch.L(x, z, _uv);
+    if (y > LN.ROOF - 0.3 && y < LN.ROOF + 2.5 && u > LN.WU0 && u < LN.WU1 && v > LN.WV0 && v < LN.WV1) return true; // the wheelhouse
     return y > LN.MAIN - 0.3 && y < LN.MID - 0.4 && v > LN.V0 && v < LN.V1 && u > LN.U0 + 2 && u < LN.U1 - 2;
   }
+  // on the launch (any deck), wherever she is: the moving frame
   function aboard(x, y, z) {
     if (!launch) return false;
-    const { u, v } = launch.L(x, z);
-    return y > LN.MAIN - 0.3 && v > LN.V0 - 0.2 && v < LN.V1 + 0.2 && u > LN.U0 - 0.2 && u < LN.BOW;
+    const { u, v } = launch.L(x, z, _uv);
+    return y > LN.MAIN - 0.3 && y < LN.ROOF + 6 && v > LN.V0 - 0.2 && v < LN.V1 + 0.2 && u > LN.U0 - 0.2 && u < LN.BOW;
   }
+  const _uv = { u: 0, v: 0 };
   const places = [{ keys: ['baitul mukarram', 'baitul mokarram', 'national mosque', 'mosque', 'বায়তুল মোকাররম', 'মসজিদ'], x: 1550, z: MQ.ZC, name: ['Baitul Mukarram National Mosque', 'বায়তুল মোকাররম জাতীয় মসজিদ'] }];
   let launchGate = null;
-  if (launch) { launchGate = launch.W(0, -3); places.push({ keys: ['launch', 'ship', 'boat', 'লঞ্চ', 'ভোরের আলো'], x: launchGate.x, z: launchGate.z, name: ['the launch, MV Bhorer Alo', 'লঞ্চ, এমভি ভোরের আলো'] }); }
-  const safe = [{ x: 1494, z: MQ.ZC, r: 34 }];
-  return { skipRing, addColliders, update, aboard, indoors, places, launchGate, safe, mosque, launch, debug: { MQ, LN } };
+  if (launch) { launchGate = pontoon.W(0, -3); places.push({ keys: ['launch', 'ship', 'boat', 'লঞ্চ', 'ভোরের আলো'], x: launchGate.x, z: launchGate.z, name: ['the launch, MV Bhorer Alo', 'লঞ্চ, এমভি ভোরের আলো'] }); }
+  // the Nishi never set foot in the mosque compound (the whole plinth: prayer hall, wing, verandas, courtyard and gate,
+  // x 1436..1543, z 2226..2309): a 3 x 2 grid of no-go circles that covers every corner; at night they wait outside it
+  const safe = [1454, 1489, 1525].flatMap(x => [2246, 2289].map(z => ({ x, z, r: 30 })));
+  return { skipRing, addColliders, update, aboard, indoors, places, launchGate, safe, mosque, launch, debug: { MQ, LN, POSTS, LAMP, RIVER } };
 }

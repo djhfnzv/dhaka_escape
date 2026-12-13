@@ -1,6 +1,6 @@
-// netui.js: the co-op screens for Nishi, built in the DOM and styled like the game's panels (index.html variables
-// --night --gold --pink --teal; Baloo Da 2 titles, Hind Siliguri text). Every player-supplied string (names, chat) goes
-// in with textContent only.
+// netui.js: the co-op screens for Nishi, built in the DOM and styled like the game's panels (index.html, UI v2: its
+// variables --gold --fg --surf-*, its keyframes fadeIn popIn riseIn; Baloo Da 2 titles, Hind Siliguri text). Every
+// player-supplied string (names, chat) goes in with textContent only.
 //   lobby on the start screen (Single player / Host co-op / Join with a code, name, status), a status strip in the
 //   character creator, and a room box in the pause panel (code, Copy, players with mute buttons, voice, open mic, leave)
 //   chat: Enter opens the box, Enter sends, Esc cancels; 1-5 in an empty box send a quick phrase; the log fades in 20 s
@@ -9,55 +9,66 @@ import { pick, digits } from './i18n.js';
 
 const CSS = `
 .mp[hidden],.mp [hidden]{display:none!important}
-.mp{margin:16px 0 4px;padding:14px 16px;border-radius:16px;background:#ffffff0d;border:2px solid #fff2}
-.mp h3{margin:0 0 8px;font:800 20px/1.2 "Baloo Da 2",sans-serif;color:var(--gold)}
-.mp-modes{display:flex;flex-wrap:wrap;gap:6px}
-.mp-modes button,.mp-row button,.mp-room button,.mp-voice button{font:600 15px "Hind Siliguri",sans-serif;min-height:40px;padding:4px 14px;background:#fff1;box-shadow:none;border:2px solid #fff3}
-.mp-modes button[aria-pressed=true]{background:var(--pink);border-color:var(--gold)}
-.mp-row{display:flex;flex-wrap:wrap;gap:8px;align-items:end;margin-top:10px}
-.mp-row label{display:grid;gap:2px;font:600 14px "Baloo Da 2",sans-serif;color:var(--gold)}
-.mp input{font:16px "Hind Siliguri",sans-serif;padding:8px 12px;border-radius:10px;border:2px solid #fff4;background:#fff1;color:var(--ink);min-height:42px}
-.mp input:focus-visible{outline:3px solid var(--gold)}
-.mp input.mp-code{width:7.5em;text-transform:uppercase;letter-spacing:.18em;font:800 20px "Baloo Da 2",sans-serif}
-.mp .mp-next{background:var(--teal);box-shadow:0 3px 0 #0d6e69;border:0;font:800 18px "Baloo Da 2",sans-serif}
-.mp-status{margin:8px 0 0;font-size:14px;min-height:1.4em;color:#f6c96b}
-.mp-status.err{color:#ff9a9a}.mp-status.ok{color:#7fe0d8}
+.mp{margin:18px 0 4px;padding:14px 16px;border-radius:16px;background:rgba(255,255,255,.04);animation:fadeIn .25s ease-out}
+.mp h3{margin:0 0 10px;font:600 13px/1.3 "Hind Siliguri",sans-serif;color:var(--fg-3,#fff9);letter-spacing:.04em;text-transform:uppercase}
+.mp-modes{display:inline-flex;flex-wrap:wrap;gap:2px;padding:3px;border-radius:12px;background:rgba(255,255,255,.06)}
+.mp button{font:500 14px/1.2 "Hind Siliguri",sans-serif;min-height:38px;padding:4px 14px;color:var(--fg,#fff);background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);border-radius:10px}
+.mp button:hover{background:rgba(255,255,255,.12)}
+.mp-modes button{background:transparent;border-color:transparent;border-radius:9px;min-height:34px}
+.mp-modes button[aria-pressed=true]{background:var(--gold);color:#17140c;font-weight:600}
+.mp-row{display:flex;flex-wrap:wrap;gap:8px;align-items:end;margin-top:12px}
+.mp-row label{display:grid;gap:3px;font:500 12px "Hind Siliguri",sans-serif;color:var(--fg-3,#fff9)}
+.mp input{font:500 16px "Hind Siliguri",sans-serif;padding:7px 12px;border-radius:10px;border:1px solid rgba(255,255,255,.2);background:rgba(255,255,255,.05);color:var(--fg,#fff);min-height:40px;transition:border-color .15s}
+.mp input:focus-visible{outline:none;border-color:var(--gold)}
+.mp input.mp-code{width:7.2em;text-transform:uppercase;letter-spacing:.18em;font:700 19px "Baloo Da 2",sans-serif}
+.mp .mp-next{background:var(--gold);color:#17140c;border:0;font:600 16px "Baloo Da 2",sans-serif;min-height:40px;padding:4px 18px}
+.mp .mp-next:hover{background:#ffc75a}
+.mp-status{margin:8px 0 0!important;font-size:13px;min-height:1.4em;color:var(--gold-2,#ffd27a)!important}
+.mp-status:empty{min-height:0}
+.mp-status.err{color:#ff9d9d!important}.mp-status.ok{color:#8fe3c8!important}
 .mp-room{margin-top:10px;display:grid;gap:8px}
-.mp-code-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.mp-code-row b{font:800 30px/1 "Baloo Da 2",sans-serif;letter-spacing:.14em;color:var(--gold);background:#0004;border:2px dashed var(--gold);border-radius:10px;padding:6px 12px}
-.mp-players{list-style:none;margin:0;padding:0;display:grid;gap:4px}
-.mp-players li{display:flex;align-items:center;gap:8px;background:#0003;border-radius:10px;padding:4px 10px;min-height:40px}
-.mp-players .nm{flex:1;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.mp-players .tag{font:600 12px "Baloo Da 2",sans-serif;background:var(--teal);color:#fff;border-radius:6px;padding:0 6px}
-.mp-players .tag.h{background:var(--gold);color:var(--night)}
-.mp-players .dot{width:12px;height:12px;border-radius:50%;background:#fff2;flex:none;transition:background .1s,box-shadow .1s}
-.mp-players .dot.on{background:#7CFC9A;box-shadow:0 0 0 3px #7CFC9A55}
-.mp-players button{min-height:32px;padding:0 10px;font-size:13px}
-.mp-players button[aria-pressed=true]{background:#c0102a;border-color:#ff8a8a}
+.mp-code-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:13px;color:var(--fg-3,#fff9)}
+.mp-code-row b{font:700 28px/1 "Baloo Da 2",sans-serif;letter-spacing:.16em;color:var(--gold);padding:6px 4px 4px}
+.mp-players{list-style:none;margin:0;padding:0;display:grid;gap:2px}
+.mp-players li{display:flex;align-items:center;gap:10px;border-radius:10px;padding:3px 8px;min-height:38px;animation:fadeIn .2s ease-out}
+.mp-players li:nth-child(odd){background:rgba(255,255,255,.035)}
+.mp-players .nm{flex:1;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mp-players .tag{font:500 11px/1.6 "Hind Siliguri",sans-serif;color:var(--fg-2,#fffc);background:rgba(255,255,255,.08);border-radius:999px;padding:0 8px}
+.mp-players .tag.h{background:var(--gold-a,#f6b93b29);color:var(--gold)}
+.mp-players .dot{width:8px;height:8px;border-radius:50%;background:rgba(255,255,255,.2);flex:none;transition:background-color .12s,box-shadow .12s}
+.mp-players .dot.on{background:#6fe39a;box-shadow:0 0 0 3px rgba(111,227,154,.28)}
+.mp-players button{min-height:30px;padding:0 10px;font-size:12px}
+.mp-players button[aria-pressed=true]{background:rgba(239,91,110,.2);border-color:rgba(239,91,110,.55);color:#ffc0c8}
 .mp-voice{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
-.mp-voice button[aria-pressed=true]{background:var(--teal);border-color:var(--gold)}
-.mp-voice small{opacity:.8;font-size:13px}
-#mpChip{top:14px;left:50%;transform:translateX(-50%);background:#141634c8;border:2px solid var(--teal);border-radius:12px;padding:2px 12px;font:600 14px "Hind Siliguri",sans-serif;display:none;white-space:nowrap}
+.mp-voice button[aria-pressed=true]{background:var(--gold-a,#f6b93b29);border-color:var(--gold-b,#f6b93b80);color:var(--gold-2,#ffd27a)}
+.mp-voice small{color:var(--fg-3,#fff9);font-size:12px}
+#mpChip{top:var(--edge,14px);left:50%;translate:-50% 0;background:var(--surf-2,#0a0c18ad);border-radius:999px;padding:3px 14px;font:500 13px/1.5 "Hind Siliguri",sans-serif;display:none;white-space:nowrap;text-shadow:none;animation:popIn .2s ease-out}
 body.incarfp #mpChip{top:94px} /* in a cab in first person the vehicle strip and the road name sit at the top */
-#mpChip i{display:inline-block;width:9px;height:9px;border-radius:50%;background:#c0102a;margin-left:8px;vertical-align:middle;visibility:hidden}
-#mpChip i.on{visibility:visible;box-shadow:0 0 0 3px #c0102a66}
-#mpChat{left:16px;bottom:168px;width:min(380px,calc(100vw - 32px));display:flex;flex-direction:column;gap:4px;z-index:2}
-#mpLog{display:flex;flex-direction:column;gap:3px;font-size:14px;max-height:40vh;overflow:hidden;justify-content:flex-end}
-#mpLog div{background:#141634c8;border-left:4px solid var(--teal);padding:2px 10px;border-radius:6px;animation:mpfade 20s forwards;overflow-wrap:anywhere}
+#mpChip i{display:inline-block;width:8px;height:8px;border-radius:50%;background:#ef5b6e;margin-left:8px;vertical-align:middle;visibility:hidden}
+#mpChip i.on{visibility:visible;box-shadow:0 0 0 3px rgba(239,91,110,.35);animation:mpPulse 1.2s ease-in-out infinite}
+@keyframes mpPulse{50%{box-shadow:0 0 0 5px rgba(239,91,110,.12)}}
+#mpChat{left:var(--edgeL,16px);bottom:168px;width:min(380px,calc(100vw - 32px));display:flex;flex-direction:column;gap:6px;z-index:2}
+#mpLog{display:flex;flex-direction:column;gap:4px;font-size:14px;max-height:40vh;overflow:hidden;justify-content:flex-end;align-items:flex-start}
+#mpLog div{max-width:100%;background:var(--surf-2,#0a0c18ad);padding:4px 12px 5px;border-radius:10px;line-height:1.4;text-shadow:none;animation:mpIn .22s ease-out both,mpfade .8s ease-in 19.2s forwards;overflow-wrap:anywhere}
 #mpLog div b{color:var(--gold);font-weight:600}
-#mpLog div.sys{border-left-color:var(--gold);font-style:italic}
-@keyframes mpfade{0%,88%{opacity:1}100%{opacity:0}}
+#mpLog div.sys{color:var(--fg-2,#fffc);font-style:italic;background:var(--surf,#0a0c1880)}
+@keyframes mpIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+@keyframes mpfade{to{opacity:0}}
 #mpChat.open #mpLog div{animation:none;opacity:1}
-#mpBox{display:none;pointer-events:auto;background:#141634ee;border:2px solid var(--gold);border-radius:12px;padding:6px}
-#mpChat.open #mpBox{display:grid;gap:6px}
-#mpIn{width:100%;font:16px "Hind Siliguri",sans-serif;padding:6px 10px;border-radius:8px;border:2px solid #fff4;background:#fff1;color:var(--ink)}
-#mpIn:focus-visible{outline:2px solid var(--gold)}
+#mpBox{display:none;pointer-events:auto;background:var(--surf-3,#0c0e1cd6);-webkit-backdrop-filter:var(--blur,blur(14px));backdrop-filter:var(--blur,blur(14px));border-radius:14px;padding:8px;box-shadow:0 12px 34px rgba(0,0,0,.35)}
+#mpChat.open #mpBox{display:grid;gap:6px;animation:popIn .18s ease-out}
+#mpIn{width:100%;font:16px "Hind Siliguri",sans-serif;padding:7px 12px;border-radius:10px;border:1px solid rgba(255,255,255,.2);background:rgba(255,255,255,.05);color:var(--fg,#fff)}
+#mpIn:focus-visible{outline:none;border-color:var(--gold)}
 #mpQuick{display:flex;flex-wrap:wrap;gap:4px}
-#mpQuick button{font:600 13px "Hind Siliguri",sans-serif;min-height:30px;padding:0 8px;background:#fff1;box-shadow:none;border:1px solid #fff3;border-radius:8px}
-#mpQuick kbd{color:var(--gold);font:600 12px "Baloo Da 2";margin-right:3px}
-#mpBox small{opacity:.75;font-size:12px}
-#mpDown{left:50%;top:38%;transform:translate(-50%,-50%);background:#141634e0;border:3px solid var(--pink);border-radius:16px;padding:12px 22px;text-align:center;display:none;font:800 24px "Baloo Da 2",sans-serif;color:var(--gold)}
-#mpDown small{display:block;font:400 16px "Hind Siliguri",sans-serif;color:var(--ink)}
+#mpQuick button{font:500 13px "Hind Siliguri",sans-serif;min-height:30px;padding:0 10px 0 4px;color:var(--fg,#fff);background:rgba(255,255,255,.06);border:0;border-radius:999px;display:inline-flex;align-items:center}
+#mpQuick button:hover{background:var(--gold-a,#f6b93b29)}
+#mpQuick kbd{display:inline-grid;place-items:center;min-width:20px;height:20px;border-radius:999px;background:var(--gold-a,#f6b93b29);color:var(--gold);font:600 11px/1 "Baloo Da 2";margin-right:6px}
+#mpBox small{color:var(--fg-3,#fff9);font-size:12px;padding:0 4px}
+#mpDown{inset:0;display:none;place-content:center;justify-items:center;gap:6px;text-align:center;padding:0 6vw 8vh;z-index:3;
+  background:radial-gradient(ellipse at center,rgba(20,0,6,.12) 30%,rgba(30,0,8,.62) 100%);animation:fadeIn .5s ease-out both}
+#mpDown span{font:700 clamp(28px,4.4vw,46px)/1.1 "Baloo Da 2",sans-serif;color:#fff;animation:riseIn .4s ease-out both}
+#mpDown small{display:block;max-width:40ch;font:400 16px/1.5 "Hind Siliguri",sans-serif;color:var(--fg-2,#fffc);animation:riseIn .4s ease-out .1s both}
+body.touch #mpDown span{font-size:26px}body.touch #mpDown small{font-size:13px}
 #mpGone .panel{text-align:left}
 `;
 
@@ -142,7 +153,7 @@ export function createNetUI(cb = {}) {
 
   // ---- host left dialog
   const goneT = el('h2'), goneP = el('p'), rehost = btn('', () => cb.onRehost?.()), solo = btn('', () => cb.onSolo?.(), { class: 'ghost' });
-  const gone = el('div', { class: 'screen', id: 'mpGone', style: 'display:none' }, [el('div', { class: 'panel' }, [goneT, goneP, el('p', { style: 'display:flex;gap:12px;flex-wrap:wrap' }, [rehost, solo])])]);
+  const gone = el('div', { class: 'screen', id: 'mpGone', style: 'display:none' }, [el('div', { class: 'panel' }, [goneT, goneP, el('p', { class: 'row' }, [rehost, solo])])]);
   document.body.append(gone);
 
   function setMode(m) {
@@ -222,7 +233,7 @@ export function createNetUI(cb = {}) {
     chip(text, talk) { if (text === chipText && talk === chipTalk) return; chipText = text; chipTalk = talk; renderChip(); },
     speaking,
     get chatOpen() { return chatOpen; }, openChat, closeChat, addChat,
-    downed(text, sub) { down.style.display = text ? 'block' : 'none'; if (text) { down.firstChild.textContent = text; down.lastChild.textContent = sub || ''; } },
+    downed(text, sub) { down.style.display = text ? 'grid' : 'none'; if (text) { down.firstChild.textContent = text; down.lastChild.textContent = sub || ''; } },
     hostLeft(show) { gone.style.display = show ? 'grid' : 'none'; rehost.disabled = false; },
     refreshLang: render,
   };

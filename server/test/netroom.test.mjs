@@ -34,7 +34,7 @@ test('hello, welcome, host creates a room with a valid code and full snapshot', 
   const r = a.last('room');
   assert.match(r.code, /^[A-HJ-NP-Z2-9]{5}$/);
   assert.equal(r.you, a.id); assert.equal(r.host, a.id);
-  assert.deepEqual(r.players, [{ id: a.id, name: 'Asha', look: { body: 'f', skin: 3, shirt: 'red' } }]);
+  assert.deepEqual(r.players, [{ id: a.id, name: 'Asha', look: { body: 'f', skin: 3, shirt: 'red' }, role: null }]);
   assert.deepEqual(r.clock, { t: 8, day: 1, rate: 0.04 });
   assert.deepEqual(r.weather, { rain: 0, target: 0, left: 0, flood: 0, did1: false });
   assert.deepEqual(r.loot, []); assert.deepEqual(r.barrels, []); assert.deepEqual(r.quest, { stage: 0, accepted: false }); assert.deepEqual(r.chat, []);
@@ -73,6 +73,31 @@ test('8-player limit', () => {
   const ninth = add('nine'); ninth.send({ t: 'join', code });
   assert.equal(ninth.last('room'), undefined);
   assert.equal(ninth.last('error').msg, 'room full');
+});
+
+test('story rooms: one player per character, at most 5; the host moves beats and flags, anyone completes tasks', () => {
+  const { add } = harness();
+  const hello = (p, name, role) => p.send({ t: 'hello', v: 1, name, look: {}, role });
+  const h = add(null); hello(h, 'Asif', 'asif'); h.send({ t: 'host' });
+  const r0 = h.last('room'), code = r0.code;
+  assert.deepEqual(r0.story, { beat: 0, tasks: {}, flags: {} });
+  assert.equal(r0.players[0].role, 'asif');
+  const dup = add(null); hello(dup, 'Asif 2', 'asif'); dup.send({ t: 'join', code });
+  assert.equal(dup.last('error').msg, 'role taken');
+  const others = ['saadad', 'shihab', 'mueen', 'nowshad'].map(role => { const p = add(null); hello(p, role, role); p.send({ t: 'join', code }); assert.ok(p.last('room'), role); return p; });
+  const sixth = add(null); hello(sixth, 'six', 'saadad'); sixth.send({ t: 'join', code });
+  assert.equal(sixth.last('error').msg, 'room full');
+  // beats and flags: host only
+  others[0].send({ t: 'story', beat: 3 }); assert.equal(others[1].last('story'), undefined);
+  h.send({ t: 'story', beat: 3, arg: 'flash' }); assert.deepEqual(others[1].last('story'), { t: 'story', beat: 3, arg: 'flash', by: h.id });
+  h.send({ t: 'flags', flags: { mufti: true, signal: 'real' } }); assert.deepEqual(others[2].last('flags').flags, { mufti: true, signal: 'real' });
+  h.send({ t: 'flags', flags: { 'bad key': 1 } }); assert.equal(h.last('error').msg, 'bad flags');
+  // tasks: anyone
+  others[3].send({ t: 'task', id: 'first_fire', done: true }); assert.deepEqual(h.last('task'), { t: 'task', id: 'first_fire', done: true, by: others[3].id });
+  others[3].send({ t: 'task', id: 'Bad Id', done: true }); assert.equal(others[3].last('error').msg, 'bad task');
+  // a late joiner gets the whole state
+  const late = add('late'); late.send({ t: 'leave' });
+  const free = add('free'); free.send({ t: 'host' }); assert.equal(free.last('room').story, null); // no role: a free-roam room
 });
 
 test('host promotion goes to the longest-connected remaining player', () => {

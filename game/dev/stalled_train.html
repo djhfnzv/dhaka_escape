@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stalled train · dev viewer</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#141634;color:#fdf6e9;font:14px/1.45 "Hind Siliguri",system-ui,sans-serif}
+canvas{display:block}
+#ui{position:fixed;top:10px;left:10px;width:360px;background:#141634e0;border:2px solid #f6b93b;border-radius:10px;padding:10px 12px;display:grid;gap:6px}
+#ui b{color:#f6b93b}
+#ui button{font:600 13px "Hind Siliguri",sans-serif;background:#e8317a;color:#fff;border:0;border-radius:8px;padding:4px 10px;min-height:30px;cursor:pointer}
+#ui input[type=range]{width:100%}
+#info{font:12px/1.35 ui-monospace,monospace;white-space:pre;margin:0;max-height:40vh;overflow:auto}
+#msg{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#141634e0;border:2px solid #19a7a0;border-radius:10px;padding:6px 14px;display:none;max-width:80vw}
+</style>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+"three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}
+</script>
+</head>
+<body>
+<div id="ui">
+  <div><b>Stalled train</b> (metro.stalled) · FPS <b id="fps">–</b></div>
+  <label>Time <b id="todv"></b><input type="range" id="tod" min="0" max="24" step="0.05" value="17.8"></label>
+  <div style="display:flex;gap:6px;flex-wrap:wrap">
+    <button id="reset">Reset (show)</button><button id="hide">Hide</button><button id="walk">Walker at the gate</button>
+    <button id="force">Force doors</button><button id="cab">Into the cab</button><button id="halt">Halt a train</button><button id="lang">বাংলা / English</button>
+  </div>
+  <pre id="info"></pre>
+  <div style="font-size:12px;opacity:.75">Orbit with the mouse. Walker: WASD (camera relative), E = the prompt's action (force, cab, leave cab; also board/alight service trains). In the cab: W throttle, S brake, E leaves the cab. The train needs a minute to appear if a service train is in the span.</div>
+</div>
+<div id="msg"></div>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { createRoadsAsync } from '../roads.js';
+import { createMetroAsync } from '../metro.js';
+import { lang, setLang } from '../i18n.js';
+
+const $ = id => document.getElementById(id);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5)); renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.12;
+document.body.prepend(renderer.domElement);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 4000);
+const controls = new OrbitControls(camera, renderer.domElement); controls.enableDamping = true;
+const hemi = new THREE.HemisphereLight(0xdfe8ff, 0x6b5a40, 1.2); scene.add(hemi);
+const sun = new THREE.DirectionalLight(0xffffff, 3); sun.position.set(200, 400, 100); scene.add(sun);
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+
+$('info').textContent = 'Loading ../world/base.json…';
+const M = await (await fetch('../world/base.json')).json();
+const [HX, HZ] = M.half;
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(HX * 2 + 400, HZ * 2 + 400).rotateX(-Math.PI / 2), new THREE.MeshLambertMaterial({ color: 0xb8a98a })); scene.add(ground);
+const roads = await createRoadsAsync({ THREE, scene, M, lazy: true });
+const metro = await createMetroAsync({ THREE, scene, M, roads });
+const stl = metro.stalled;
+if (!stl.available) $('info').textContent = 'No stalled train on this line.';
+stl.reset();
+const msg = t => { if (!t) return; $('msg').textContent = t; $('msg').style.display = 'block'; clearTimeout(msg.t); msg.t = setTimeout(() => { $('msg').style.display = 'none'; }, 4000); };
+
+function lookAtTrain() {
+  const s = stl.state(), I = stl.info(); if (!I) return;
+  const x = s.shown ? s.x : I.gates[0].x, z = s.shown ? s.z : I.gates[0].z;
+  controls.target.set(x, 13, z); camera.position.set(x + 40, 30, z + 40); controls.update();
+}
+lookAtTrain();
+
+// walker: heightAt snap like the physics character (0.4 m up, 0.3 m down), gravity, metro.collide; carried by the train
+const pawn = new THREE.Mesh(new THREE.CapsuleGeometry(0.4, 0.9, 4, 8).translate(0, 0.85, 0), new THREE.MeshLambertMaterial({ color: 0xe8317a, emissive: 0x401020 })); pawn.visible = false; scene.add(pawn);
+let walker = null, cab = false;
+const keys = {};
+addEventListener('keydown', e => { keys[e.code] = true; if (e.code === 'KeyE') useE(); });
+addEventListener('keyup', e => { keys[e.code] = false; });
+$('walk').onclick = () => { const g = stl.info().gates[0]; walker = { x: g.x, z: g.z, y: g.y, vy: 0, r: 0.4 }; pawn.visible = true; controls.target.set(g.x, g.y + 1.2, g.z); camera.position.set(g.x + 8, g.y + 6, g.z + 8); };
+$('reset').onclick = () => { stl.reset(); cab = false; setTimeout(lookAtTrain, 100); };
+$('hide').onclick = () => { stl.setActive(false); cab = false; };
+$('force').onclick = () => { const r = stl.forceDoors(); msg(r ? r.msg : 'Doors are already open (or the train is not shown yet).'); };
+$('cab').onclick = () => enterCab(stl.enterCab());
+$('halt').onclick = () => { const tr = metro.haltTrain(25, controls.target.x, controls.target.z); msg(tr ? `Train ${tr.k} halts for 25 s.` : 'No train cruising between stations right now.'); };
+$('lang').onclick = () => setLang(lang === 'bn' ? 'en' : 'bn');
+function enterCab(r) { if (!r) return; msg(r.msg); cab = true; walker = walker || { x: r.x, z: r.z, y: r.y, vy: 0, r: 0.4 }; pawn.visible = false; controls.enabled = false; }
+function leaveCab(r) { if (!r) return; msg(r.msg); cab = false; controls.enabled = true; if (walker) { walker.x = r.x; walker.y = r.y; walker.z = r.z; walker.vy = 0; pawn.visible = true; controls.target.set(r.x, r.y + 1.2, r.z); camera.position.set(r.x + 6, r.y + 4, r.z + 6); } }
+function useE() {
+  if (cab) return leaveCab(stl.exitCab());
+  if (!walker) return;
+  const sp = stl.prompt(walker.x, walker.z, walker.y);
+  if (sp) { const r = stl.interact(sp.id); if (!r) return; if (r.cab === true) enterCab(r); else msg(r.msg); return; }
+  const p = metro.prompt(walker.x, walker.z, walker.y); if (!p) return;
+  const r = metro.interact(p.id); if (!r) return; msg(r.msg);
+  if (r.ride === false) { walker.x = r.x; walker.y = r.y; walker.z = r.z; walker.vy = 0; }
+}
+function stepWalker(dt) {
+  if (metro.riding()) { const rp = metro.riderPose(); walker.x = rp.x; walker.y = rp.y; walker.z = rp.z; walker.vy = 0; }
+  else {
+    const f = new THREE.Vector3(); camera.getWorldDirection(f); f.y = 0; f.normalize(); const rr = new THREE.Vector3(-f.z, 0, f.x);
+    let mx = 0, mz = 0; if (keys.KeyW) { mx += f.x; mz += f.z; } if (keys.KeyS) { mx -= f.x; mz -= f.z; } if (keys.KeyD) { mx += rr.x; mz += rr.z; } if (keys.KeyA) { mx -= rr.x; mz -= rr.z; }
+    const l = Math.hypot(mx, mz), sp = (keys.ShiftLeft ? 7.5 : 4.4) * dt; let dx = l ? mx / l * sp : 0, dz = l ? mz / l * sp : 0;
+    const c = stl.carry(walker.x, walker.y, walker.z); if (c) { dx += c.dx; dz += c.dz; }
+    const prev = walker.y; walker.x += dx; walker.z += dz; walker.vy -= 14 * dt; walker.y += walker.vy * dt;
+    roads.collide(walker, walker.r, walker.y); metro.collide(walker, walker.r, walker.y);
+    const h = Math.max(roads.heightAt(walker.x, walker.z, Math.max(walker.y, prev)), metro.heightAt(walker.x, walker.z, Math.max(walker.y, prev)));
+    if (h >= walker.y - 0.3 && h <= prev + 0.4) { walker.y = h; walker.vy = 0; } else if (walker.y < 0) { walker.y = 0; walker.vy = 0; }
+    if (c) { camera.position.x += c.dx; camera.position.z += c.dz; }
+  }
+  const dx = walker.x - controls.target.x, dy = walker.y + 1.2 - controls.target.y, dz = walker.z - controls.target.z;
+  controls.target.set(walker.x, walker.y + 1.2, walker.z); camera.position.x += dx; camera.position.y += dy; camera.position.z += dz;
+  pawn.position.set(walker.x, walker.y, walker.z);
+}
+
+let hour = 17.8, dayRaw = 1;
+const skyDay = new THREE.Color(0x8fb2cc), skyNight = new THREE.Color(0x060a1c);
+function setTime(h) {
+  hour = h; const el = Math.sin((h - 6) / 12 * Math.PI), t = Math.min(1, Math.max(0, (el + 0.12) / 0.37)); dayRaw = t * t * (3 - 2 * t);
+  hemi.intensity = 0.35 + 0.95 * dayRaw; sun.intensity = 3.1 * dayRaw; scene.background = skyNight.clone().lerp(skyDay, dayRaw);
+  $('todv').textContent = `${String(Math.floor(h)).padStart(2, '0')}:${String(Math.floor(h % 1 * 60)).padStart(2, '0')}`;
+}
+$('tod').oninput = e => setTime(+e.target.value); setTime(hour);
+
+const clock = new THREE.Clock(); let frames = 0, acc = 0, uiT = 0;
+const st = { x: 0, z: 0, y: 0, day: 0, time: 0 };
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(0.1, clock.getDelta());
+  st.x = controls.target.x; st.z = controls.target.z; st.y = walker ? walker.y : 0; st.day = dayRaw; st.time = hour;
+  if (cab) stl.setInput(keys.KeyW ? 1 : 0, keys.KeyS ? 1 : 0);
+  const esc = metro.update(dt, st); if (esc && walker && !cab) { walker.x = esc.x; walker.y = esc.y; walker.z = esc.z; walker.vy = 0; }
+  roads.setVisibleAround(st.x, st.z, 900); metro.setVisibleAround(st.x, st.z, 900);
+  if (cab) { const p = stl.cabPose(); if (p) { camera.position.set(p.x, p.y, p.z); camera.rotation.set(p.pitch, p.yaw, 0, 'YXZ'); } }
+  else if (walker) { stepWalker(dt); controls.update(); }
+  else controls.update();
+  renderer.render(scene, camera);
+  frames++; acc += dt; uiT -= dt;
+  if (acc > 1) { $('fps').textContent = Math.round(frames / acc); frames = 0; acc = 0; }
+  if (uiT <= 0) {
+    uiT = 0.2; const s = stl.state(), p = walker && !cab ? stl.prompt(walker.x, walker.z, walker.y) || metro.prompt(walker.x, walker.z, walker.y) : cab ? stl.prompt(0, 0, 0) : null;
+    $('info').textContent = `shown ${s.shown} · trains turn back ${s.blocking}\ndoors ${s.doors} · moving ${s.moving} · arrived ${s.arrived}\n${s.kmh} km/h · ${s.toStop.toFixed(0)} m to the platform · cab ${s.inCab} · power ${s.power}\n` +
+      (walker ? `walker ${walker.x.toFixed(1)}, ${walker.y.toFixed(2)}, ${walker.z.toFixed(1)}\n` : '') + (p ? `prompt: ${p.text}` : '') +
+      '\n' + metro.trains.map(tr => `train ${tr.k}: ${tr.halted ? 'HALTED' : tr.stopped ? 'at ' + (metro.stations[tr.station] || {}).nameEn : Math.round(tr.speed * 3.6) + ' km/h'}`).join('\n');
+  }
+});
+</script>
+</body>
+</html>

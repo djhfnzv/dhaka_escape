@@ -5,135 +5,282 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>Dhaka Escape</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Baloo+Da+2:wght@600;800&family=Hind+Siliguri:wght@400;600&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Baloo+Da+2:wght@600;700;800&family=Hind+Siliguri:wght@400;500;600&display=swap">
 <style>
-/* VOICE: a tense, atmospheric survival game, warm by day and hostile by night.
-   IDEA: rickshaw art, the hand-painted panels of Dhaka's rickshaws, framing a real city map.
-   PICTURE: the live 3D city itself; menus are painted panels over it.
-   COLOUR and TYPE: deep indigo night, rickshaw pink, marigold, teal; Baloo Da 2 titles, Hind Siliguri body.
-   LAYOUT: full-bleed canvas; HUD in the corners; centred poster panel for start, pause and death. */
-:root{--night:#141634;--pink:#e8317a;--gold:#f6b93b;--teal:#19a7a0;--ink:#fdf6e9;color-scheme:dark}
+/* UI v2 (docs/integration/ui_v2.md): calm and minimal. The live city is the picture; the HUD sits at the edges on
+   translucent dark surfaces, one accent (gold), white text, Baloo Da 2 headings and Hind Siliguri text. Motion is CSS
+   only: 150-300 ms fades and short slides, ease-out, and none at all under prefers-reduced-motion.
+   Every id main.js, touch.js, gamepad.js, netui.js and citymap.js read is kept. */
+:root{
+  --night:#141634;--pink:#e8317a;--gold:#f6b93b;--teal:#19a7a0;--ink:#fdf6e9; /* older names other modules still use */
+  --gold-2:#ffd27a;--gold-a:rgba(246,185,59,.16);--gold-b:rgba(246,185,59,.5);
+  --fg:#fff;--fg-2:rgba(255,255,255,.78);--fg-3:rgba(255,255,255,.55);
+  --surf:rgba(10,12,24,.5);--surf-2:rgba(10,12,24,.68);--surf-3:rgba(12,14,28,.84);
+  --line:rgba(255,255,255,.1);--line-2:rgba(255,255,255,.2);
+  --blur:blur(14px) saturate(1.15);
+  --ease:cubic-bezier(.2,.8,.2,1);
+  --edge:clamp(10px,1.6vw,18px);
+  --edgeL:calc(var(--edge) + env(safe-area-inset-left,0px));--edgeR:calc(var(--edge) + env(safe-area-inset-right,0px));
+  --ts:0 1px 2px rgba(0,0,0,.85),0 0 3px rgba(0,0,0,.5),0 0 16px rgba(0,0,0,.4);
+  color-scheme:dark;
+}
 *{box-sizing:border-box;min-width:0}
-html,body{margin:0;height:100%;overflow:hidden;background:var(--night);color:var(--ink);font:16px/1.5 "Hind Siliguri",system-ui,sans-serif}
+html,body{margin:0;height:100%;overflow:hidden;background:#0b0c1a;color:var(--fg);font:16px/1.5 "Hind Siliguri",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
 canvas#c{position:fixed;inset:0;width:100%;height:100%;display:block}
-.hud{position:fixed;pointer-events:none;text-shadow:0 1px 3px #000a}
-#loc{top:14px;left:16px;font:600 20px/1.2 "Baloo Da 2",sans-serif;max-width:calc(100vw - 470px)}
-#loc small{display:block;font:400 14px "Hind Siliguri",sans-serif;opacity:.85}
-#obj{top:72px;left:16px;max-width:min(460px,calc(100vw - 260px));background:#141634c8;border-left:4px solid var(--gold);border-radius:8px;padding:5px 12px;font-size:14px;line-height:1.45}
-#obj:empty{display:none}#obj b{color:var(--gold)}
-#veh{left:50%;bottom:34px;transform:translateX(-50%);background:#141634d8;border:2px solid var(--gold);border-radius:12px;padding:6px 16px;text-align:center;display:none;font-size:15px;white-space:nowrap}
-#veh small{opacity:.8;font-size:13px}
-#talk{left:50%;bottom:30%;transform:translateX(-50%);width:min(560px,92vw);background:#141634ee;border:3px solid var(--gold);box-shadow:0 0 0 4px var(--pink);border-radius:16px;padding:12px 18px;display:none;pointer-events:none}
-#talk b{display:block;font:800 20px "Baloo Da 2",sans-serif;color:var(--gold)}
-#talk p{margin:4px 0 0;font-size:16px}
-#clock{top:14px;right:226px;text-align:right;font:600 20px/1.2 "Baloo Da 2",sans-serif}
-#clock small{display:block;font:400 14px "Hind Siliguri",sans-serif;opacity:.85}
-#mini{top:12px;right:12px;width:200px;height:200px;border-radius:50%;border:3px solid var(--gold);box-shadow:0 0 0 3px var(--pink),0 6px 20px #0008;background:#e9e1cf}
-#bars{left:16px;bottom:16px;width:250px;display:grid;gap:6px}
-.bar{display:grid;grid-template-columns:64px 1fr;align-items:center;gap:8px;font-size:13px}
-.bar i{display:block;height:12px;border-radius:6px;background:#0007;overflow:hidden;border:1px solid #fff3}
-.bar b{display:block;height:100%;width:100%;transition:width .2s}
-#inv{left:16px;bottom:120px;display:flex;gap:6px;flex-wrap:wrap;max-width:330px}
-.slot{background:#141634d0;border:2px solid var(--gold);border-radius:10px;padding:3px 9px;font-size:14px;white-space:nowrap}
-.slot kbd{color:var(--gold);font:600 12px "Baloo Da 2";margin-right:4px}
-#prompt{left:50%;bottom:22%;transform:translateX(-50%);background:#141634d8;border:2px solid var(--teal);border-radius:12px;padding:6px 16px;font-size:16px;display:none;white-space:nowrap}
-#log{right:16px;bottom:16px;z-index:1;width:340px;display:flex;flex-direction:column;align-items:flex-end;gap:4px;font-size:14px}
-#log div{background:#141634c8;border-left:4px solid var(--pink);padding:3px 10px;border-radius:6px;animation:fade 6s forwards}
-@keyframes fade{0%,80%{opacity:1}100%{opacity:0}}
-#cross{left:50%;top:50%;width:6px;height:6px;margin:-3px;border-radius:50%;background:#fff;box-shadow:0 0 0 2px #0006}
-#hurt{inset:0;background:radial-gradient(ellipse at center,transparent 50%,#c0102a 140%);opacity:0;transition:opacity .25s}
-#osm{left:50%;bottom:4px;transform:translateX(-50%);font-size:12px;opacity:.75;pointer-events:auto}
-#osm a{color:var(--ink)}
-.screen{position:fixed;inset:0;display:grid;place-items:center;background:radial-gradient(ellipse at 50% 30%,#2a1f5ccc,#0b0c20f2);z-index:5;padding:16px;overflow:auto}
-.panel{width:min(640px,100%);background:var(--night);border-radius:22px;padding:clamp(20px,4vw,36px);position:relative;
-  border:4px solid var(--gold);box-shadow:0 0 0 6px var(--pink),0 0 0 10px var(--teal),0 30px 80px #000c}
-.panel h1{font:800 clamp(44px,8vw,72px)/1 "Baloo Da 2",sans-serif;margin:0;color:var(--gold);text-wrap:balance}
-.panel h1 span{display:block;font-size:.38em;color:var(--ink);font-weight:600;margin-top:6px}
-.panel h2{font:800 40px/1.05 "Baloo Da 2",sans-serif;margin:0 0 8px;color:var(--gold)}
-.panel p{margin:12px 0;max-width:62ch}
-.keys{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:4px 18px;margin:16px 0;font-size:15px}
-.keys kbd{display:inline-block;min-width:26px;text-align:center;background:#fff1;border:1px solid #fff4;border-radius:6px;padding:0 6px;margin-right:6px;font:600 13px/22px "Baloo Da 2"}
-button{font:800 22px "Baloo Da 2",sans-serif;background:var(--pink);color:#fff;border:0;border-radius:14px;padding:10px 30px;min-height:48px;cursor:pointer;box-shadow:0 4px 0 #9c1450}
-button:hover{background:#f04a8c}button:focus-visible{outline:3px solid var(--gold);outline-offset:3px}
-button:disabled{background:#555;box-shadow:none;cursor:wait}
-#prog{height:8px;border-radius:4px;background:#fff2;margin:14px 0 6px;overflow:hidden}#prog b{display:block;height:100%;width:0;background:var(--teal);transition:width .2s}
-#progt{font-size:13px;opacity:.8}
-.motif{position:absolute;top:-18px;right:24px;display:flex;gap:6px}
-.motif i{width:22px;height:22px;transform:rotate(45deg);border:3px solid var(--night)}
-.langBtn{position:absolute;top:18px;right:22px;font-size:16px;padding:4px 14px;min-height:40px;background:var(--teal);box-shadow:0 3px 0 #0d6e69}
-.panel.wide{width:min(1000px,100%)}
-.cgrid{display:grid;grid-template-columns:minmax(0,340px) minmax(0,1fr);gap:22px;margin:10px 0 16px}
-.cprev{background:radial-gradient(ellipse at 50% 70%,#3a2f6e,#141634);border-radius:16px;border:2px solid #fff2;display:flex;flex-direction:column}
-#cprev{width:100%;height:380px;display:block}
-#cperk{margin:0;padding:10px 14px 14px;font-size:14px;color:#f6c96b}
-.cform{display:grid;gap:6px;align-content:start}
-.cl{font:600 15px "Baloo Da 2",sans-serif;color:var(--gold);margin-top:6px}
-#cName{font:16px "Hind Siliguri",sans-serif;padding:10px 12px;border-radius:10px;border:2px solid #fff4;background:#fff1;color:var(--ink);min-height:44px}
-#cName:focus-visible{outline:3px solid var(--gold)}
-.chips,.sw,.bgs{display:flex;flex-wrap:wrap;gap:6px}
-.chips button{font:600 15px "Hind Siliguri",sans-serif;min-height:40px;padding:4px 14px;background:#fff1;box-shadow:none;border:2px solid #fff3}
-.chips button[aria-pressed=true]{background:var(--pink);border-color:var(--gold)}
-.sw button{width:40px;height:40px;min-height:40px;padding:0;border-radius:50%;box-shadow:none;border:3px solid #fff3}
-.sw button[aria-pressed=true]{border-color:var(--gold);box-shadow:0 0 0 3px var(--pink)}
-.bgs{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr))}
-.bgs button{text-align:left;font:600 15px "Baloo Da 2",sans-serif;background:#fff1;box-shadow:none;border:2px solid #fff3;padding:8px 12px;min-height:44px}
-.bgs button small{display:block;font:400 13px/1.35 "Hind Siliguri",sans-serif;opacity:.85}
-.bgs button[aria-pressed=true]{background:#e8317a40;border-color:var(--gold)}
-button.ghost{background:transparent;border:2px solid #fff5;box-shadow:none}
-.vols{display:flex;gap:14px;flex-wrap:wrap;margin:6px 0 2px}.vols label{display:flex;align-items:center;gap:8px;font-size:14px;opacity:.92}.vols input{width:120px;accent-color:#f2b33d}
-@media(max-width:700px){.cgrid{grid-template-columns:1fr}#cprev{height:260px}}
-@media(max-width:600px){#clock{right:16px;top:220px}#log{width:70vw}}
+kbd{font-family:"Baloo Da 2",sans-serif}
 
-/* one screen, no scrolling: the start screen in two columns, the controls folded away; compact on short screens */
-#start .panel{width:min(1000px,100%);display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:0 30px;align-items:start}
-#start .sL p{font-size:15px;line-height:1.5}
-#start .sR{padding-top:54px}
+/* ================================================================ HUD */
+.hud{position:fixed;pointer-events:none;text-shadow:var(--ts);transition:opacity .3s ease-out}
+/* top left: where you are, then the objective */
+#loc{top:var(--edge);left:var(--edgeL);font:600 21px/1.15 "Baloo Da 2",sans-serif;max-width:max(160px,calc(100vw - 480px));letter-spacing:.005em}
+#loc small{display:block;font:500 13px/1.45 "Hind Siliguri",sans-serif;color:rgba(255,255,255,.9);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#obj{top:calc(var(--edge) + 58px);left:var(--edgeL);max-width:min(440px,calc(100vw - 290px));padding:7px 13px;border-radius:12px;font-size:14px;line-height:1.5;
+  background:var(--surf-2);box-shadow:inset 2px 0 0 var(--gold);transition:background-color .5s ease-out,box-shadow .5s ease-out,opacity .5s ease-out}
+#obj:empty{display:none}
+#obj b{color:var(--gold);font-weight:600;margin-right:3px}
+#obj.calm{background:rgba(10,12,24,.3);box-shadow:inset 2px 0 0 rgba(246,185,59,.45);opacity:.86} /* settled: quieter (the script at the end) */
+#obj.fresh{animation:objIn .3s var(--ease)}
+/* top right: clock beside the round minimap */
+#clock{top:var(--edge);right:calc(var(--edgeR) + 214px);text-align:right;font:600 22px/1.1 "Baloo Da 2",sans-serif;font-variant-numeric:tabular-nums}
+#clock small{display:block;font:500 13px/1.45 "Hind Siliguri",sans-serif;color:rgba(255,255,255,.9);margin-top:3px}
+#mini{top:var(--edge);right:var(--edgeR);width:200px;height:200px;border-radius:50%;background:#e9e1cf;
+  border:2px solid rgba(255,255,255,.7);box-shadow:0 0 0 1px rgba(0,0,0,.25),0 8px 26px rgba(0,0,0,.4)}
+/* bottom left: needs, and above them the items */
+#bars{left:var(--edgeL);bottom:var(--edge);width:224px;display:grid;gap:6px;padding:10px 12px 11px;border-radius:14px;background:var(--surf-2);transition:opacity .5s ease-out,background-color .5s ease-out}
+#bars.calm{opacity:.8;background:var(--surf)}
+.bar{display:grid;grid-template-columns:58px 1fr;align-items:center;gap:10px;font-size:12px;font-weight:500;line-height:1.25;color:rgba(255,255,255,.88)}
+.bar i{display:block;height:6px;border-radius:3px;background:rgba(255,255,255,.14);overflow:hidden}
+.bar b{display:block;height:100%;width:100%;border-radius:3px;transition:width .3s ease-out}
+#bH{background:#ef5b6e}#bF{background:var(--gold)}#bW{background:#4fb2e6}#bS{background:#e9eef6}
+#inv{left:var(--edgeL);bottom:calc(var(--edge) + 112px);display:flex;gap:5px;flex-wrap:wrap;max-width:340px}
+.slot{display:inline-flex;align-items:center;background:var(--surf-2);border-radius:999px;padding:3px 11px 3px 5px;font-size:13px;line-height:1.5;white-space:nowrap}
+.slot:not(:has(kbd)){padding-left:11px}
+.slot kbd{display:inline-grid;place-items:center;min-width:19px;height:19px;padding:0 5px;margin-right:6px;border-radius:999px;background:var(--gold-a);color:var(--gold);font:600 11px/1 "Baloo Da 2",sans-serif;text-shadow:none}
+/* centre: what E or F does here, and who is talking */
+#prompt{left:50%;translate:-50% 0;bottom:22%;background:var(--surf-3);-webkit-backdrop-filter:var(--blur);backdrop-filter:var(--blur);border-radius:999px;padding:7px 18px;font-size:15px;font-weight:500;display:none;white-space:nowrap;text-shadow:none;animation:popIn .18s var(--ease)}
+#prompt kbd{display:inline-grid;place-items:center;min-width:22px;height:22px;padding:0 6px;margin-right:8px;border-radius:6px;background:var(--gold);color:#17140c;font:700 13px/1 "Baloo Da 2",sans-serif}
+#talk{left:50%;translate:-50% 0;bottom:max(30%,170px);width:min(600px,92vw);display:none;pointer-events:none;text-shadow:none;
+  background:var(--surf-3);-webkit-backdrop-filter:var(--blur);backdrop-filter:var(--blur);border-radius:16px;padding:13px 20px 15px;box-shadow:0 14px 40px rgba(0,0,0,.35);animation:riseIn .24s var(--ease)}
+#talk b{display:block;font:600 14px/1.3 "Baloo Da 2",sans-serif;color:var(--gold);letter-spacing:.02em}
+#talk p{margin:4px 0 0;font-size:17px;line-height:1.55}
+#veh{left:50%;translate:-50% 0;bottom:34px;display:none;white-space:nowrap;text-align:center;font-size:14px;padding:6px 16px 7px;border-radius:14px;background:var(--surf-2);animation:popIn .2s var(--ease)}
+#veh b{font-weight:600}
+#veh small{color:var(--fg-3);font-size:12px}
+#log{right:var(--edgeR);bottom:var(--edge);z-index:1;width:min(360px,40vw);display:flex;flex-direction:column;align-items:flex-end;gap:5px;font-size:14px;transition:translate .3s var(--ease)}
+#log div{max-width:100%;background:var(--surf-2);padding:5px 12px 6px;border-radius:10px;line-height:1.4;text-shadow:none;animation:logIn .24s var(--ease) both,logOut .7s ease-in 6.2s forwards}
+#log div:not(:last-child){color:var(--fg-2)}
+#cross{left:50%;top:50%;width:4px;height:4px;margin:-2px;border-radius:50%;background:#fff;box-shadow:0 0 0 1.5px rgba(0,0,0,.45)}
+#hurt{inset:0;background:radial-gradient(ellipse at center,transparent 50%,#b30f2a 140%);opacity:0;transition:opacity .25s}
+#osm{left:50%;translate:-50% 0;bottom:3px;font-size:11px;opacity:.5;pointer-events:auto;white-space:nowrap}
+#osm:hover{opacity:.9}#osm a{color:inherit}
+/* while a scene plays with letterbox bars (cinema.js), the edge HUD steps back */
+body.cine-lb :is(#loc,#obj,#clock,#mini,#bars,#inv,#veh,#osm,#cross,#mpChip){opacity:0}
+body.cine-lb #log{translate:0 calc(-9vh - 4px)}
+
+/* ================================================================ screens: start, creator, pause, death, ending */
+.screen{position:fixed;inset:0;display:grid;place-items:center;z-index:5;padding:clamp(12px,3vw,36px);overflow:auto;
+  background:radial-gradient(130% 100% at 25% 15%,rgba(16,18,40,.62),rgba(5,6,14,.9));animation:fadeIn .3s ease-out both}
+.panel{width:min(640px,100%);position:relative;background:rgba(12,14,28,.8);border:1px solid var(--line);border-radius:22px;
+  padding:clamp(20px,3.4vw,40px);box-shadow:0 30px 80px rgba(0,0,0,.45);animation:panelIn .32s var(--ease) both}
+.panel h1{font:800 clamp(44px,7vw,76px)/.95 "Baloo Da 2",sans-serif;margin:0;color:var(--gold);letter-spacing:-.01em;text-wrap:balance}
+.panel h1 span{display:block;font:500 .3em/1.4 "Hind Siliguri",sans-serif;color:var(--fg-2);margin-top:10px;letter-spacing:0}
+.panel h2{font:700 clamp(28px,3.6vw,38px)/1.1 "Baloo Da 2",sans-serif;margin:0 0 6px;color:var(--fg)}
+.panel p{margin:12px 0;max-width:62ch;color:var(--fg-2)}
+.panel p b{color:var(--gold-2);font-weight:600}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.note{font-size:13px;color:var(--fg-3)!important;margin-bottom:0!important}
+.keys{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:6px 18px;margin:16px 0;font-size:14px;color:var(--fg-2)}
+.keys kbd{display:inline-block;min-width:24px;text-align:center;background:rgba(255,255,255,.08);border-radius:6px;padding:0 6px;margin-right:7px;font:600 12px/22px "Baloo Da 2",sans-serif;color:var(--fg)}
+/* buttons: gold is the one primary action, everything else is quiet */
+button{font:600 18px/1.2 "Baloo Da 2",sans-serif;color:#17140c;background:var(--gold);border:0;border-radius:12px;padding:10px 26px;min-height:46px;cursor:pointer;
+  transition:background-color .15s ease-out,color .15s ease-out,border-color .15s ease-out,transform .15s ease-out,opacity .15s ease-out}
+button:hover{background:#ffc75a}
+button:active{transform:translateY(1px) scale(.985)}
+button:focus-visible{outline:2px solid #fff;outline-offset:3px}
+button:disabled{background:rgba(255,255,255,.1);color:var(--fg-3);cursor:progress;transform:none}
+button.ghost{background:rgba(255,255,255,.06);color:var(--fg);border:1px solid var(--line-2)}
+button.ghost:hover{background:rgba(255,255,255,.13)}
+button.ghost:disabled{background:transparent;color:var(--fg-3)}
+.langBtn,#tmode{position:absolute;top:18px;right:18px;font:500 14px/1.2 "Hind Siliguri",sans-serif;min-height:34px;padding:4px 14px;border-radius:999px;background:rgba(255,255,255,.07);color:var(--fg);border:1px solid var(--line-2)}
+.langBtn:hover,#tmode:hover{background:rgba(255,255,255,.14)}
+#start #tmode{min-height:34px;font-size:14px;padding:4px 14px} /* touch.js places it beside the language button */
+/* loading */
+#prog{height:3px;border-radius:2px;background:rgba(255,255,255,.12);margin:14px 0 8px;overflow:hidden}
+#prog b{display:block;height:100%;width:0;background:var(--gold);border-radius:2px;transition:width .3s ease-out}
+#progt{font-size:13px;color:var(--fg-3);min-height:1.5em}
+/* start screen: two columns, controls folded away */
+#start{background:linear-gradient(90deg,rgba(5,6,14,.9),rgba(5,6,14,.6) 65%,rgba(5,6,14,.42)),radial-gradient(130% 100% at 25% 15%,rgba(16,18,40,.3),transparent)}
+#start .panel{width:min(1040px,100%);display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:0 clamp(24px,3.4vw,44px);align-items:start;
+  background:rgba(10,12,24,.66)}
+#start .sL p{font-size:15px;line-height:1.6}
+#start .sR{padding-top:52px}
 #start .sR #prog{margin-top:0}
-.keysBox{margin:8px 0 0}
-.keysBox summary{cursor:pointer;font:600 15px "Baloo Da 2",sans-serif;color:var(--teal);list-style:none;padding:6px 0}
+#start .sR > .row{margin-top:16px}
+#cont:not([style*=none]) ~ #go:not(:disabled){background:rgba(255,255,255,.06);color:var(--fg);border:1px solid var(--line-2)} /* with a save, Continue is the one gold button */
+#cont:not([style*=none]) ~ #go:not(:disabled):hover{background:rgba(255,255,255,.13)}
+.keysBox{margin:10px 0 0}
+.keysBox summary{display:inline-flex;align-items:center;gap:8px;cursor:pointer;font:500 14px "Hind Siliguri",sans-serif;color:var(--fg-2);list-style:none;padding:6px 0;transition:color .15s}
+.keysBox summary:hover,.keysBox[open] summary{color:var(--gold)}
 .keysBox summary::-webkit-details-marker{display:none}
-.keysBox[open] summary{color:var(--gold)}
-.keysBox .keys{margin:6px 0 0;max-height:44vh;overflow:auto;font-size:14px}
+.keysBox summary::after{content:'';width:7px;height:7px;border:solid currentColor;border-width:0 1.5px 1.5px 0;rotate:45deg;translate:0 -2px;transition:rotate .2s var(--ease)}
+.keysBox[open] summary::after{rotate:225deg;translate:0 2px}
+.keysBox[open] .keys{animation:fadeIn .2s ease-out}
+.keysBox .keys{margin:6px 0 0;max-height:44vh;overflow:auto}
 body:not(.touch) .keys .mob{display:none}
-body.touch .keysBox summary{font-size:0}body.touch .keysBox summary::after{content:'📱 / ⌨';font-size:14px}
-.cform{grid-template-columns:auto minmax(0,1fr);align-items:center;gap:7px 14px}
-.cform .cl{margin:0}
-.lowRow{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center}
-.bgs{grid-template-columns:repeat(4,minmax(0,1fr))}
-.bgs button{padding:6px 10px;min-height:38px;font-size:14px}
+body.touch .keysBox summary{font-size:0}body.touch .keysBox summary::before{content:'📱 / ⌨';font-size:14px}
+/* character creator */
+.panel.wide{width:min(1000px,100%)}
+.cgrid{display:grid;grid-template-columns:minmax(0,320px) minmax(0,1fr);gap:24px;margin:12px 0 18px}
+.cprev{background:radial-gradient(ellipse at 50% 72%,rgba(246,185,59,.12),rgba(255,255,255,.03) 60%);border-radius:18px;display:flex;flex-direction:column;overflow:hidden}
+#cprev{width:100%;height:min(380px,48vh);display:block}
+#cperk{margin:0;padding:10px 14px 14px;font-size:13px;line-height:1.45;color:var(--gold-2)}
+.cform{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:9px 16px;align-content:start}
+.cl{font:500 14px "Hind Siliguri",sans-serif;color:var(--fg-3);margin:0}
+#cName{font:500 16px "Hind Siliguri",sans-serif;padding:8px 12px;border-radius:10px;border:1px solid var(--line-2);background:rgba(255,255,255,.05);color:var(--fg);min-height:42px;transition:border-color .15s}
+#cName:focus-visible{outline:none;border-color:var(--gold)}
+#cName[readonly]{background:transparent;border-color:var(--line);color:var(--fg)}
+.chips,.sw,.bgs{display:flex;flex-wrap:wrap;gap:6px}
+.lowRow{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center}
+.chips button,.bgs button{font:500 14px/1.25 "Hind Siliguri",sans-serif;min-height:36px;padding:4px 14px;color:var(--fg);background:rgba(255,255,255,.05);border:1px solid var(--line);border-radius:999px}
+.chips button:hover,.bgs button:hover{background:rgba(255,255,255,.1)}
+.chips button[aria-pressed=true],.bgs button[aria-pressed=true]{background:var(--gold-a);border-color:var(--gold-b);color:var(--gold-2)}
+.sw button{width:32px;height:32px;min-height:32px;padding:0;border-radius:50%;border:2px solid rgba(0,0,0,.25)}
+.sw button:hover{transform:scale(1.08)}
+.sw button[aria-pressed=true]{outline:2px solid var(--gold);outline-offset:2px}
+.bgs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}
+.bgs button{text-align:left;border-radius:12px;padding:6px 10px;min-height:38px;font-weight:600}
 .bgs button small{display:none}
-#cprev{height:min(380px,48vh)}
+.bgs button:disabled{opacity:.4;background:transparent;cursor:not-allowed}
+/* pause */
+.vols{display:flex;gap:10px 22px;flex-wrap:wrap;margin:14px 0 6px}
+.vols label{display:flex;align-items:center;gap:10px;font-size:14px;color:var(--fg-2)}
+.vols input{width:120px;accent-color:var(--gold)}
+#pause .row button:not(#resume){font:500 15px/1.2 "Hind Siliguri",sans-serif;padding:8px 14px;min-height:42px}
+/* death, and the story's ending (main.js may add .ending to #dead) */
+#dead{background:radial-gradient(ellipse at 50% 45%,rgba(40,6,14,.55),rgba(4,2,6,.94) 75%);animation:fadeIn .6s ease-out both}
+#dead .panel{background:transparent;border:0;box-shadow:none;text-align:center;width:min(680px,100%)}
+#dead h2{font:700 clamp(34px,5.4vw,56px)/1.05 "Baloo Da 2",sans-serif;color:var(--fg);margin-bottom:12px}
+#dead p{margin-left:auto;margin-right:auto}
+#dead .row{justify-content:center;margin-top:26px}
+#dead.ending{background:linear-gradient(180deg,rgba(4,5,12,.94),rgba(12,14,30,.9) 60%,rgba(48,36,20,.85));animation-duration:1.2s}
+#dead.ending h2{color:var(--gold)}
+#dead.ending #deadS{max-height:52vh;overflow:auto;line-height:1.75}
+/* phones and narrow windows */
+@media(max-width:760px){.cgrid{grid-template-columns:1fr}#cprev{height:240px}.bgs{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media (max-width:760px) and (orientation:portrait){#start .panel{grid-template-columns:1fr}#start .sR{padding-top:0}}
+@media(max-width:600px){#clock{right:var(--edgeR);top:calc(var(--edge) + 212px)}#log{width:70vw}}
 @media (max-height:560px){
   .screen{padding:6px}
-  .panel{padding:12px 18px;border-width:3px;box-shadow:0 0 0 3px var(--pink),0 0 0 6px var(--teal)}
-  .motif{display:none}
-  .panel h1{font-size:34px}.panel h1 span{font-size:14px;margin-top:2px}
-  .panel h2{font-size:24px;margin:0 0 4px}
+  .panel{padding:12px 18px;border-radius:16px}
+  .panel h1{font-size:34px}.panel h1 span{font-size:13px;margin-top:4px}
+  .panel h2{font-size:22px;margin:0 0 4px}
   .panel p{margin:6px 0}
   #start .sL p{font-size:12.5px;line-height:1.4;display:-webkit-box;-webkit-line-clamp:5;-webkit-box-orient:vertical;overflow:hidden}
-  #start .sR{padding-top:46px}
-  #start .sR > p button{font-size:16px;padding:6px 14px}
+  #start .sR{padding-top:44px}
+  #start .sR > .row button{font-size:16px;padding:6px 14px}
   #create .panel > h2{display:none}
   #start .sR > p:last-child{display:none}
-  .langBtn,#tmode{top:8px;min-height:32px;font-size:13px;padding:2px 10px}
-  button{font-size:18px;min-height:40px;padding:6px 20px}
+  .langBtn,#tmode{top:8px;min-height:30px;font-size:13px;padding:2px 10px}
+  button{font-size:16px;min-height:38px;padding:6px 18px}
   #prog{margin:4px 0}
-  .panel .mp{margin:6px 0 0;padding:6px 10px}.panel .mp h3{font-size:14px;margin:0 0 4px}
-  .panel .mp-modes button,.panel .mp-row button,.panel .mp-room button,.panel .mp-voice button{min-height:32px;font-size:13px;padding:2px 10px}
-  .panel .mp input{min-height:32px;padding:4px 8px;font-size:14px}.panel .mp input.mp-code{font-size:16px}
-  .panel .mp-row{margin-top:6px}.panel .mp-status{margin:2px 0 0;font-size:12px;min-height:0}
-  .panel .mp-code-row b{font-size:22px;padding:3px 8px}.panel .mp-players li{min-height:30px}
-  .cgrid{grid-template-columns:minmax(0,230px) minmax(0,1fr);gap:12px;margin:4px 0 6px}
+  .cgrid{grid-template-columns:minmax(0,220px) minmax(0,1fr);gap:12px;margin:4px 0 6px}
   #cprev{height:calc(100vh - 170px);max-height:300px}
-  #create .panel > p button{font-size:16px;min-height:36px;padding:4px 16px}
+  #create .panel > .row button{font-size:15px;min-height:34px;padding:4px 14px}
   #cperk{font-size:11px;padding:4px 8px 6px}
-  .cform{gap:4px 10px}.cl{font-size:13px}
-  #cName{min-height:32px;padding:4px 8px;font-size:14px}
-  .chips button{min-height:30px;font-size:12px;padding:2px 9px}
-  .sw button{width:28px;height:28px;min-height:28px;border-width:2px}
-  .bgs button{min-height:30px;font-size:12px;padding:3px 6px}
+  .cform{gap:4px 10px}.cl{font-size:12px}
+  #cName{min-height:30px;padding:3px 8px;font-size:14px}
+  .chips button{min-height:28px;font-size:12px;padding:2px 9px}
+  .sw button{width:26px;height:26px;min-height:26px}
+  .bgs button{min-height:28px;font-size:12px;padding:3px 6px}
+  #pause .row button:not(#resume){font-size:13px;min-height:32px;padding:4px 10px}
+  .vols{margin:6px 0 2px}
 }
+/* mobile layout (touch.js places the HUD for the thumbs; these refine its look, so they outrank its rules) */
+html body.touch #loc{font-size:15px}
+html body.touch #obj{top:54px;font-size:12px;padding:3px 9px;border-radius:9px}
+html body.touch #bars{top:92px;width:136px;gap:3px;padding:6px 8px 7px;border-radius:10px;font-size:10px}
+html body.touch .bar{grid-template-columns:38px 1fr;gap:6px;font-size:10px}
+html body.touch .bar i{height:4px}
+html body.touch #inv .slot{font-size:11px;padding:5px 9px 5px 4px;min-height:30px}
+html body.touch #inv .slot:not(:has(kbd)){padding-left:9px}
+html body.touch #log div{padding:3px 10px 4px;font-size:12px}
+html body.touch #mini{border-width:1.5px}
+html body.touch #prompt{font-size:14px;padding:5px 14px}
+
+/* ================================================================ cards main.js builds (see docs/integration/ui_v2.md) */
+.ui-card{position:fixed;left:50%;top:45%;translate:-50% -50%;z-index:7;width:min(520px,92vw);pointer-events:auto;color:var(--fg);
+  font:16px/1.5 "Hind Siliguri",sans-serif;background:var(--surf-3);-webkit-backdrop-filter:var(--blur);backdrop-filter:var(--blur);
+  border:1px solid var(--line);border-radius:18px;padding:18px 20px;box-shadow:0 20px 60px rgba(0,0,0,.45);animation:cardIn .24s var(--ease) both}
+.ui-card.is-out{animation:cardOut .16s ease-in forwards;pointer-events:none}
+.ui-card h3{margin:0;font:700 20px/1.25 "Baloo Da 2",sans-serif;color:var(--gold)}
+.ui-card p{margin:8px 0 0;line-height:1.55}
+.ui-card small,.ui-card .ui-hint{display:block;margin-top:10px;font-size:12.5px;line-height:1.4;color:var(--fg-3)}
+.ui-card kbd{flex:none;display:inline-grid;place-items:center;min-width:24px;height:24px;padding:0 6px;border-radius:7px;background:var(--gold-a);color:var(--gold);font:600 13px/1 "Baloo Da 2",sans-serif}
+/* a decision: numbered options, one per line */
+.ui-opts{display:grid;gap:8px;margin-top:16px}
+.ui-card .ui-opts button,.ui-vchoice button{display:flex;align-items:center;gap:12px;width:100%;text-align:left;font:500 16px/1.35 "Hind Siliguri",sans-serif;color:var(--fg);
+  background:rgba(255,255,255,.06);border:1px solid var(--line);border-radius:12px;padding:10px 14px;min-height:48px}
+.ui-card .ui-opts button:hover,.ui-card .ui-opts button:focus-visible,.ui-vchoice button:hover,.ui-vchoice button:focus-visible{background:var(--gold-a);border-color:var(--gold-b);outline:none}
+.ui-card .ui-opts button.is-picked{background:var(--gold);border-color:var(--gold);color:#17140c}
+.ui-card .ui-opts button.is-picked kbd{background:rgba(0,0,0,.15);color:#17140c}
+.ui-card button:disabled{opacity:.4;background:transparent;cursor:not-allowed}
+/* the phone: a message notification sliding down from the top */
+.ui-phone{top:clamp(64px,11vh,120px);translate:-50% 0;width:min(420px,90vw);cursor:pointer;color:#16161e;background:rgba(248,246,240,.96);
+  border:0;border-radius:20px;padding:14px 18px 13px;box-shadow:0 18px 50px rgba(0,0,0,.45);animation:phoneIn .3s var(--ease) both}
+.ui-phone.is-out{animation:phoneOut .2s ease-in forwards}
+.ui-phone h3{display:flex;align-items:center;gap:8px;font:600 13px/1.3 "Hind Siliguri",sans-serif;color:#1e7d3c;letter-spacing:.01em}
+.ui-phone h3::before{content:'';width:8px;height:8px;border-radius:50%;background:#25a35a}
+.ui-phone p{margin:6px 0 0;font-size:17px;line-height:1.5;color:#16161e}
+.ui-phone small,.ui-phone .ui-hint{color:rgba(22,22,30,.55)}
+/* F beside a vehicle: drive, or get on */
+.ui-vchoice{top:auto;bottom:calc(22% - 10px);translate:-50% 0;width:auto;max-width:94vw;display:flex;align-items:center;gap:8px;padding:8px;border-radius:16px;font-size:15px}
+.ui-vchoice button{width:auto;font-size:15px;min-height:44px;padding:6px 14px 6px 8px;gap:10px}
+.ui-vchoice small{margin:0 6px;max-width:15em}
+/* subtitles (always Bangla; English under it in English mode) */
+.ui-subtitle{position:fixed;left:50%;translate:-50% 0;bottom:17%;z-index:6;max-width:min(780px,92vw);text-align:center;pointer-events:none;color:#fff;
+  font:600 clamp(19px,2.3vw,26px)/1.45 "Hind Siliguri",sans-serif;text-shadow:0 2px 10px #000,0 0 2px #000;padding:4px 14px 6px;border-radius:12px;
+  background:radial-gradient(closest-side,rgba(0,0,0,.35),transparent);animation:subIn .3s ease-out both}
+.ui-subtitle.is-out{animation:subOut .3s ease-in forwards}
+.ui-subtitle .ui-en{display:block;font-size:.7em;font-weight:400;color:var(--fg-2);margin-top:4px}
+body.cine-lb .ui-subtitle{bottom:calc(9vh + 18px)}
+/* a short notice at the top centre */
+.ui-toast{position:fixed;left:50%;translate:-50% 0;top:calc(var(--edge) + 44px);z-index:7;pointer-events:none;max-width:min(560px,90vw);
+  background:var(--surf-3);-webkit-backdrop-filter:var(--blur);backdrop-filter:var(--blur);border-radius:999px;padding:7px 18px;font-size:14px;color:var(--fg);animation:phoneIn .24s var(--ease) both}
+.ui-toast.is-out{animation:phoneOut .2s ease-in forwards}
+/* co-op: give items to a teammate */
+.ui-give{top:auto;bottom:200px;translate:-50% 0;width:auto;max-width:94vw;text-align:center;padding:12px 16px;z-index:30;font-size:15px}
+.ui-give b{display:block;font:600 15px "Baloo Da 2",sans-serif;color:var(--gold);margin-bottom:8px}
+.ui-give [data-k]{display:inline-flex;align-items:center;gap:6px;margin:3px;padding:5px 12px 5px 6px;border-radius:999px;background:rgba(255,255,255,.06);border:1px solid var(--line);cursor:pointer;transition:background-color .15s}
+.ui-give [data-k]:hover{background:var(--gold-a)}
+.ui-give [data-k].off{opacity:.4}
+.ui-give [data-k="x"]{padding:5px 10px}
+/* the developer console */
+.ui-console{position:fixed;left:0;right:0;top:0;max-height:46vh;z-index:40;display:none;flex-direction:column;background:rgba(8,9,20,.94);color:#e8e8f0;
+  font:14px/1.45 Consolas,"Noto Sans Bengali",monospace;border-bottom:1px solid var(--gold-b);animation:dropIn .2s var(--ease)}
+
+/* ================================================================ motion */
+@keyframes fadeIn{from{opacity:0}}
+@keyframes panelIn{from{opacity:0;transform:translateY(12px) scale(.985)}}
+@keyframes popIn{from{opacity:0;transform:translateY(6px)}}
+@keyframes riseIn{from{opacity:0;transform:translateY(10px)}}
+@keyframes objIn{from{opacity:.4;transform:translateX(-6px)}}
+@keyframes logIn{from{opacity:0;transform:translateX(12px)}to{opacity:1;transform:none}}
+@keyframes logOut{to{opacity:0;transform:translateY(-4px)}}
+@keyframes cardIn{from{opacity:0;transform:translateY(10px) scale(.98)}to{opacity:1;transform:none}}
+@keyframes cardOut{to{opacity:0;transform:translateY(6px) scale(.985)}}
+@keyframes phoneIn{from{opacity:0;transform:translateY(-16px)}to{opacity:1;transform:none}}
+@keyframes phoneOut{to{opacity:0;transform:translateY(-10px)}}
+@keyframes subIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+@keyframes subOut{to{opacity:0}}
+@keyframes dropIn{from{opacity:0;transform:translateY(-12px)}}
+@media (prefers-reduced-motion:reduce){
+  :not(.cine,.cine *),:not(.cine *)::before,:not(.cine *)::after{animation-duration:1ms!important;animation-iteration-count:1!important;transition-duration:1ms!important;scroll-behavior:auto!important} /* cinema.js does its own */
+  #log div{animation:none!important} /* main.js removes them after 7 s */
+}
+/* translucent surfaces turn solid when the system asks, or where blur is missing */
+@media (prefers-reduced-transparency:reduce){:root{--surf:rgba(10,12,24,.85);--surf-2:rgba(10,12,24,.9);--surf-3:rgba(12,14,28,.97)}}
+@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){:root{--surf-3:rgba(12,14,28,.94)}}
+
 /* first person in a vehicle: the dashboard shows the speed; the speed box and the road chip leave it clear */
 body.incarfp #veh{bottom:auto;top:10px;font-size:13px;padding:4px 12px}body.incarfp #veh small{display:none}
 body.incarfp .cm-chip{bottom:auto!important;top:52px}
@@ -154,10 +301,10 @@ body.incarfp .cm-chip{bottom:auto!important;top:52px}
 <canvas class="hud" id="mini" width="200" height="200"></canvas>
 <div class="hud" id="inv"></div>
 <div class="hud" id="bars">
-  <div class="bar"><span data-bn="স্বাস্থ্য">Health</span><i><b id="bH" style="background:#e8317a"></b></i></div>
-  <div class="bar"><span data-bn="খাবার">Food</span><i><b id="bF" style="background:#f6b93b"></b></i></div>
-  <div class="bar"><span data-bn="পানি">Water</span><i><b id="bW" style="background:#3fa9e0"></b></i></div>
-  <div class="bar"><span data-bn="দম">Stamina</span><i><b id="bS" style="background:#19a7a0"></b></i></div>
+  <div class="bar"><span data-bn="স্বাস্থ্য">Health</span><i><b id="bH"></b></i></div>
+  <div class="bar"><span data-bn="খাবার">Food</span><i><b id="bF"></b></i></div>
+  <div class="bar"><span data-bn="পানি">Water</span><i><b id="bW"></b></i></div>
+  <div class="bar"><span data-bn="দম">Stamina</span><i><b id="bS"></b></i></div>
 </div>
 <div class="hud" id="prompt"></div>
 <div class="hud" id="log"></div>
@@ -167,12 +314,11 @@ body.incarfp .cm-chip{bottom:auto!important;top:52px}
 
 <div class="screen" id="start">
   <div class="panel">
-    <div class="motif"><i style="background:#f6b93b"></i><i style="background:#e8317a"></i><i style="background:#19a7a0"></i></div>
     <button class="langBtn" type="button">English</button>
     <div class="sL">
     <h1 data-bn="ঢাকা এস্কেপ<span>অন্ধকারের ঢাকায় নিশির হাত থেকে বাঁচুন</span>">Dhaka Escape<span>Survive the Nishi after dark</span></h1>
     <p data-bn="এক সকালে ঢাকা ফাঁকা। দুই কোটি মানুষ উধাও, রাস্তার জ্যাম যেখানে থেমেছিল সেখানেই জমে আছে। প্রতিটা রাস্তা আসল: পুরান ঢাকা আর সদরঘাট থেকে ধানমন্ডি, তেজগাঁও আর গুলশান। দিনে দোকান খুঁজুন, পড়ে থাকা গাড়ি চালান, রিকশায় চড়ুন, আর বেঁচে থাকা অল্প কয়েকজনকে খুঁজে বের করুন। সূর্য ডুবলেই হাঁটে <b>নিশি</b>।">One morning, Dhaka is empty. Twenty million people have vanished, and the traffic jams stand frozen where they stopped. Every street is real, from Old Dhaka and Sadarghat to Dhanmondi, Tejgaon and Gulshan. Scavenge by day, drive the abandoned cars, ride the rickshaws, and find the few who are left. After sunset the <b>Nishi</b> walk.</p>
-    <details class="keysBox"><summary data-bn="⌨ কিবোর্ড ও মাউসের নিয়ন্ত্রণ">⌨ Keyboard and mouse controls</summary>
+    <details class="keysBox"><summary data-bn="কিবোর্ড ও মাউসের নিয়ন্ত্রণ">Keyboard and mouse controls</summary>
     <div class="keys">
       <div><kbd>WASD</kbd><span data-bn="চলাফেরা">Move</span></div><div><kbd>Shift</kbd><span data-bn="দৌড়">Sprint</span></div>
       <div><kbd>Space</kbd><span data-bn="লাফ">Jump</span></div><div><kbd>Mouse</kbd><span data-bn="দেখা, ক্লিকে ব্যাট">Look, click to swing</span></div>
@@ -185,8 +331,8 @@ body.incarfp .cm-chip{bottom:auto!important;top:52px}
     </div>
     <div class="sR">
     <div id="prog"><b></b></div><div id="progt">…</div>
-    <p style="margin-top:16px;display:flex;gap:12px;flex-wrap:wrap"><button id="cont" style="display:none">Continue</button><button id="go" disabled data-bn="নতুন খেলা">New game</button></p>
-    <p style="font-size:13px;opacity:.8;margin-bottom:0" data-bn="আপনার খেলা এই ব্রাউজারে প্রতি ২০ সেকেন্ডে আর বিরতি দিলেই নিজে থেকে সেভ হয়।">Your game saves automatically in this browser every 20 seconds and whenever you pause.</p>
+    <p class="row"><button id="cont" style="display:none">Continue</button><button id="go" disabled data-bn="নতুন খেলা">New game</button></p>
+    <p class="note" data-bn="আপনার খেলা এই ব্রাউজারে প্রতি ২০ সেকেন্ডে আর বিরতি দিলেই নিজে থেকে সেভ হয়।">Your game saves automatically in this browser every 20 seconds and whenever you pause.</p>
     </div>
   </div>
 </div>
@@ -204,24 +350,46 @@ body.incarfp .cm-chip{bottom:auto!important;top:52px}
         <div class="cl" data-bn="জামা">Shirt or kameez</div><div class="sw" id="cShirt"></div>
         <div class="cl" data-bn="নিচের পোশাক">Lower wear</div><div class="lowRow"><div class="chips" id="cLowerT"></div><div class="sw" id="cLower"></div></div>
         <div class="cl" data-bn="মাথায়">Headwear</div><div class="chips" id="cHat"></div>
-        <div class="cl" data-bn="পরিচয় (বিশেষ দক্ষতা)">Background (perk)</div><div class="bgs" id="cBg"></div>
+        <div class="cl" data-bn="কে আপনি (পাঁচ বন্ধুর একজন)">Who you are (one of the five friends)</div><div class="bgs" id="cBg"></div>
       </div>
     </div>
-    <p style="display:flex;gap:12px;flex-wrap:wrap;margin-bottom:0"><button id="cStart" data-bn="ঢাকায় নামুন">Enter Dhaka</button><button id="cRand" class="ghost" data-bn="এলোমেলো">Randomise</button><button id="cBack" class="ghost" data-bn="পেছনে">Back</button></p>
+    <p class="row" style="margin-bottom:0"><button id="cStart" data-bn="ঢাকায় নামুন">Enter Dhaka</button><button id="cRand" class="ghost" data-bn="এলোমেলো">Randomise</button><button id="cBack" class="ghost" data-bn="পেছনে">Back</button></p>
   </div>
 </div>
 
 <div class="screen" id="pause" style="display:none">
   <div class="panel"><button class="langBtn" type="button">English</button><h2 data-bn="বিরতি">Paused</h2><p data-bn="শহর অপেক্ষা করছে। আপনার মাউস এখন মুক্ত।">The city waits. Your mouse is free.</p>
   <div class="vols"><label><span data-bn="সব শব্দ">Volume</span><input type="range" id="volMaster" min="0" max="100"></label><label><span data-bn="গান">Music</span><input type="range" id="volMusic" min="0" max="100"></label><label><span data-bn="ইফেক্ট">Effects</span><input type="range" id="volSfx" min="0" max="100"></label></div>
-  <p style="display:flex;gap:12px;flex-wrap:wrap"><button id="resume" data-bn="চালিয়ে যান">Resume</button><button id="muteBtn" class="ghost" type="button">🔊 Sound on</button><button id="restartBtn" class="ghost" type="button" data-bn="↻ নতুন করে শুরু">↻ Restart</button><button id="quitBtn" class="ghost" type="button" data-bn="⏏ মেনুতে ফিরুন">⏏ Quit to menu</button><button id="headBtn" class="ghost" type="button" data-bn="হেড ট্র্যাকিং (ওয়েবক্যাম): বন্ধ">Head tracking (webcam): off</button></p></div>
+  <p class="row"><button id="resume" data-bn="চালিয়ে যান">Resume</button><button id="muteBtn" class="ghost" type="button">🔊 Sound on</button><button id="restartBtn" class="ghost" type="button" data-bn="↻ নতুন করে শুরু">↻ Restart</button><button id="quitBtn" class="ghost" type="button" data-bn="⏏ মেনুতে ফিরুন">⏏ Quit to menu</button><button id="headBtn" class="ghost" type="button" data-bn="হেড ট্র্যাকিং (ওয়েবক্যাম): বন্ধ">Head tracking (webcam): off</button></p></div>
 </div>
 
 <div class="screen" id="dead" style="display:none">
   <div class="panel"><h2 id="deadT"></h2><p id="deadS"></p>
-  <p style="display:flex;gap:12px;flex-wrap:wrap"><button id="again" data-bn="আবার চেষ্টা করুন">Try again</button><button id="deadQuit" class="ghost" type="button" data-bn="⏏ মেনুতে ফিরুন">⏏ Quit to menu</button></p></div>
+  <p class="row"><button id="again" data-bn="আবার চেষ্টা করুন">Try again</button><button id="deadQuit" class="ghost" type="button" data-bn="⏏ মেনুতে ফিরুন">⏏ Quit to menu</button></p></div>
 </div>
 
+<script>
+// Quiet HUD (UI v2): the objective is bright when it changes and settles after a few seconds (distance updates do not
+// count); the needs bars dim while every bar is comfortable. main.js only writes #obj and the bar widths.
+(() => {
+  const obj = document.getElementById('obj'), bars = document.getElementById('bars');
+  if (!obj || !bars || !window.MutationObserver) return;
+  let key = '', timer = 0;
+  const settle = () => { obj.classList.remove('fresh'); obj.classList.add('calm'); };
+  new MutationObserver(() => {
+    const k = obj.textContent.replace(/·\s*[0-9০-৯.,]+\s*\S+/g, '').trim(); // the text without its "· 1.2 km" parts
+    if (k === key) return; key = k;
+    obj.classList.remove('calm', 'fresh'); if (!k) return;
+    void obj.offsetWidth; obj.classList.add('fresh'); clearTimeout(timer); timer = setTimeout(settle, 8000);
+  }).observe(obj, { childList: true, characterData: true, subtree: true });
+  const fills = ['bH', 'bF', 'bW', 'bS'].map(id => document.getElementById(id));
+  let calm = null;
+  new MutationObserver(() => {
+    const c = fills.every(b => (parseFloat(b.style.width) || 0) >= 60);
+    if (c !== calm) { calm = c; bars.classList.toggle('calm', c); }
+  }).observe(bars, { attributes: true, attributeFilter: ['style'], subtree: true });
+})();
+</script>
 <script type="module" src="main.js"></script>
 </body>
 </html>

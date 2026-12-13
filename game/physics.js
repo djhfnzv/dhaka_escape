@@ -48,6 +48,7 @@
 //                    frame (metres); jump = true to jump when grounded; fall = impact speed (m/s, > 0) on the frame
 //                    it lands, else 0. One reused object.
 //     ch.teleport(x, y, z), ch.destroy(), ch.position() -> same object as move
+//     ch.shift(dx, dy, dz)          moved without collision checks, keeping vy and grounded (carried by a moving deck)
 //   P.addParked(id, type, x, y, z, a), P.removeParked(id), P.parkedPose(id)
 //   P.onParkedMoved(cb(id, pose))    pose: { x, y, z, a, pitch, roll, q, moving } (reused); called every frame while a
 //                                    knocked parked vehicle moves, then once with moving = false when it settles
@@ -59,6 +60,10 @@
 //                                    (largest contact that frame) or 'land' (wheels touch down after a fall: dv = fall
 //                                    speed). impulse in N s; dv = impulse / vehicle mass (m/s), the crash severity.
 //   P.addBox(id, x, y, z, hx, hy, hz, a = 0), P.removeBox(id)   extra fixed boxes (centre, half extents, heading)
+//   P.addKinematicBoxes(id, boxes, { x, y, z, a })   a moving platform (the launch): boxes [[cu, cy, cv, hu, hy, hv]]
+//                                    in its frame (centre, half extents); body-less colliders moved as one; static to all
+//   P.setKinematicPose(id, x, y, z, a)   move it now (a teleport, seen by queries at once). P.setKinematicEnabled(id, on),
+//                                    P.removeKinematic(id). Characters on it are carried by the caller: ch.shift(dx, dy, dz)
 //   P.raycast(origin, dir, maxDist, mask) -> { x, y, z, dist, nx, ny, nz, kind, id } | null   (reused object;
 //                                    dir normalised; ignores the character; mask = P.GROUPS bits, default all)
 //   P.stats() -> { substeps, stepMs, stepMsMax, buildMs, bodies, colliders, roadCells, buildingCells, queued,
@@ -430,6 +435,35 @@ export async function createPhysics({ THREE = null, roads = null, gravity = -14,
   }
   function removeBox(id) { const c = boxes.get(id); if (!c) return; byHandle.delete(c.handle); world.removeCollider(c, false); boxes.delete(id); if (cellHooks.remove) cellHooks.remove('static', id); }
 
+  // ================================================================ kinematic platforms (moving decks: the launch)
+  // Cuboids given in the platform's own frame: [cu, cy, cv, hu, hy, hv] (centre, half extents); the pose (x, y, z, a)
+  // maps local (u, y, v) to world like addBox's heading: (x + u cos a + v sin a, y, z - u sin a + v cos a).
+  // They are body-less (fixed) colliders that setKinematicPose moves directly: queries see them at once, step or not,
+  // so a character shifted by the same motion (ch.shift) keeps its place on deck. (Colliders on a Rapier kinematic
+  // body block the character controller's sideways moves in 0.21: a walker could not cross the deck.) They act as
+  // static geometry for the walker, the wheels and raycasts (kind 'static', id 'id/k').
+  const kins = new Map();
+  function addKinematicBoxes(id, list, { x = 0, y = 0, z = 0, a = 0 } = {}) {
+    removeKinematic(id);
+    const cols = list.map((b, k) => {
+      const c = world.createCollider(R.ColliderDesc.cuboid(b[3], b[4], b[5]).setFriction(0.7).setCollisionGroups(G_STATIC));
+      byHandle.set(c.handle, { kind: 'static', id: id + '/' + k, ref: null }); return c;
+    });
+    const K = { cols, loc: list.map(b => [b[0], b[1], b[2]]), on: true, x: NaN, y: NaN, z: NaN, a: NaN };
+    kins.set(id, K); setKinematicPose(id, x, y, z, a);
+  }
+  function setKinematicPose(id, x, y, z, a) {
+    const K = kins.get(id); if (!K || (K.x === x && K.y === y && K.z === z && K.a === a)) return;
+    K.x = x; K.y = y; K.z = z; K.a = a; yawQ(a, _q);
+    const c = Math.cos(a), s = Math.sin(a);
+    for (let k = 0; k < K.cols.length; k++) {
+      const L = K.loc[k]; _p.x = x + L[0] * c + L[2] * s; _p.y = y + L[1]; _p.z = z - L[0] * s + L[2] * c;
+      K.cols[k].setTranslation(_p); K.cols[k].setRotation(_q);
+    }
+  }
+  function setKinematicEnabled(id, on) { const K = kins.get(id); if (!K || K.on === !!on) return; K.on = !!on; for (const c of K.cols) c.setEnabled(K.on); }
+  function removeKinematic(id) { const K = kins.get(id); if (!K) return; for (const c of K.cols) { byHandle.delete(c.handle); world.removeCollider(c, false); } kins.delete(id); }
+
   // ================================================================ vehicles
   const vehicles = [];
   const impactCbs = [], parkedCbs = [], propCbs = [];
@@ -679,6 +713,9 @@ export async function createPhysics({ THREE = null, roads = null, gravity = -14,
         return S;
       },
       setExtra(e) { ext = e; },
+      // carried by a moving deck (setKinematicPose): moved by (dx, dy, dz) without collision checks, keeping the fall
+      // speed and the grounded state (call it before the deck's pose changes or before the next move)
+      shift(dx, dy, dz) { if (dead) return S; C.x += dx; C.y += dy; C.z += dz; col.setTranslation(C); S.x = C.x; S.y = C.y - half; S.z = C.z; return S; },
       teleport(x2, y2, z2) { C.x = x2; C.y = y2 + half + LIFT; C.z = z2; col.setTranslation(C); S.x = x2; S.y = y2; S.z = z2; S.vy = 0; S.grounded = false; },
       position: () => S,
       destroy() { if (dead) return; dead = true; world.removeCharacterController(cc); world.removeCollider(col, false); },
@@ -761,6 +798,7 @@ export async function createPhysics({ THREE = null, roads = null, gravity = -14,
   return {
     RAPIER: R, world, GROUPS, VEHICLES,
     step, setRoadArea, flush, addBuildingTile, removeBuildingTile, addBox, removeBox,
+    addKinematicBoxes, setKinematicPose, setKinematicEnabled, removeKinematic,
     createVehicle, createCharacter, addParked, removeParked, parkedPose, addProp, removeProp, raycast, stats,
     onImpact: cb => { impactCbs.push(cb); }, onParkedMoved: cb => { parkedCbs.push(cb); }, onPropMoved: cb => { propCbs.push(cb); },
     debug: { world, RAPIER: R, onCell(add, remove) { cellHooks.add = add; cellHooks.remove = remove; }, get index() { return RIDX; } },

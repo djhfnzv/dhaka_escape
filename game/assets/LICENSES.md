@@ -116,3 +116,29 @@ licensed under Creative Commons Attribution 4.0 (https://creativecommons.org/lic
 271k to about 11k triangles, wheels, bolts and decorative leaves removed (the game draws its own wheels), textures baked
 into vertex colours, split into body (recoloured per vehicle), trim, glass and lamps, scaled to 1.8 m
 (tools/blender/convert_cng.py).
+
+## Story sounds (sounds/story/)
+
+Collected for the five-friends storyline; sources and full details in data/asset_downloads/story_audio/CREDITS.md.
+
+| File | What | Author | Source | License |
+| --- | --- | --- | --- | --- |
+| azan_maghrib.mp3 | Adhan (Maghrib, cut off at the white light) | Asim Javed | https://archive.org/details/icr-friday-prayer-1st-adhan-17th-may-2024-9th-dhul-qadah-1445-by-asim-javed | CC0 1.0 |
+| azan_isha.mp3 | Isha adhan | Moazzambeg Mirza | https://archive.org/details/IshaAzanByMoazzambegMirza07092013 | Public Domain Mark 1.0 |
+| azan_day.mp3 | Evening adhan, Cumilla, Bangladesh (field recording; Dhuhr and Asr) | WallyRe (Radio Aporee) | https://archive.org/details/aporee_59180_67909 | Public Domain Mark 1.0 |
+| ship_horn.ogg | Ship horn (the launch) | Tvabutzku1234 | https://commons.wikimedia.org/wiki/File:Cruise_ship_Albatros_ship_horn.ogg | CC0 1.0 |
+| radio_static.mp3 | Radio static | xhunterko | https://opengameart.org/content/static | CC0 1.0 |
+| metro_brake.ogg | Metro arriving and braking | Work With Sounds / La Fonderie | https://commons.wikimedia.org/wiki/File:WWS_Metro.ogg | CC BY 4.0 |
+
+## Story voice-over (sounds/voice/)
+
+The Bangla voice-over of the dialogue script (180 lines, 186 clips; manifest.json maps each line to its clips) was
+generated with ElevenLabs (model eleven_v3) using these ElevenLabs Voice Library voices: Rahim Chacha: Kupjoler Manush;
+the Mufti: Hamim; Asif: Rakin; Saadad: Tanvir (Bangla Storyteller); Shihab: Mahtab Sayem; Mueen: Tarikur Rahman;
+Nowshad: Shishir (bangla ancholik); Ayesha Apa: Jahanara; Nusrat: Nusrat; Imran: Imran (Clear and Measured); Babul:
+Sabbir; Sumon: Nayeem; the mothers and the voices from the dark: Sharmin, Shapla, Farzana, Habib.
+
+**Licence status: development only.** These clips were generated on ElevenLabs free plans, which do not grant
+commercial use. Before a public release, regenerate them on a paid ElevenLabs plan (same voices and lines; the tools
+in the voice-over notes rebuild manifest.json), or replace them with recorded actors. Rahim Chacha's two last lines
+(BETRAYAL "lastLine" and "walk") are meant to be a real actor's recording; the clips here are stand-ins.
