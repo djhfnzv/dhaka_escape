@@ -2283,14 +2283,14 @@ function die() {
   let best = 0; try { best = +localStorage.getItem('nishiBest') || 0; if (game.day > best) localStorage.setItem('nishiBest', game.day); } catch {}
   $('deadT').textContent = t(S.food <= 0 || S.water <= 0 ? 'Dhaka outlasted you' : 'The Nishi took you');
   $('deadS').textContent = t('You survived until day {d}, broke {k} Nishi and helped {q} of 5 survivors.', { d: game.day, k: game.kills, q: game.q }) + ' ' + (game.day > best ? t('Your best run yet.') : t('Best run: day {b}.', { b: best }));
-  $('dead').classList.remove('ending');
+  $('dead').classList.remove('ending'); againLabel(false);
   $('dead').style.display = 'grid';
 }
 function win() {
   game.won = true; game.dead = true; clearSave(); document.exitPointerLock?.(); sfx('horn');
   $('deadT').textContent = t('You made it out of Dhaka');
   $('deadS').textContent = t('The launch pulls away from Sadarghat at {t} on day {d}, carrying you, Rahim, Nusrat, Babul, Sumon and Imran down the Buriganga. You broke {k} Nishi on the way.', { t: clockText(), d: game.day, k: game.kills });
-  $('dead').classList.remove('ending');
+  $('dead').classList.remove('ending'); againLabel(false);
   $('dead').style.display = 'grid';
 }
 
@@ -2634,11 +2634,12 @@ function storySubtitle(bn, en) { // the betrayal line (index.html .ui-subtitle):
   el.textContent = bn; if (lang !== 'bn' && en) { const s2 = document.createElement('span'); s2.className = 'ui-en'; s2.textContent = en; el.append(s2); }
   document.body.append(el); subtitleEl = el; setTimeout(() => { if (subtitleEl === el) { dismiss(el); subtitleEl = null; } }, 9000);
 }
+function againLabel(end) { const b = $('again'); b.dataset.en = end ? 'Play again' : 'Try again'; b.dataset.bn = end ? 'আবার খেলুন' : 'আবার চেষ্টা করুন'; b.innerHTML = pick(b.dataset.en, b.dataset.bn); } // the story's ending is not a death
 function storyEnding(title, text, names, tplFirst) { // the ending: the story's last card, and the names read at first light
   $('deadT').textContent = title;
-  const read = names.length ? '\n\n' + names.map(n => tplFirst && tplFirst.name ? tplFirst.name.en && pick(tplFirst.name.en, tplFirst.name.bn).replace('{name}', n) : n).join('\n') : '';
-  $('deadS').textContent = text + read; $('deadS').style.whiteSpace = 'pre-line';
-  $('dead').classList.add('ending'); $('dead').style.display = 'grid'; document.exitPointerLock?.(); game.won = true; clearSave();
+  const reads = names.map(n => tplFirst && tplFirst.name ? tplFirst.name.en && pick(tplFirst.name.en, tplFirst.name.bn).replace('{name}', n) : n).filter(r => r && !String(text).includes(r)); // (an ending whose own line is the reading: not twice)
+  $('deadS').textContent = text + (reads.length ? (text ? '\n\n' : '') + reads.join('\n') : ''); $('deadS').style.whiteSpace = 'pre-line';
+  againLabel(true); $('dead').classList.add('ending'); $('dead').style.display = 'grid'; document.exitPointerLock?.(); game.won = true; clearSave();
 }
 let rahimOnLaunch = false, launchSync = 0, overboardT = 0, trainHaltT = 300, trainSync = 0, lastSteer = 0;
 // ---- the tunnel under Lalbagh (WP7): in from Ayesha's bakery, out on the bank beside the launch (then beat 11, the ghat)
@@ -3286,7 +3287,7 @@ function coopAllDown() {
   game.downed = false; game.dead = true; netUI.downed(null); document.exitPointerLock?.();
   $('deadT').textContent = pick('Everyone is down', 'সবাই পড়ে গেছে');
   $('deadS').textContent = t('You survived until day {d}, broke {k} Nishi and helped {q} of 5 survivors.', { d: game.day, k: game.kills, q: game.q }) + ' ' + pick('The room keeps going: try again to get back up at Rahim Chacha\'s tea stall.', 'রুম চলতেই থাকবে: আবার চেষ্টা করলে রহিম চাচার চায়ের দোকানে উঠে দাঁড়াবেন।');
-  $('dead').classList.remove('ending');
+  $('dead').classList.remove('ending'); againLabel(false);
   $('dead').style.display = 'grid';
 }
 
