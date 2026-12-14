@@ -87,7 +87,7 @@ export function makeSteam(THREE) {
 }
 
 // ---- Rahim Chacha's tea stall: a tin-roofed booth, a table with the clay stove and the kettle, jars, two benches
-export function buildTeaStall(THREE) {
+export function buildTeaStall(THREE, o = {}) {
   const { box, cyl, sign, bench } = kit(THREE), g = new THREE.Group(), boxes = [];
   const solid = (x0, y0, z0, x1, y1, z1) => boxes.push({ cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, cz: (z0 + z1) / 2, hx: (x1 - x0) / 2, hy: (y1 - y0) / 2, hz: (z1 - z0) / 2 });
   box(g, -1.7, 0, -2.3, 1.7, 0.08, 0.3, 0x8d8a83); // the slab
@@ -96,7 +96,7 @@ export function buildTeaStall(THREE) {
   for (const sx of [-1, 1]) cyl(g, sx * 1.6, 0.08, 0.15, 0.05, 0.05, 2.25, bamboo, 8); // bamboo poles at the front
   const roof = box(g, -1.9, 0, -2.5, 1.9, 0.05, 1.0, rust); roof.position.set(0, 2.5, -0.75); roof.rotation.x = 0.13; // a rusty tin roof sloping to the road
   for (let i = -1.8; i <= 1.8; i += 0.3) { const r = box(g, i - 0.02, 0, -2.5, i + 0.02, 0.06, 1.0, 0x6d4630); r.position.set(i, 2.53, -0.75); r.rotation.x = 0.13; } // its ribs
-  sign(g, 'রহিম চাচার চা', 2.2, 0.42, 0, 2.55, 1.03);
+  sign(g, o.sign || 'রহিম চাচার চা', 2.2, 0.42, 0, 2.55, 1.03);
   // shelves on the back wall: jars of biscuits, tins, a calendar
   box(g, -1.4, 1.35, -2.2, 1.4, 1.39, -1.9, wood);
   for (let i = 0; i < 6; i++) cyl(g, -1.2 + i * 0.45, 1.39, -2.05, 0.09, 0.09, 0.24, [0xe7d8b0, 0xc8e0e8, 0xf0c080][i % 3], 10, { transparent: true, opacity: 0.85 });

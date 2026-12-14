@@ -31,7 +31,7 @@ import { createWorldStream } from './engine/worldstream.js';
 import { createFuelStations } from './fuelstations.js';
 import { createLandmarks } from './landmarks.js';
 import { createTunnel } from './tunnel.js';
-import { ROLES, CAST, BACKGROUNDS, mayDrive, mapBg } from './story.js';
+import { ROLES, CAST, BACKGROUNDS, BIO, mayDrive, mapBg } from './story.js';
 import { createDirector, BEAT, MUFTI_STEPS } from './story_director.js';
 const STORY_TEXT = await import('./story_text.js').catch(() => ({})); // the story's words (EN/BN); empty until written
 import { createPhysics, loadRapier, VEHICLES } from './physics.js';
@@ -97,6 +97,49 @@ try {
   M = await loadMap(WORLD + (MAN.base || 'base.json'));
 } catch (e) { $('progt').textContent = t('Could not load the map: {e}', { e: e.message }); throw e; }
 const [HX, HZ] = M.half;
+// Dhanmondi Lake's bridges are raised decks: the map has them at water level (two-vertex ways, so the build gave them
+// no deck). Each bridge over the lake (and the island paths between them, which lie in the water) gets a deck with
+// stairs (footbridges: 2 m up, steep enough to be drawn as steps) or ramps (road bridges: 2.5 m, 11%) at each free
+// end; where two raised ways meet the deck runs level. roads.js, physics, GPS and the walk/drive heights all follow.
+(function raiseLakeBridges() {
+  const LX0 = -2760, LX1 = -1780, LZ0 = -520, LZ1 = 1320, inLakeBox = (x, z) => x > LX0 && x < LX1 && z > LZ0 && z < LZ1;
+  const lakes = M.water.filter(f => { for (let i = 0; i < f.length; i += 2) if (inLakeBox(f[i], f[i + 1])) return f.length > 40; return false; });
+  const wet = (x, z) => lakes.some(f => inPoly(x, z, f));
+  const R = M.roads, INFO = M.roadInfo || [], RH = M.roadH || (M.roadH = new Array(R.length).fill(0));
+  const samples = r => { const out = []; for (let k = 1; k + 3 < r.length; k += 2) { const L = Math.hypot(r[k + 2] - r[k], r[k + 3] - r[k + 1]), n = Math.max(1, Math.ceil(L / 2)); for (let j = 0; j <= n; j++) out.push([r[k] + (r[k + 2] - r[k]) * j / n, r[k + 1] + (r[k + 3] - r[k + 1]) * j / n]); } return out; };
+  const pick = [];
+  for (let i = 0; i < R.length; i++) {
+    const r = R[i], inf = INFO[i] || [5, 0]; if (RH[i] || !inLakeBox(r[1], r[2])) continue;
+    const S = samples(r), nWet = S.filter(p => wet(p[0], p[1])).length;
+    if ((inf[1] & 2) && nWet > 0) pick.push(i);                       // a bridge over the water
+    else if (inf[0] === 7 && nWet === S.length && S.length > 1) pick.push(i); // an island path, all in the water
+  }
+  const key = (x, z) => Math.round(x * 10) + ',' + Math.round(z * 10), ends = new Map();
+  for (const i of pick) { const r = R[i]; for (const k of [key(r[1], r[2]), key(r[r.length - 2], r[r.length - 1])]) ends.set(k, (ends.get(k) || 0) + 1); }
+  let n = 0;
+  for (const i of pick) {
+    const r = R[i], foot = (INFO[i] || [5])[0] === 7, grade = foot ? 0.5 : 0.11;
+    const P = []; for (let k = 1; k < r.length; k += 2) P.push([r[k], r[k + 1]]);
+    const cum = [0]; for (let k = 1; k < P.length; k++) cum.push(cum[k - 1] + Math.hypot(P[k][0] - P[k - 1][0], P[k][1] - P[k - 1][1]));
+    const L = cum[cum.length - 1]; if (L < 4) continue;
+    const freeA = ends.get(key(P[0][0], P[0][1])) < 2, freeB = ends.get(key(P[P.length - 1][0], P[P.length - 1][1])) < 2;
+    let H = foot ? 2 : 2.5; const nr = (freeA ? 1 : 0) + (freeB ? 1 : 0);
+    if (nr && H / grade * nr > L * 0.8) H = L * 0.8 / nr * grade; // a short span: a lower deck
+    const d = H / grade, h = s => Math.min(H, freeA ? s / d * H : H, freeB ? (L - s) / d * H : H);
+    const knees = [freeA ? d : null, freeB ? L - d : null].filter(v => v !== null && v > 0.05 && v < L - 0.05);
+    const pts = []; // the vertices plus the knees where the ramps meet the deck
+    for (let k = 0; k < P.length; k++) {
+      pts.push([P[k][0], P[k][1], cum[k]]);
+      if (k + 1 < P.length) for (const sk of knees) if (sk > cum[k] && sk < cum[k + 1]) { const t = (sk - cum[k]) / (cum[k + 1] - cum[k]); pts.push([P[k][0] + (P[k + 1][0] - P[k][0]) * t, P[k][1] + (P[k + 1][1] - P[k][1]) * t, sk]); }
+    }
+    pts.sort((u, v) => u[2] - v[2]);
+    R[i] = [r[0], ...pts.flatMap(q => [+q[0].toFixed(2), +q[1].toFixed(2)])];
+    RH[i] = pts.map(q => +h(q[2]).toFixed(2));
+    if (INFO[i]) INFO[i][1] |= 2; // (an island path is now a bridge too)
+    n++;
+  }
+  console.log('[load] Dhanmondi Lake: raised', n, 'bridges and island paths');
+})();
 const BUILDING_COUNT = MAN.tiles.reduce((s, tl) => s + tl[2], 0); // for the ready text
 // roads at ground level (no flyover decks, ramps or tunnels): where cars park, lamps stand and people spawn
 const GROUND_ROADS = M.roads.filter((r, i) => !(M.roadH && M.roadH[i]) && !((M.roadInfo && M.roadInfo[i] ? M.roadInfo[i][1] : 0) & 10));
@@ -348,6 +391,8 @@ const adMat = new THREE.MeshLambertMaterial({ map: adTex, vertexColors: true });
 const roofMat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
 const waterPolys = M.water.map(f => { let a = 1e9, b = -1e9, c = 1e9, d = -1e9; for (let i = 0; i < f.length; i += 2) { a = Math.min(a, f[i]); b = Math.max(b, f[i]); c = Math.min(c, f[i + 1]); d = Math.max(d, f[i + 1]); } return { pts: f, minx: a, maxx: b, minz: c, maxz: d }; });
 const inWater = (x, z) => waterPolys.some(w => x > w.minx && x < w.maxx && z > w.minz && z < w.maxz && inPoly(x, z, w.pts));
+// in the water here, unless standing on a deck above it (the raised lake bridges' low ramp ends)
+const lakeAt = (x, z, y = 0) => inWater(x, z) && !(roads.heightAt(x, z, y) > 0.3);
 // buildings in the way of a road: OSM outlines that sit in the middle of a main road, or rise through a flyover or the
 // expressway (a deck passing a tall block), are left out (not drawn, no collision), like the metro's. Cells of 4 m along
 // the core of each carriageway (ground roads up to cls 4, every deck) hold the lowest deck height there (0 = ground).
@@ -595,7 +640,7 @@ for (const tl of world.loadedTiles()) phys.addBuildingTile(physKey(tl), tl.build
 // stray dogs. Fires and camps (safeList, Nishi section) are no-go circles for the Nishi.
 await stage(pick('Teaching the Nishi the streets…', 'নিশিরা রাস্তা চিনে নিচ্ছে…'), 66);
 const aiT0 = performance.now();
-const ai = await createAI({ THREE, roads, metro, attackDy: 2.5, talkRange: 7, buildBudgetMs: 2 })
+const ai = await createAI({ THREE, roads, metro, attackDy: 2.5, talkRange: 7, buildBudgetMs: 2, isWater: (x, z) => inWater(x, z) })
   .catch(e => { $('progt').textContent = t('Could not load the map: {e}', { e: 'navigation (recast-navigation WASM from jsDelivr): ' + e.message }); throw e; });
 world.onTileLoaded(tl => ai.addBuildingTile(physKey(tl), tl.buildings)); // the stream has already dropped metro.skipRing buildings
 world.onTileUnloaded(tl => ai.removeBuildingTile(physKey(tl)));
@@ -635,10 +680,10 @@ function refreshFurniture(x, z) {
 // ================================================================ vehicles
 await stage('Parking cars, CNGs and rickshaws…', 64);
 const VT = {
-  sedan: { hl: 2.2, hw: 0.86, max: 24, acc: 6, brake: 12, wb: 2.6, steer: 0.55, fuelUse: 0.22, flood: 0.42, protect: 0.3, cam: [7, 2.6], R: 320, cap: 260, name: 'Sedan', r: 0.31 },
-  cng: { hl: 1.32, hw: 0.66, max: 15, acc: 4.5, brake: 9, wb: 1.9, steer: 0.6, fuelUse: 0.15, flood: 0.58, protect: 0.6, cam: [5.5, 2.4], R: 280, cap: 140, name: 'CNG auto-rickshaw', r: 0.25 },
-  rick: { hl: 1.22, hw: 0.62, max: 6.5, acc: 2.2, brake: 6, wb: 1.6, steer: 0.6, fuelUse: 0, flood: 0.95, protect: 1, cam: [4.8, 2.2], R: 260, cap: 240, name: 'Rickshaw', r: 0.36 },
-  bus: { hl: 5.3, hw: 1.27, max: 16, acc: 2.4, brake: 7, wb: 6.6, steer: 0.5, fuelUse: 0.3, flood: 0.85, protect: 0.15, cam: [14, 4.8], R: 360, cap: 50, name: 'Bus', r: 0.5 },
+  sedan: { hl: 2.2, hw: 0.86, max: 55.6, acc: 6, brake: 12, wb: 2.6, steer: 0.55, fuelUse: 0.22, flood: 0.42, protect: 0.3, cam: [7, 2.6], R: 320, cap: 260, name: 'Sedan', r: 0.31 },
+  cng: { hl: 1.32, hw: 0.66, max: 27.8, acc: 4.5, brake: 9, wb: 1.9, steer: 0.6, fuelUse: 0.15, flood: 0.58, protect: 0.6, cam: [5.5, 2.4], R: 280, cap: 140, name: 'CNG auto-rickshaw', r: 0.25 },
+  rick: { hl: 1.22, hw: 0.62, max: 13.9, acc: 2.2, brake: 6, wb: 1.6, steer: 0.6, fuelUse: 0, flood: 0.95, protect: 1, cam: [4.8, 2.2], R: 260, cap: 240, name: 'Rickshaw', r: 0.36 },
+  bus: { hl: 5.3, hw: 1.27, max: 50, acc: 2.4, brake: 7, wb: 6.6, steer: 0.5, fuelUse: 0.3, flood: 0.85, protect: 0.15, cam: [14, 4.8], R: 360, cap: 50, name: 'Bus', r: 0.5 },
 };
 // the sedan: the converted compact car (assets/vehicles/sedan.glb, tools/blender/convert_sedan.py), else the built-in one
 // the CNG: "CNG" by asrafullislamsiam (Sketchfab, CC BY 4.0) converted by tools/blender/convert_cng.py, else the built-in one
@@ -716,6 +761,9 @@ for (const r of GROUND_ROADS) {
     }
   }
 }
+// Khilkhet's roads are clear: Asif and Shihab drive off from there (story_director STARTS.khilkhet). No abandoned cars
+// within 1 km of it (the start cars are placed later, by the story)
+{ const KX = 2450, KZ = -8880, KR = 1000; for (const v of veh) if (Math.hypot(v.x - KX, v.z - KZ) < KR) { v.blocked = true; gDel(vehGrid, v.id, v.x, v.z); } }
 // instanced pools: only vehicles near the player are drawn
 const pools = {};
 const paintMats = []; // glossy paint reflects the day sky, faded at night, never the night HDRI: its city lights, mirrored
@@ -970,9 +1018,9 @@ function benchSitDown(b) {
   say(pick('You sit on the bench. E or walk to get up.', 'আপনি বেঞ্চে বসলেন। উঠতে E চাপুন বা হাঁটুন।'));
 }
 function benchStand(msgOn = true) { if (!benchSit) return; benchSit = null; pc.teleport(player.x, player.y, player.z); if (msgOn) say(pick('You get up.', 'আপনি উঠে দাঁড়ালেন।')); }
-function placeStall(id, s) {
+function placeStall(id, s, build) {
   const spot = roadsideSpot(s[0], s[1]); if (!spot) return null;
-  const B = id === 'rahim' ? buildTeaStall(THREE) : buildBakery(THREE), a = spot.a, c = Math.cos(a), si = Math.sin(a);
+  const B = build ? build() : id === 'rahim' ? buildTeaStall(THREE) : buildBakery(THREE), a = spot.a, c = Math.cos(a), si = Math.sin(a);
   const W = (lx, lz) => ({ x: spot.x + lx * c + lz * si, z: spot.z - lx * si + lz * c });
   B.group.position.set(spot.x, 0, spot.z); B.group.rotation.y = a; scene.add(B.group);
   B.boxes.forEach((b, k) => { const w = W(b.cx, b.cz); phys.addBox('stall_' + id + k, w.x, b.cy, w.z, b.hx, b.hy, b.hz, a); });
@@ -983,13 +1031,14 @@ for (const [id, d] of Object.entries(NPCS)) {
   const s = M.spots[id];
   await world.ready(s[0], s[1]);
   const st0 = id === 'rahim' || id === 'ayesha' ? placeStall(id, s) : null;
-  const p = st0 ? st0.post : nearestRoadPoint(s[0], s[1], 4, 250);
+  const side = st0 ? null : roadsideSpot(s[0], s[1], 4, 250, 1.6, [[0, 0], [0, -2.2], [1.6, -2.2]]); // people stand off the road
+  const p = st0 ? st0.post : side || nearestRoadPoint(s[0], s[1], 4, 250);
   const made = makePerson(d.look, pick(d.name, d.nameBn), pick(d.role, d.roleBn)), g = made.root;
   g.position.set(p.x, 0, p.z); scene.add(g);
   const fire = new THREE.Group();
   fire.add(new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.35, 0.9, 10).translate(0, 0.45, 0), new THREE.MeshLambertMaterial({ color: 0x5b3b2a })));
   const flame = new THREE.Mesh(new THREE.ConeGeometry(0.3, 0.7, 7).translate(0, 1.2, 0), new THREE.MeshBasicMaterial({ color: 0xffa23a })); fire.add(flame);
-  const fp = st0 ? st0.fire : freeSpot(p.x + 1.6, p.z + 1.2, 0.5) || { x: p.x + 1.6, z: p.z }; fire.position.set(fp.x, 0, fp.z); scene.add(fire);
+  const fp = st0 ? st0.fire : side ? (freeSpot(p.x - Math.sin(side.a) * 2.2 + Math.cos(side.a) * 1.6, p.z - Math.cos(side.a) * 2.2 - Math.sin(side.a) * 1.6, 0.5) || p) : freeSpot(p.x + 1.6, p.z + 1.2, 0.5) || { x: p.x + 1.6, z: p.z }; // their fire behind them, off the road fire.position.set(fp.x, 0, fp.z); scene.add(fire);
   npcObjs[id] = { id, ...d, x: p.x, z: p.z, hx: p.x, hz: p.z, g, ch: made.ch, flame, fx: fp.x, fz: fp.z, post: st0 ? st0.post : null, atPost: !!st0 };
   if (st0) g.rotation.y = st0.post.yaw;
   // an AI agent: wanders within ~8 m of the fire by day, stands at it by night, talks when the player is near. Until the
@@ -1000,6 +1049,19 @@ for (const [id, d] of Object.entries(NPCS)) {
     const r = npcObjs.rahim;
     spawnPt = stalls.rahim ? stalls.rahim.W(1.4, 3.4) : freeSpot(r.x + 6, r.z + 4, 0.5) || { x: r.x + 3, z: r.z };
     starter = placeStarter(r);
+  }
+}
+// the tea stall at the airport's arrival gate: Saadad waits there for Asif's car (story_director pickupWait), with a cup
+// of tea and a snack (E at the stall) and its benches
+let airTea = null;
+const atTeaCounter = () => { if (!airTea || player.veh) return false; const c = airTea.st.W(0.85, 0.15); return Math.hypot(player.x - c.x, player.z - c.z) < 1.4; }; // standing at the tea counter
+{
+  const A = [800, -10950]; await world.ready(A[0], A[1]);
+  const st = placeStall('airport', A, () => buildTeaStall(THREE, { sign: 'চা-নাস্তা' }));
+  if (st) {
+    const look = { ...NPCS.sumon.look }, made = makePerson(look, pick('Tea seller', 'চা-ওয়ালা'), pick('Airport gate', 'এয়ারপোর্ট গেট'));
+    made.root.position.set(st.post.x, 0, st.post.z); made.root.rotation.y = st.post.yaw; scene.add(made.root);
+    airTea = { st, g: made.root, ch: made.ch, lastSnack: -1e9 };
   }
 }
 { const s = M.spots.ghat; await world.ready(s[0], s[1]); const p = nearestRoadPoint(s[0], s[1], 2, 300); GHAT = { x: p.x, z: p.z }; }
@@ -1402,10 +1464,12 @@ phys.onImpact(e => {
   if (e.dv > 10) { S.hp -= (e.dv - 10) * (sedan ? 0.8 : 2); hurtT = 0.4; }
 });
 // before phys.step: fuel, flood, stall and stamina decide what reaches the physics vehicle
+// each vehicle's own top speed: the type's (car 200, CNG 100, rickshaw 50, bus 180 km/h, physics.js) within ±5%, fixed per vehicle
+const vehSpeedVar = v => { const f = Math.sin((v.id + 1) * 12.9898) * 43758.5453; return 0.95 + 0.1 * (f - Math.floor(f)); };
 function driveInput(dt) {
   const v = player.veh, T = VT[v.t], D = drive;
   const thr = Math.max(keys.KeyW ? 1 : 0, GP.throttle, TC.thr), brk = Math.max(keys.KeyS ? 1 : 0, GP.brake, TC.brk), st = clamp((keys.KeyA ? 1 : 0) - (keys.KeyD ? 1 : 0) - GP.mx - TC.steer, -1, 1);
-  let power = thr, scale = (v.t === 'rick' && perk('driver') ? 1.25 : perk('driver') ? 1.08 : 1) * (1 - Math.min(0.7, weather.flood * 1.1));
+  let power = thr, scale = (v.t === 'rick' && perk('driver') ? 1.25 : perk('driver') ? 1.08 : 1) * (1 - Math.min(0.7, weather.flood * 1.1)) * vehSpeedVar(v);
   const flooded = weather.flood > T.flood && (v.y || 0) < 1, noFuel = T.fuelUse > 0 && v.fuel <= 0;
   if (v.t === 'rick') { if (thr) S.stam = Math.max(0, S.stam - (perk('driver') ? 3.5 : 7) * dt); if (S.stam <= 0) { power *= 0.35; scale *= 0.5; } }
   if (flooded || noFuel) { power = 0; if (thr && D.stallMsg <= 0) { say(t(flooded ? 'The engine is flooded. Wait for the water to drop, or take a rickshaw.' : 'Out of fuel. Use a fuel can (R) or walk.')); D.stallMsg = 6; } }
@@ -1420,7 +1484,7 @@ function updateDriving(dt, day) {
   v.x = q.x; v.y = q.y; v.z = q.z; v.a = q.a; D.speed = q.speed; D.steer = q.wheels[0].steer;
   const brk = D.brk, thr = D.thr, fx = Math.cos(v.a), fz = -Math.sin(v.a), off = T.hl - T.hw;
   _p1.x = v.x + fx * off; _p1.z = v.z + fz * off; _p2.x = v.x - fx * off; _p2.z = v.z - fz * off;
-  if (v.y < 1 && (inWater(_p1.x, _p1.z) || inWater(_p2.x, _p2.z))) { // lakes: back to the last dry spot
+  if (v.y < 1 && (lakeAt(_p1.x, _p1.z, v.y) || lakeAt(_p2.x, _p2.z, v.y))) { // lakes: back to the last dry spot
     const w = D.dry; D.pv.teleport(w.x, w.y, w.z, w.a); v.x = w.x; v.y = w.y; v.z = w.z; v.a = w.a;
     if (Math.abs(D.speed) > 1) say(t('Too deep to drive into the lake.')); D.speed = 0;
   } else if (q.grounded) { const w = D.dry; w.x = v.x; w.y = v.y; w.z = v.z; w.a = v.a; }
@@ -1637,7 +1701,7 @@ const voices = createVoices({ getAC: () => AC, getLang: () => lang, VOICES, getO
 // A line is found by its speaker and its Bangla text (FNV-1a over UTF-16 units, as tools write the manifest); lines
 // spoken by several voices at once (the friends' "Apa, no!!", the voices from the bank) have several files.
 const VO = { manifest: null, buf: new Map(), playing: [], duck: 0, out: null };
-const VO_VER = 2; // raise when clips are re-recorded: /assets is cached for a day, and the old takes would keep playing
+const VO_VER = 3; // raise when clips are re-recorded: /assets is cached for a day, and the old takes would keep playing
 fetch('assets/sounds/voice/manifest.json?v=' + VO_VER).then(r => r.ok ? r.json() : null).then(m => { VO.manifest = m; }).catch(() => {});
 function voKey(who, bn) { let h = 0x811c9dc5; const s = who + '|' + bn; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; } return h.toString(16).padStart(8, '0'); }
 const voEntry = (who, bn) => (VO.manifest && who && bn && VO.manifest[voKey(who, bn)]) || null;
@@ -1671,7 +1735,7 @@ function voPlay(who, bn, l = {}) {
     const src = AC.createBufferSource(); src.buffer = b; let node = src;
     if (radio) { const hp = AC.createBiquadFilter(), lp = AC.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 380; lp.type = 'lowpass'; lp.frequency.value = l.via === 'phone' ? 3400 : 2600; node.connect(hp); hp.connect(lp); node = lp; }
     if (eerie) { const lp = AC.createBiquadFilter(), dl = AC.createDelay(1), fb = AC.createGain(), mix = AC.createGain(); lp.type = 'lowpass'; lp.frequency.value = 2400; dl.delayTime.value = 0.23; fb.gain.value = 0.35; node.connect(lp); lp.connect(mix); lp.connect(dl); dl.connect(fb); fb.connect(dl); dl.connect(mix); node = mix; }
-    const g = AC.createGain(); g.gain.value = e.f.length > 1 ? 0.75 : 1; node.connect(g); g.connect(VO.out);
+    const g = AC.createGain(); g.gain.value = (e.f.length > 1 ? 0.75 : 1) * (l.gain ?? 1); node.connect(g); g.connect(VO.out);
     src.start(Math.max(AC.currentTime, at + i * 0.04)); VO.playing.push(src); src.onended = () => { const k = VO.playing.indexOf(src); if (k >= 0) VO.playing.splice(k, 1); };
   };
   e.f.forEach((f, i) => { const b = VO.buf.get(f); if (b) start(f, i, b); else voBuffer(f).then(b => start(f, i, b)).catch(() => {}); });
@@ -1700,9 +1764,10 @@ function updateBarks() {
     b.next = playT + 20 + Math.random() * 15;
   }
   if (!cat) return;
-  const { x, key } = choose(cat), line = pick(x.en, x.bn);
+  if (VO.playing.length) return; // (a story line is being spoken: the bark waits)
+  const { x, key } = choose(cat), line = pick(x.en, x.bn), gain = clamp(1 - d / 14, 0.3, 1);
   say(`${npcName(n)}: ${line}`);
-  voices.say(n.id, line, { key, gain: clamp(1 - d / 14, 0.3, 1) });
+  if (!voPlay(n.id, x.bn, { gain })) voices.say(n.id, line, { key, gain }); // a recorded voice (bark_*.mp3), else the synthesised one
 }
 let talkAt = null;
 function renderInv() {
@@ -1865,7 +1930,14 @@ function interact() {
   if (metro.stalled.inCab) { const r = metro.stalled.exitCab(); if (r) { if (r.msg) say(r.msg); placePlayer(r.x, r.y, r.z); player.yaw = r.yaw; } return; }
   if (benchSit) { benchStand(); return; }
   if (director.interact()) return; // the story's own E actions (Rahim's jobs, the mosque, the train)
+  if (atTeaCounter()) { // tea and biscuits at the gate
+    if (playT - airTea.lastSnack < 45) { say(pick('Tea seller: You just had some, bhai. Come back in a little while.', 'চা-ওয়ালা: এই তো খাইলেন, ভাই। একটু পরে আবার আসেন।')); voPlay('teaseller', 'এই তো খাইলেন, ভাই। একটু পরে আবার আসেন।'); return; }
+    airTea.lastSnack = playT; S.food = Math.min(100, S.food + 20); S.water = Math.min(100, S.water + 25); S.stam = 100; sfx('pick');
+    say(pick('Tea seller: Hot tea and biscuits, bhai.', 'চা-ওয়ালা: গরম চা আর বিস্কুট নেন, ভাই।')); voPlay('teaseller', 'গরম চা আর বিস্কুট নেন, ভাই।'); say(pick('You have tea and a snack. Hunger and thirst ease.', 'চা আর বিস্কুট খেলেন। ক্ষুধা আর তৃষ্ণা কমলো।'));
+    return;
+  }
   if (!player.veh && !ride && !seatIn) { const b = benchSeat(1.3); if (b) { benchSitDown(b); return; } }
+
   const mp = !player.veh && metro.prompt(player.x, player.z, player.y);
   if (mp) { const r = metro.interact(mp.id); if (r) { if (r.msg) say(r.msg); if (r.ride === false) placePlayer(r.x, r.y, r.z); if (r.ride === true) { const rp = metro.riderPose(); if (rp) { player.yaw = rp.yaw; player.pitch = 0; } } } return; }
   const n = nearestNpc(player.veh ? 6 : 3.2);
@@ -1889,7 +1961,7 @@ function interact() {
     if (r.water) S.water = Math.min(100, S.water + r.water);
     if (r.hp) S.hp = Math.min(100, S.hp + r.hp);
     if (r.msg) say(r.msg); if (r.stamina) sfx('pick');
-  } else if (player.y < 1 && (inWater(player.x, player.z) || weather.flood > 0.3)) {
+  } else if (player.y < 1 && (lakeAt(player.x, player.z, player.y) || weather.flood > 0.3)) {
     S.water = Math.min(100, S.water + 25); S.hp -= 8; say(t(weather.flood > 0.3 ? 'You drink the flood water. It tastes of the drains.' : 'You drink lake water. Thirst eases, but your stomach turns.')); sfx('hurt');
   }
 }
@@ -2019,7 +2091,7 @@ function newGame(char) {
   metro.cancelRide();
   resetWorld();
   Object.assign(S, { hp: 100, food: 85, water: 80, stam: 100 });
-  Object.assign(inv, { food: 1, water: 1, med: 0, scrap: 2, fuel: 0 });
+  Object.assign(inv, { food: 3, water: 3, med: 2, scrap: 2, fuel: 0 }); // every friend sets out with 3 food, 3 water, 2 medkits
   Object.assign(player, { yaw: Math.atan2(-(npcObjs.rahim.x - spawn.x), -(npcObjs.rahim.z - spawn.z)), pitch: 0 }); placePlayer(spawn.x, 0, spawn.z);
   game = { t: 8, day: 1, kills: 0, dead: false, paused: game.paused, bat: 1, q: 0, qa: false, ayeshaT: 0, pins: [], won: false, char: char || game.char || randomChar(), tp: game.tp };
   if (game.char && game.char.role && (char || wasStory)) director.start(game.char.role); // the five-friends story: day 0, the prologue start
@@ -2124,7 +2196,7 @@ function update(dt) {
       if (onDeck) { const c = Lc.carry(player.x, player.y, player.z); pc.shift(c.dx, c.dy, c.dz); player.x += c.dx; player.z += c.dz; player.yaw += c.dyaw; }
       if (coop() && net.isHost && Lc.voyage && Lc.voyage.departed && (launchSync -= dt) <= 0) { launchSync = 0.5; net.story(game.story ? game.story.beat : 0, { snap: Lc.snapshot() }); }
       const st2 = Lc.voyage && Lc.voyage.departed ? Lc.state() : null; // someone went over the side: hands pull them back
-      if (st2 && !player.veh && player.y < 1 && inWater(player.x, player.z) && Math.hypot(player.x - st2.x, player.z - st2.z) < 150) {
+      if (st2 && !player.veh && player.y < 1 && lakeAt(player.x, player.z, player.y) && Math.hypot(player.x - st2.x, player.z - st2.z) < 150) {
         overboardT += dt; if (overboardT > 2) { overboardT = 0; const p = Lc.deckSpot((Math.random() * Lc.deckSpots) | 0); placePlayer(p.x, p.y + 0.05, p.z); pc.teleport(p.x, p.y + 0.1, p.z); say(pick('Hands pull you back over the rail.', 'কারা যেন রেলিং টপকে আপনাকে টেনে তুলল।')); }
       } else overboardT = 0;
     } }
@@ -2226,7 +2298,7 @@ function update(dt) {
     mx += GP.mx + TC.mx; mz += GP.mz + TC.mz; // gamepad left stick, touch joystick (0 when none)
     if (keys.ArrowLeft) player.yaw += dt * 2.2; if (keys.ArrowRight) player.yaw -= dt * 2.2;
     if (keys.ArrowUp) player.pitch = Math.min(1.4, player.pitch + dt * 1.5); if (keys.ArrowDown) player.pitch = Math.max(-1.4, player.pitch - dt * 1.5);
-    const moving = mx || mz; wet = player.y < 1 && inWater(player.x, player.z);
+    const moving = mx || mz; wet = player.y < 1 && lakeAt(player.x, player.z, player.y);
     sprint = (keys.ShiftLeft || GP.sprint || TC.sprint) && moving && S.stam > 1 && !wet;
     const speed = (sprint ? (perk('cricketer') ? 8.4 : 7.5) : 4.4) * (wet ? 0.45 : 1) * (S.hp < 25 ? 0.75 : 1) * (W.flood > 0.2 ? 1 - W.flood * 0.6 : 1);
     if (rodeTrain) { rodeTrain = false; pc.teleport(player.x, player.y, player.z); } // off the train (any way): the walker starts here
@@ -2319,6 +2391,13 @@ function update(dt) {
     }
   }
   addaStage.update(dt);
+  if (airTea) { // the airport tea seller: stirs, looks up to talk to whoever comes to the counter
+    const P0 = airTea.st.post, dv = Math.hypot(player.x - P0.x, player.z - P0.z);
+    if (dv < 100) {
+      airTea.st.B.steam.update(dt);
+      if (airTea.ch) { const talk = dv < 2.8; airTea.g.rotation.y = talk ? Math.atan2(player.x - P0.x, player.z - P0.z) : P0.yaw; airTea.ch.play(talk ? 'Talk' : 'StirTea', 0.4); airTea.ch.update(dt); }
+    }
+  }
   if (nc) { campLight.position.set(nc.fx, 2, nc.fz); campLight.intensity = (2.4 + Math.sin(performance.now() / 70) * 0.4) * lerp(1, 0.2, day); } else campLight.intensity = 0;
   if (S.food > 50 && S.water > 50) S.hp += dt * (nearFire ? 1.5 : 0.25) * (perk('doctor') ? 1.5 : 1);
   if (player.veh) updatePlayerModel(dt, false, false);
@@ -2358,6 +2437,13 @@ function update(dt) {
   const sw = swingT > 0 ? Math.sin((1 - swingT / 0.45) * Math.PI) : 0;
   batMesh.rotation.set(-0.5 - sw * 1.3, sw * 0.9, -0.35 - sw * 0.6);
 
+  if (airTea && director.pickupWait() && !player.veh && !ride && !seatIn) { // Saadad waits at the gate until Asif's car comes
+    const c = airTea.st.W(0, 3), dx = player.x - c.x, dz = player.z - c.z, d = Math.hypot(dx, dz), R = 32;
+    if (d > R) {
+      placePlayer(c.x + dx / d * R, player.y, c.z + dz / d * R);
+      if (playT - (airTea.warnT || -99) > 6) { airTea.warnT = playT; say(pick('Asif and Shihab are on their way by car. Wait here: have a cup of tea at the stall.', 'আসিফ আর শিহাব গাড়ি নিয়ে আসছে। এখানেই অপেক্ষা করুন: দোকানে বসে এক কাপ চা খান।')); }
+    }
+  }
   // objective & waypoint beams
   const o = objective(); beam.visible = !!o; if (o) beam.position.set(o.x, 0, o.z);
   updatePins();
@@ -2425,6 +2511,7 @@ function hud() {
     const stp = metro.stalled.prompt(player.x, player.z, player.y);
     if (stp) msg = stp.text;
     else if (benchSit) msg = pick('E or move  Stand up', 'E বা হাঁটলে  উঠে দাঁড়ান');
+    else if (atTeaCounter()) msg = pick('E  Have tea and a snack', 'E  চা-নাস্তা খান');
     else if (!player.veh && benchSeat(1.3)) msg = pick('E  Sit on the bench', 'E  বেঞ্চে বসুন');
     else if (mp) msg = mp.text;
     else if (n) msg = t('E  Talk to {name}', { name: npcName(n) });
@@ -2436,7 +2523,7 @@ function hud() {
     else if (coop() && nearestRideable(2.2)) { const rr = nearestRideable(2.2), free = SEATS[rr.s.veh.t].length - seatsTaken(rr.id).size; msg = free > 0 ? tpl(pick('F  Ride with {n} ({f} seats free)', 'F  {n}-এর সাথে উঠুন ({f}টি সিট খালি)'), { n: rr.name, f: digits(free) }) : tpl(pick('{n}\'s vehicle is full', '{n}-এর গাড়িতে জায়গা নেই'), { n: rr.name }); }
     else if (coop() && nearestTeammate(3)) msg = tpl(pick('Y  Give items to {n}', 'Y  {n}-কে জিনিস দিন'), { n: nearestTeammate(3).name });
     else if (vv) { const nm = vv.quest ? t('peacock rickshaw') : vehName(vv); msg = tpl(pick('F  {v}: drive or get on', 'F  {v}: চালাবেন, না যাত্রী হবেন'), { v: nm }) + (VT[vv.t].fuelUse ? t(' (fuel {f}%)', { f: Math.round(vv.fuel) }) : ''); }
-    else if (player.y < 1 && (inWater(player.x, player.z) || weather.flood > 0.3)) msg = t('E  Drink the water (risky)');
+    else if (player.y < 1 && (lakeAt(player.x, player.z, player.y) || weather.flood > 0.3)) msg = t('E  Drink the water (risky)');
   }
   if (vchoice && (player.veh || Math.hypot(vchoice.v.x - player.x, vchoice.v.z - player.z) > VT[vchoice.v.t].hl + 3)) vchoiceClose(); // walked away
   pr.textContent = msg; pr.style.display = msg ? 'block' : 'none';
@@ -2534,7 +2621,7 @@ function updatePlayerModel(dt, moving, sprint) {
     m.visible = game.tp && !v;
     m.position.set(player.x, player.y, player.z); m.rotation.set(0, player.yaw + Math.PI, 0);
     if (playerChar) { // walk, run or sprint forward, backpedal, side-step, wade: from the real movement (locomote)
-      const slow = player.y < 1 && (inWater(player.x, player.z) || weather.flood > 0.3);
+      const slow = player.y < 1 && (lakeAt(player.x, player.z, player.y) || weather.flood > 0.3);
       const lo = locomote(playerChar, myLoco, player.x, player.z, player.yaw, dt, slow, metro.riding());
       const busy = playerChar.current() === 'Swing' || playerChar.current() === 'Death';
       if (benchSit) { playerChar.play('Sit', 0.25); m.position.y = 0.04; } // on a stall bench
@@ -2846,7 +2933,7 @@ const director = createDirector({
     leaveVehicles(); placePlayer(p.x, 0, p.z); player.yaw = Math.atan2(-(f.x - p.x), -(f.z - p.z)); await prepareArea(p.x, p.z);
   },
   setRoomClock: (t, day) => net.transport?.room?.setClock?.(net.code, t, day),
-  roomRoles: () => roomRoles(), mayDrive: kind => mayDrive(kind, myRole(), roomRoles()),
+  roomRoles: () => roomRoles(), botRoles: () => coop() ? botRoles() : [], mayDrive: kind => mayDrive(kind, myRole(), roomRoles()),
   rahim: () => npcObjs.rahim, sfx, listItems,
   barrelsNear: (x, z, r) => barrels.filter(b => Math.hypot(b.x - x, b.z - z) < r).length,
   vehNear(t, x, z, r) { let hit = false; gQuery(vehGrid, x, z, r, i => { const v = veh[i]; if (v.t === t && !v.driven && Math.hypot(v.x - x, v.z - z) < r) hit = true; }); return hit; },
@@ -3056,6 +3143,13 @@ function lobbyRender() {
     li.querySelector('.nm').textContent = pick(ROLE_LABEL[r][0], ROLE_LABEL[r][1]) + ' · ' + (p ? p.name : pick('(free)', '(খালি)'));
     if (p && p.id === net.hostId) { const tg = document.createElement('span'); tg.className = 'tag h'; tg.textContent = pick('host', 'হোস্ট'); li.append(tg); }
     if (p && p.me) { const tg = document.createElement('span'); tg.className = 'tag'; tg.textContent = pick('you', 'আপনি'); li.append(tg); }
+    const isBot = !p && (roomBotMask & BOT_BIT[r]);
+    if (isBot) { li.querySelector('.dot').classList.add('on'); li.querySelector('.nm').textContent = pick(ROLE_LABEL[r][0], ROLE_LABEL[r][1]) + ' · ' + pick('bot', 'বট'); }
+    if (!p && host) { // the host fills an empty character with a bot, or takes it out again
+      const bt = document.createElement('button'); bt.className = 'lb-bot ghost'; bt.type = 'button'; bt.style.cssText = 'margin-left:auto;padding:2px 10px;font-size:12px;min-height:0';
+      bt.textContent = isBot ? pick('Remove bot', 'বট সরান') : pick('Add bot', 'বট যোগ করুন');
+      bt.onclick = () => setRoomBots(isBot ? roomBotMask & ~BOT_BIT[r] : roomBotMask | BOT_BIT[r]); li.append(bt);
+    }
     return li;
   });
   q('.lb-list').replaceChildren(...rows);
@@ -3091,6 +3185,7 @@ async function coopEnterWorld() {
   netUI.status(pick('Loading the area…', 'এলাকাটি লোড হচ্ছে…'));
   await prepareArea(player.x, player.z);
   netUI.status(''); lobbyClose();
+  if (!resumed && game.story && game.story.beat <= 1) await castRoll(castRollList());
   begin(); if (!resumed) director.arrive();
   if (resumed) say(pick('Welcome back: you are where you left off.', 'আবার স্বাগতম: যেখানে ছিলেন সেখান থেকেই শুরু।'));
   say(tpl(pick('Room {c}: share this code with your friends (pause menu: Copy).', 'রুম {c}: কোডটি বন্ধুদের পাঠান (বিরতি মেনুতে কপি)।'), { c: net.code }));
@@ -3209,7 +3304,7 @@ function coopEndLocal() {
   if (ride) leaveRide(false); giveClose();
   for (const id of [...remotes.keys()]) remoteDrop(id);
   for (const r of rNishi.values()) scene.remove(r.g); rNishi.clear(); for (const r of rDogs.values()) scene.remove(r.g); rDogs.clear();
-  vchat.closeAll(); coopAITgt = null;
+  vchat.closeAll(); coopAITgt = null; botsClear(); for (const v of rBots.values()) scene.remove(v.root); rBots.clear();
   if (game.downed) { game.downed = false; S.hp = Math.max(S.hp, 30); playerChar?.play('Idle', 0.1); }
   netUI.downed(null); netUI.chip('', false); coopRoomUI();
 }
@@ -3306,7 +3401,7 @@ function coopAISnapshot() {
   const nishi = [], dg = [];
   for (const e of enemies) { const a = ai.agent(e.aid); if (a) nishi.push([e.aid, e.x, e.y, e.z, a.yaw, a.anim, Math.max(0, e.hp), e.v, a.fade]); }
   for (const d of dogs) { const a = ai.agent(d.aid); if (a) dg.push([d.aid, a.x, a.y, a.z, a.yaw, d.anim || a.anim || 'Idle', d.coat || 0]); }
-  return { nishi, dogs: dg, tgt: coopAITgt };
+  return { nishi, dogs: dg, bots: botsSnapshot(), tgt: coopAITgt };
 }
 function coopHit(m) { // a teammate's bat or bumper on one of our Nishi
   if (!net.isHost) return;
@@ -3530,11 +3625,85 @@ function coopAllDown() {
 }
 
 // ---- every frame while in a room (also while paused: the room does not wait)
+// ---- bot friends (co-op lobby: the host fills an empty character with a bot). The room keeps which ones as the story
+// flag `bots` (a bitmask, like `cast`). The host runs them: each follows the nearest player, rides along (out of sight)
+// while that player is in a vehicle or a train, comes back beside them on foot, and hits the Nishi close by. They
+// cannot be hurt. Their story lines play (their character is in the game); their story jobs are the players'.
+const BOT_BIT = { asif: 1, saadad: 2, shihab: 4, mueen: 8, nowshad: 16 };
+let roomBotMask = 0;
+const botRoles = () => ROLES.filter(r => roomBotMask & BOT_BIT[r]);
+const botName = r => pick(CAST[r].name[0], CAST[r].name[1]) + pick(' (bot)', ' (বট)');
+function setRoomBots(mask) { roomBotMask = mask; if (coop() && net.isHost) net.flags({ bots: mask }); lobbyRender(); }
+net.on('room', m => { const b = m.story && m.story.flags && m.story.flags.bots; roomBotMask = b | 0; lobbyRender(); });
+net.on('flags', m => { if (m.flags && 'bots' in m.flags) { roomBotMask = m.flags.bots | 0; lobbyRender(); } });
+net.on('joined', p => { if (net.isHost && p && BOT_BIT[p.role] && roomBotMask & BOT_BIT[p.role]) setRoomBots(roomBotMask & ~BOT_BIT[p.role]); }); // a friend takes the bot's place
+const bots = new Map(); // role -> { role, root, ch, aid, x, y, z, yaw, anim, shown, atk, gT, waitT }
+function botModel(role) {
+  const made = makePerson(personOpts(presetChar(role)), botName(role), ''); if (made.root.userData.bang) made.root.userData.bang.visible = made.root.userData.ask.visible = false;
+  scene.add(made.root); return made;
+}
+function botDrop(b) { if (b.aid != null) ai.removeAgent(b.aid); b.aid = null; if (b.root) scene.remove(b.root); }
+function botsClear() { for (const b of bots.values()) botDrop(b); bots.clear(); }
+function botPlace(b, L) { // beside the player it follows, on free ground
+  if (b.aid != null) ai.removeAgent(b.aid);
+  const k = ROLES.indexOf(b.role), a = L.yaw + Math.PI + (k - 2) * 0.5, p = freeSpot(L.x + Math.sin(a) * 2.2, L.z + Math.cos(a) * 2.2, 0.45) || { x: L.x, z: L.z };
+  b.aid = ai.addAgent('ally', { x: p.x, y: L.y || 0, z: p.z }); b.x = p.x; b.z = p.z; b.y = L.y || 0; b.waitT = 0;
+}
+function botLeaders() { // the players a bot may follow: me and my teammates, where they are and whether they are riding
+  const out = [{ x: player.x, y: player.y, z: player.z, yaw: player.yaw, riding: !!(player.veh || ride || seatIn || metro.riding()) || game.dead }];
+  for (const R of remotes.values()) if (R.has) out.push({ x: R.s.x, y: R.s.y, z: R.s.z, yaw: R.s.yaw || 0, riding: !!(R.s.veh || R.s.ride) || R.s.anim === 'Sit' });
+  return out;
+}
+function botsHost(dt) { // the host: bots in and out, following, fighting
+  const want = coopReady && game.story ? botRoles() : [];
+  for (const [r, b] of bots) if (!want.includes(r)) { botDrop(b); bots.delete(r); }
+  const Ls = botLeaders();
+  for (const r of want) {
+    let b = bots.get(r);
+    if (!b) { const m = botModel(r); bots.set(r, b = { role: r, root: m.root, ch: m.ch, aid: null, x: player.x, y: player.y, z: player.z, yaw: 0, anim: 'Idle', shown: 0, atk: 0, gT: 0, waitT: 0 }); }
+    let L = Ls[0], dl = 1e9; for (const q of Ls) { const d = Math.hypot(q.x - b.x, q.z - b.z); if (d < dl) { dl = d; L = q; } }
+    if (L.riding) { if (b.aid != null) { ai.removeAgent(b.aid); b.aid = null; } b.x = L.x; b.y = L.y; b.z = L.z; b.shown = 0; b.anim = 'Sit'; continue; } // aboard with them
+    if (b.aid == null || dl > 70) botPlace(b, L);
+    const a = ai.agent(b.aid); if (!a) { b.aid = null; continue; }
+    b.waitT = a.state === 'wait' ? b.waitT + dt : 0; // no walkable ground here (the tunnel, a deck): out of sight until there is
+    b.x = a.x; b.y = a.y; b.z = a.z; b.yaw = a.yaw; b.shown = b.waitT < 1.5 ? 1 : 0;
+    b.atk -= dt; b.gT -= dt;
+    let foe = null, fd = 9; // the nearest Nishi near the bot (and not far from its player)
+    for (const e of enemies) { if (e.hp <= 0) continue; const d = Math.hypot(e.x - b.x, e.z - b.z); if (d < fd && Math.hypot(e.x - L.x, e.z - L.z) < 30) { fd = d; foe = e; } }
+    if (foe) {
+      if (fd > 1.8) { if (b.gT <= 0) { b.gT = 0.25; ai.setGoal(b.aid, foe.x, foe.z); } }
+      else { ai.setGoal(b.aid, null); b.yaw = Math.atan2(foe.x - b.x, foe.z - b.z);
+        if (b.atk <= 0) { b.atk = 1.0; b.ch?.once('Swing'); foe.hp -= 1; if (Math.hypot(b.x - player.x, b.z - player.z) < 25) sfx('hit');
+          if (foe.hp <= 0) { foe.hp = 0; ai.kill(foe.aid); foe.ch?.once('Death'); nishiSound(foe, 'death'); }
+          else { const dx = foe.x - b.x, dz = foe.z - b.z, d = Math.hypot(dx, dz) || 1; ai.nudge(foe.aid, dx / d * 2.2, dz / d * 2.2); } } }
+    } else if (b.gT <= 0) { b.gT = 0.35; // a step behind its player
+      if (dl > 4.5) { const k = ROLES.indexOf(r), an = L.yaw + Math.PI + (k - 2) * 0.45; ai.setGoal(b.aid, L.x + Math.sin(an) * 2.4, L.z + Math.cos(an) * 2.4); } else if (dl < 2.8) ai.setGoal(b.aid, null); // (a little slack: no jogging on the spot)
+    }
+    b.anim = b.ch && b.ch.current() === 'Swing' ? 'Swing' : a.anim;
+  }
+}
+const rBots = new Map(); // a teammate's view of the host's bots: role -> { root, ch }
+function botsRender(dt) {
+  const now = performance.now(), seen = new Set();
+  const show = (r, s, anim, shown) => {
+    let v = net.isHost ? bots.get(r) : rBots.get(r);
+    if (!v) { const m = botModel(r); rBots.set(r, v = { root: m.root, ch: m.ch }); }
+    v.root.visible = !!shown; if (!shown) return;
+    v.root.position.set(s.x, s.y, s.z); v.root.rotation.y = s.yaw;
+    if (v.root.userData.tag) v.root.userData.tag.visible = Math.hypot(s.x - player.x, s.z - player.z) > 4; // (up close the name would fill the screen)
+    if (v.ch) { if (anim !== 'Swing' && v.ch.current() !== 'Swing') v.ch.play(anim, 0.25); if (Math.hypot(s.x - player.x, s.z - player.z) < 90) v.ch.update(dt); }
+  };
+  if (net.isHost) { for (const b of bots.values()) show(b.role, b, b.anim, b.shown); return; }
+  for (const [r, e] of net.ai.bots) { const s = e.buf.sample(now); if (!s) continue; seen.add(r); if (e.anim === 'Swing' && rBots.get(r)?.ch?.current() !== 'Swing') rBots.get(r)?.ch?.once('Swing'); show(r, s, e.anim, e.shown); }
+  for (const [r, v] of rBots) if (!seen.has(r)) { scene.remove(v.root); rBots.delete(r); }
+}
+function botsFrame(dt) { if (net.isHost) { for (const v of rBots.values()) scene.remove(v.root); rBots.clear(); botsHost(dt); } botsRender(dt); }
+const botsSnapshot = () => [...bots.values()].map(b => [b.role, b.x, b.y, b.z, b.yaw, b.anim, b.shown]);
 function coopFrame(dt) {
   const now = performance.now();
   { // my pose (net.sendPose keeps it to 15 Hz)
     const v = player.veh, P = coopPose;
-    P.anim = game.downed || game.dead ? 'Death' : v ? (v.t === 'rick' ? 'Pedal' : 'Sit') : swingT > 0.15 ? 'Swing' : myMove.moving ? (player.y < 1 && (inWater(player.x, player.z) || weather.flood > 0.3) ? 'Walk' : 'Run') : 'Idle';
+    P.anim = game.downed || game.dead ? 'Death' : v ? (v.t === 'rick' ? 'Pedal' : 'Sit') : swingT > 0.15 ? 'Swing' : myMove.moving ? (player.y < 1 && (lakeAt(player.x, player.z, player.y) || weather.flood > 0.3) ? 'Walk' : 'Run') : 'Idle';
     P.x = player.x; P.y = player.y; P.z = player.z; P.yaw = player.yaw; P.pitch = player.pitch; P.veh = null; P.ride = null;
     if (ride && !game.downed && !game.dead) { P.anim = 'Sit'; P.ride = ride.id + ':' + ride.seat; }
     else if (benchSit && !game.downed && !game.dead) { P.anim = 'Sit'; P.yaw = benchSit.face - Math.PI; }
@@ -3549,6 +3718,7 @@ function coopFrame(dt) {
   if (seatIn) seatToRide(); // a teammate started driving the vehicle I sit in: ride with them
   if (giveR && (!remotes.has(giveR.id) || !giveR.has || Math.hypot(giveR.s.x - player.x, giveR.s.z - player.z) > 6)) giveClose();
   if (!net.isHost) { coopRenderNishi(now, dt); coopRenderDogs(now, dt); }
+  botsFrame(dt);
   if (game.downed && !game.dead && !storyDead) { // (a story death waits for the azan instead: storyDeadUpdate)
     coopDownT -= dt;
     const alive = coopAlive();
@@ -3975,7 +4145,9 @@ function applyHead() {
   if (!game.tp) { camera.translateX(h.x); camera.translateY(h.y); } // lean around corners in first person
 }
 let frameAt = 0;
+let castRollOn = false; // the cast roll is up: the city behind it is not drawn (its own small renderer is)
 function frame() {
+  if (castRollOn) { clock.getDelta(); requestAnimationFrame(frame); return; }
   frameAt = performance.now();
   const raw = clock.getDelta(), dt = Math.min(0.05, raw);
   if (!game.paused && !game.dead) playT += raw;
@@ -4042,6 +4214,65 @@ bgTimer.setInterval(() => {
 addEventListener('pagehide', () => { saveGame(); if (coop()) net.leave(); });
 document.addEventListener('visibilitychange', () => { if (document.hidden) saveGame(); });
 
+// ---- the cast roll: before a new story game, each friend in the game in turn (their 3D model turning on the gold
+// disc, name, what they do, where they are when it starts, their perk); yours is marked, and bots. About 4 s each;
+// Skip (or Esc, Enter, Space) ends it. Its own small renderer, thrown away afterwards (memory is tight).
+function castRoll(list) { // list: [{ role, look (personOpts), you, bot }]
+  if (!list.length) return Promise.resolve();
+  const el = document.createElement('div');
+  el.style.cssText = 'position:fixed;inset:0;z-index:60;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:center;background:radial-gradient(ellipse at 30% 55%,#1d2330 0%,#07080b 70%);color:#f3efe6;font-family:inherit';
+  el.innerHTML = '<canvas style="width:100%;height:min(70vh,560px);display:block"></canvas><div class="cr-t" style="padding:0 6vw 0 1vw;transition:opacity .45s;max-width:560px"><p class="cr-k" style="margin:0 0 .4em;color:#f6b93b;letter-spacing:.12em;font-size:14px;text-transform:uppercase"></p><h1 class="cr-n" style="margin:0;font-size:clamp(40px,7vw,88px);line-height:1;color:#f6b93b"></h1><p class="cr-r" style="margin:.35em 0 .9em;font-size:clamp(18px,2.2vw,26px)"></p><p class="cr-b" style="margin:0 0 1em;font-size:clamp(15px,1.6vw,19px);line-height:1.5;opacity:.92"></p><p class="cr-p" style="margin:0;font-size:14px;opacity:.65;line-height:1.5"></p></div><p class="cr-dots" style="position:absolute;left:0;right:0;bottom:28px;margin:0;text-align:center;letter-spacing:8px;font-size:12px;opacity:.7"></p><button class="ghost cr-skip" type="button" style="position:absolute;right:24px;bottom:20px"></button>';
+  document.body.append(el);
+  if (innerWidth < 760) { el.style.gridTemplateColumns = '1fr'; el.style.alignContent = 'center'; el.querySelector('canvas').style.height = '42vh'; }
+  const q = c => el.querySelector(c), cv = q('canvas');
+  q('.cr-skip').textContent = pick('Skip ▸', 'বাদ দিন ▸');
+  let R = null, sc = null, cam = null, model = null, ch = null;
+  try {
+    R = new THREE.WebGLRenderer({ canvas: cv, antialias: true, alpha: true }); R.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+    sc = new THREE.Scene(); sc.add(new THREE.HemisphereLight(0xfff4e0, 0x403060, 1.6));
+    const d = new THREE.DirectionalLight(0xffffff, 2.2); d.position.set(2, 4, 3); sc.add(d);
+    const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.75, 0.8, 0.06, 32), new THREE.MeshLambertMaterial({ color: 0xf6b93b })); disc.position.y = -0.03; sc.add(disc);
+    cam = new THREE.PerspectiveCamera(30, 1, 0.1, 20); cam.position.set(0, 1.2, 4.4); cam.lookAt(0, 0.92, 0);
+  } catch (e) { console.warn('[castRoll] no 3D', e); R = null; }
+  return new Promise(done => {
+    let i = -1, t = 0, last = performance.now(), raf = 0, over = false; castRollOn = true;
+    const PER = 4.2;
+    const show = k => {
+      const c = list[k], P = CAST[c.role], B = BACKGROUNDS[P.bg], tx = q('.cr-t');
+      tx.style.opacity = 0;
+      setTimeout(() => {
+        q('.cr-k').textContent = (k === 0 ? pick('The five friends', 'পাঁচ বন্ধু') + ' · ' : '') + (c.you ? pick('You', 'আপনি') : c.bot ? pick('Bot', 'বট') : pick('Friend', 'বন্ধু'));
+        q('.cr-n').textContent = pick(P.name[0], P.name[1]); q('.cr-r').textContent = pick(B[0], B[1]);
+        q('.cr-b').textContent = pick(BIO[c.role][0], BIO[c.role][1]); q('.cr-p').textContent = pick(B[2], B[3]);
+        q('.cr-dots').textContent = list.map((_, j) => j === k ? '●' : '○').join('');
+        tx.style.opacity = 1;
+      }, k ? 250 : 0);
+      if (R) { if (model) sc.remove(model); ch = charOK ? makeCharacter(c.look) : null; if (ch) ch.play('Idle', 0); model = ch ? ch.root : buildPerson(c.look); model.rotation.y = -0.5; sc.add(model); }
+    };
+    const end = () => { if (over) return; over = true; cancelAnimationFrame(raf); removeEventListener('keydown', key, true);
+      if (R) { if (model) sc.remove(model); R.dispose(); R.forceContextLoss?.(); } el.remove(); castRollOn = false; clock.getDelta(); done(); };
+    const key = e => { if (['Escape', 'Enter', ' '].includes(e.key)) { e.preventDefault(); e.stopPropagation(); end(); } };
+    addEventListener('keydown', key, true); q('.cr-skip').onclick = end;
+    const frame = () => {
+      if (over) return; raf = requestAnimationFrame(frame);
+      const n = performance.now(), real = Math.min(0.5, (n - last) / 1000), dt = Math.min(0.05, real); last = n; t -= real;
+      if (t <= 0) { if (++i >= list.length) return end(); t = PER; show(i); }
+      if (R && model) {
+        const w = cv.clientWidth, h = cv.clientHeight; if (w && h && (cv.width !== Math.round(w * R.getPixelRatio()) || cv.height !== Math.round(h * R.getPixelRatio()))) { R.setSize(w, h, false); cam.aspect = w / h; cam.updateProjectionMatrix(); }
+        model.rotation.y += dt * 0.55; if (ch) ch.update(dt); R.render(sc, cam);
+      }
+    };
+    frame();
+  });
+}
+// who is in a new game's cast roll: solo, all five (you are one of them); co-op, the players and the bots
+function castRollList() {
+  const me = game.char?.role; if (!me || !game.story) return [];
+  const peers = coop() ? [...net.players.values()].filter(p => p.role) : [];
+  const roles = coop() ? ROLES.filter(r => r === me || peers.some(p => p.role === r) || (roomBotMask & BOT_BIT[r])) : ROLES;
+  return roles.map(r => { const p = peers.find(x => x.role === r); return { role: r, you: r === me, bot: !p && r !== me, look: r === me ? personOpts(game.char) : p && p.look ? p.look : personOpts(presetChar(r)) }; })
+    .map(c => ({ ...c, bot: coop() && c.bot }));
+}
 function begin() { $('start').style.display = 'none'; $('create').style.display = 'none'; audioInit(); game.paused = false; tryLock(); }
 let saved = readSave(); // re-read when the player quits to the menu
 const contText = () => { if (saved) $('cont').textContent = t('Continue · day {d}, {h}:00', { d: saved.game.day, h: digits(String(Math.floor(saved.game.t)).padStart(2, '0')) }); };
@@ -4055,7 +4286,7 @@ $('cont').onclick = () => enterArea(async () => {
   begin(); say(t('Welcome back. Your progress was restored.'));
 });
 $('go').onclick = () => openCreator();
-$('cStart').onclick = () => netUI.mode !== 'single' ? coopEnter() : enterArea(async () => { creatorOpen = false; cur.name = ($('cName').value || '').trim().slice(0, 18) || cur.name; clearSave(); newGame({ ...cur }); await prepareArea(player.x, player.z); begin(); director.arrive(); say(t('Dhaka is silent. Find Rahim Chacha: follow the gold light.')); say(t('Crates mark real shops. Press E beside one. F gets into vehicles.')); if (starter) say(t('Your white sedan is parked nearby (75% fuel). Cars show as white boxes on the minimap. Walk up to one and press F.')); });
+$('cStart').onclick = () => netUI.mode !== 'single' ? coopEnter() : enterArea(async () => { creatorOpen = false; cur.name = ($('cName').value || '').trim().slice(0, 18) || cur.name; clearSave(); newGame({ ...cur }); await prepareArea(player.x, player.z); $('create').style.display = 'none'; await castRoll(castRollList()); begin(); director.arrive(); say(t('Dhaka is silent. Find Rahim Chacha: follow the gold light.')); say(t('Crates mark real shops. Press E beside one. F gets into vehicles.')); if (starter) say(t('Your white sedan is parked nearby (75% fuel). Cars show as white boxes on the minimap. Walk up to one and press F.')); });
 $('resume').onclick = () => { pause(false); audioInit(); tryLock(); };
 $('muteBtn').onclick = () => setMuted(!muted); setMuted(muted);
 // volume sliders (pause menu): master, music, effects; saved with the mute setting
@@ -4110,7 +4341,7 @@ for (const b of document.querySelectorAll('.langBtn')) b.onclick = () => { setLa
 refreshLang();
 $('prog').firstChild.style.width = '100%';
 $('go').disabled = false;
-window.__game = { vo: VO, voPlay, traffic, stalls, addaStage, director, marks, tunnel, get storyTrain() { return storyTrain; }, head, voices, scape, barks, get AC() { return AC; }, mix: { get BUS() { return BUS; }, get engine() { return engine; }, get drive() { return drive; }, pause, VOL, MIX_TRIM, SND_TRIM, SND, mixLevels, sfx, playSnd, tone, noiseBurst, hornStart: () => hornStart(), hornStop: () => hornStop() }, get dayNow() { return dayNow; }, player, S, inv, get game() { return game; }, get gfx() { return gfx; }, setQuality, get resScale() { return resScale; }, camera, renderer, scene, composer, bloom, sun, planTiles: (x, z) => world.update(x, z), world, prepareArea, weather, veh, enemies, dogs, ai, get aiMs() { return aiMs; }, spawnNishi: (variant, x = player.x + 30, z = player.z) => spawnNishi(variant || 'nishi', x, z), loot, npcObjs, setTime: t => { game.t = t; }, get cityMap() { return cityMap; }, roads, props, metro, moveVehicle(v, x, z, y, a) {
+window.__game = { vo: VO, voPlay, traffic, stalls, addaStage, director, marks, tunnel, get storyTrain() { return storyTrain; }, head, voices, scape, barks, botsMap: bots, get AC() { return AC; }, mix: { get BUS() { return BUS; }, get engine() { return engine; }, get drive() { return drive; }, pause, VOL, MIX_TRIM, SND_TRIM, SND, mixLevels, sfx, playSnd, tone, noiseBurst, hornStart: () => hornStart(), hornStop: () => hornStop() }, get dayNow() { return dayNow; }, player, S, inv, get game() { return game; }, get gfx() { return gfx; }, setQuality, get resScale() { return resScale; }, camera, renderer, scene, composer, bloom, sun, planTiles: (x, z) => world.update(x, z), world, prepareArea, weather, veh, enemies, dogs, ai, get aiMs() { return aiMs; }, spawnNishi: (variant, x = player.x + 30, z = player.z) => spawnNishi(variant || 'nishi', x, z), loot, npcObjs, setTime: t => { game.t = t; }, get cityMap() { return cityMap; }, roads, props, metro, moveVehicle(v, x, z, y, a) {
   if (v.driven && drive && drive.v === v) { Object.assign(v, { x, z, y: y || 0, a }); drive.pv.teleport(x, y || 0, z, a); drive.dry = { x, y: y || 0, z, a }; player.x = x; player.z = z; player.y = y || 0; return; }
   gDel(vehGrid, v.id, v.x, v.z); Object.assign(v, { x, z, y, a, pitch: 0, roll: 0 }); gAdd(vehGrid, v.id, x, z);
   if (physParked.has(v.id)) phys.addParked(v.id, v.t, x, y || 0, z, a); // addParked replaces the old body

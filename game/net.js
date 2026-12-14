@@ -168,7 +168,8 @@ export const msg = {
   hit: (nishi, dmg) => ({ t: 'hit', nishi, dmg: num(dmg, 0, 50, 1) }),
   // nishi: [[id, x, y, z, yaw, anim, hp, variant, fade]], dogs: [[id, x, y, z, yaw, anim, coat]]; spawn / kill: ids
   ai: s => ({ t: 'ai', nishi: (s.nishi || []).map(n => [n[0], r2(n[1]), r2(n[2]), r2(n[3]), r2(n[4]), n[5], n[6] | 0, n[7], r2(n[8] ?? 1)]),
-    dogs: (s.dogs || []).map(d => [d[0], r2(d[1]), r2(d[2]), r2(d[3]), r2(d[4]), d[5], d[6] | 0]), spawn: s.spawn || [], kill: s.kill || [], tgt: s.tgt ?? null, ts: Math.round(s.ts || 0) }),
+    dogs: (s.dogs || []).map(d => [d[0], r2(d[1]), r2(d[2]), r2(d[3]), r2(d[4]), d[5], d[6] | 0]),
+    bots: (s.bots || []).map(b => [b[0], r2(b[1]), r2(b[2]), r2(b[3]), r2(b[4]), b[5], b[6] | 0]), spawn: s.spawn || [], kill: s.kill || [], tgt: s.tgt ?? null, ts: Math.round(s.ts || 0) }),
   rtc: (to, payload) => ({ t: 'rtc', to, ...payload }),
 };
 // JSON text, or null when it would break the 4 KB limit
@@ -428,7 +429,7 @@ export function createNet({ now = () => (globalThis.performance ? performance.no
     state: 'idle', id: null, hostId: null, code: null, room: null, transport: null, rtt: 0,
     players: new Map(), // id -> { id, name, look, buf, raw, lastT }
     clock: null,        // { t, day, hps, at }
-    ai: { nishi: new Map(), dogs: new Map(), tgt: null, lastT: -1e9 },
+    ai: { nishi: new Map(), dogs: new Map(), bots: new Map(), tgt: null, lastT: -1e9 }, // bots: role -> the host's bot friend
     get inRoom() { return net.state === 'inroom' || net.state === 'reconnecting'; },
     get isHost() { return net.inRoom && net.id != null && net.id === net.hostId; },
     get kind() { return tr ? tr.kind : null; },
@@ -523,7 +524,7 @@ export function createNet({ now = () => (globalThis.performance ? performance.no
     if (pending) { clearTimeout(pending.to); pending.rej(new Error('closed')); pending = null; }
     if (tr) { tr.onmessage = tr.onclose = null; try { tr.close(); } catch { /* */ } }
     tr = null; net.transport = null;
-    net.players.clear(); net.ai.nishi.clear(); net.ai.dogs.clear();
+    net.players.clear(); net.ai.nishi.clear(); net.ai.dogs.clear(); net.ai.bots.clear();
   }
   // Latency: the protocol has no ping, but a second hello is answered at once with an error ('hello already received',
   // throttled by the server to one per 2 s), so every 3 s that round trip is timed. p2p joiners use the transport's own
@@ -591,6 +592,12 @@ export function createNet({ now = () => (globalThis.performance ? performance.no
           let e = A.dogs.get(id); if (!e) A.dogs.set(id, e = { id, buf: createInterp({ delay: INTERP_MS + 40 }), anim: 'Idle', coat: 0 });
           e.buf.push({ x: +d[1], y: +d[2], z: +d[3], yaw: +d[4] }, t, ts); e.anim = String(d[5] || 'Idle'); e.coat = d[6] | 0; e.seen = t;
         }
+        for (const b of Array.isArray(m.bots) ? m.bots : []) { // [role, x, y, z, yaw, anim, shown]
+          if (!Array.isArray(b) || typeof b[0] !== 'string') continue; const id = b[0]; live.add('b' + id);
+          let e = A.bots.get(id); if (!e) A.bots.set(id, e = { id, buf: createInterp({ delay: INTERP_MS + 40 }), anim: 'Idle', shown: 1 });
+          e.buf.push({ x: +b[1], y: +b[2], z: +b[3], yaw: +b[4] }, t, ts); e.anim = String(b[5] || 'Idle'); e.shown = b[6] | 0; e.seen = t;
+        }
+        for (const id of [...A.bots.keys()]) if (!live.has('b' + id)) A.bots.delete(id);
         for (const id of [...A.nishi.keys()]) if (!live.has('n' + id)) A.nishi.delete(id);
         for (const id of [...A.dogs.keys()]) if (!live.has('d' + id)) A.dogs.delete(id);
         A.tgt = m.tgt ?? null; A.lastT = t;

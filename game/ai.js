@@ -19,7 +19,7 @@
 //                                         such as minx/maxx/minz/maxz from the stream are used when present)
 //   ai.removeBuildingTile(key)
 //   ai.update(dt, { player: { x, y, z, reach? }, safeSpots: [{ x, z, r }], night })
-//   ai.addAgent(kind, { x, y, z }, opts?) -> id     kind 'nishi' | 'survivor' | 'dog'
+//   ai.addAgent(kind, { x, y, z }, opts?) -> id     kind 'nishi' | 'survivor' | 'dog' | 'ally' (a bot friend: only setGoal moves it)
 //        opts: { speed }  nishi: { speed, group }  survivor: { camp: { x, z } (fire), home: { x, z } }
 //   ai.removeAgent(id)
 //   ai.agent(id) -> { id, kind, x, y, z, vx, vz, yaw, state, anim, fade, tx, tz } (live object, read only) | null
@@ -196,8 +196,8 @@ export function tilesInRadius(x, z, R, tw, ox, oz) {
 export const tileKey = (tx, tz) => (tx + 32768) * 65536 + (tz + 32768);
 
 // ------------------------------------------------------------------------------------------------ createAI
-const RC_WALKABLE = 63, AREA_GROUND = 0, AREA_FIRE = 2;
-const FLAG_WALK = 1, FLAG_FIRE = 2;
+const RC_WALKABLE = 63, AREA_GROUND = 0, AREA_FIRE = 2, AREA_ROAD = 3, AREA_XING = 4;
+const FLAG_WALK = 1, FLAG_FIRE = 2, FLAG_ROAD = 4; // road: a carriageway (people keep off it; they cross at junctions)
 const DT_TILE_FREE_DATA = 1;
 // Nishi variants (addAgent('nishi', pos, { variant })): speed range m/s, crowd radius, reach (m, on foot), attack cooldown
 // (s), wind-up before the blow lands (s; the player can step out of reach), knockback factor (nudge), flanking ring and
@@ -211,8 +211,9 @@ export const NISHI_TYPES = {
 };
 const KINDS = {
   nishi:    { radius: 0.45, height: 2.0, accel: 10, speed: 3.1, sep: 2.0, flags: 31, filter: 1 },
-  survivor: { radius: 0.4, height: 1.75, accel: 6, speed: 1.15, sep: 1.0, flags: 15, filter: 0 },
+  survivor: { radius: 0.4, height: 1.75, accel: 6, speed: 1.15, sep: 1.0, flags: 15, filter: 2 }, // people: pavements, not the road
   dog:      { radius: 0.3, height: 0.6, accel: 14, speed: 1.5, sep: 1.0, flags: 15, filter: 0 },
+  ally:     { radius: 0.4, height: 1.75, accel: 12, speed: 4.6, sep: 1.0, flags: 15, filter: 0 }, // a bot friend (main.js moves it with setGoal)
 };
 
 export async function createAI({ THREE = null, roads = null, metro = null, recast = null, ...options } = {}) {
@@ -250,8 +251,13 @@ export async function createAI({ THREE = null, roads = null, metro = null, recas
   crowd.navMeshQuery.defaultQueryHalfExtents = EXT;
   const fAll = new R.QueryFilter(); fAll.includeFlags = 0xffff; fAll.excludeFlags = 0;
   const fNishi = new R.QueryFilter(); fNishi.includeFlags = 0xffff; fNishi.excludeFlags = FLAG_FIRE;
-  { const f0 = crowd.getFilter(0); f0.includeFlags = 0xffff; f0.excludeFlags = 0; const f1 = crowd.getFilter(1); f1.includeFlags = 0xffff; f1.excludeFlags = FLAG_FIRE; }
-  const filterFor = kind => kind === 'nishi' ? fNishi : fAll;
+  // people (filter 2): a road costs 30 times a pavement, a crossing at a junction 2, so they walk the pavements and
+  // cross where the roads meet; their random destinations are never on a road (fPedPick) nor in water (C.isWater)
+  const people = f => { f.includeFlags = 0xffff; f.excludeFlags = 0; f.setAreaCost(AREA_GROUND, 1); f.setAreaCost(AREA_FIRE, 1); f.setAreaCost(AREA_ROAD, 30); f.setAreaCost(AREA_XING, 2); return f; };
+  const fPeople = people(new R.QueryFilter()), fPedPick = people(new R.QueryFilter()); fPedPick.excludeFlags = FLAG_ROAD;
+  { const f0 = crowd.getFilter(0); f0.includeFlags = 0xffff; f0.excludeFlags = 0; const f1 = crowd.getFilter(1); f1.includeFlags = 0xffff; f1.excludeFlags = FLAG_FIRE; people(crowd.getFilter(2)); }
+  const filterFor = kind => kind === 'nishi' ? fNishi : kind === 'survivor' ? fPeople : fAll;
+  const filterOf = n => n === 1 ? fNishi : n === 2 ? fPeople : fAll;
 
   // reusable WASM buffers
   const ctx = new R.RecastBuildContext(false);
@@ -285,6 +291,24 @@ export async function createAI({ THREE = null, roads = null, metro = null, recas
       for (const c of metro?.debug?.COLS || []) if (c.bot < 1) { addStatic({ x: c.x, z: c.z, r: c.r, minx: c.x - c.r, minz: c.z - c.r, maxx: c.x + c.r, maxz: c.z + c.r, stamp: 0 }, c.x - c.r, c.z - c.r, c.x + c.r, c.z + c.r); nPil++; }
     } catch (e) { console.warn('ai.js: could not read road barriers', e); }
     C._statics = { medians: nMed, pillars: nPil };
+    try { // the carriageways: a quad per segment and a disc per bend (AREA_ROAD), and the junctions (AREA_XING)
+      const RD = roads?.debug?.roads; let nRoad = 0;
+      if (RD) for (let i = 0; i < RD.PX.length; i++) {
+        if (RD.CLS[i] === 7 || (RD.FL[i] & 2)) continue; // footways stay walkable; bridges are decks
+        const P = RD.PX[i], H = RD.PH[i], hw = RD.W[i] / 2 - 0.2; if (!P || hw < 1) continue;
+        for (let k = 0; k + 3 < P.length; k += 2) {
+          if (H && Math.max(H[k / 2] || 0, H[k / 2 + 1] || 0) > 0.3) continue; // a raised deck
+          const ax = P[k], az = P[k + 1], bx = P[k + 2], bz = P[k + 3], dx = bx - ax, dz = bz - az, l = Math.hypot(dx, dz); if (l < 0.2) continue;
+          const nx = -dz / l * hw, nz = dx / l * hw;
+          const minx = Math.min(ax, bx) - hw, minz = Math.min(az, bz) - hw, maxx = Math.max(ax, bx) + hw, maxz = Math.max(az, bz) + hw;
+          addStatic({ road: AREA_ROAD, xyz: new Float32Array([ax + nx, 0, az + nz, bx + nx, 0, bz + nz, bx - nx, 0, bz - nz, ax - nx, 0, az - nz]), n: 4, minx, minz, maxx, maxz, stamp: 0 }, minx, minz, maxx, maxz);
+          if (k > 0) addStatic({ road: AREA_ROAD, x: ax, z: az, r: hw, minx: ax - hw, minz: az - hw, maxx: ax + hw, maxz: az + hw, stamp: 0 }, ax - hw, az - hw, ax + hw, az + hw);
+          nRoad++;
+        }
+      }
+      for (const j of roads?.junctions || []) { const r = 6; addStatic({ road: AREA_XING, x: j.x, z: j.z, r, minx: j.x - r, minz: j.z - r, maxx: j.x + r, maxz: j.z + r, stamp: 0 }, j.x - r, j.z - r, j.x + r, j.z + r); }
+      C._statics.roads = nRoad;
+    } catch (e) { console.warn('ai.js: could not read the roads for people', e); }
   }
 
   // ---- navmesh tiles
@@ -355,10 +379,16 @@ export async function createAI({ THREE = null, roads = null, metro = null, recas
       if (bs) for (const b of bs) { polyVerts.copy(b.xyz); R.markConvexPolyArea(ctx, polyVerts, b.n, HMIN, HMAX, 0, chf); }
       const st = statics.get(t.key);
       if (st) for (const o of st) {
+        if (o.road) continue; // (marked after erosion, below)
         if (o.xyz) { polyVerts.copy(o.xyz); R.markConvexPolyArea(ctx, polyVerts, o.n, HMIN, HMAX, 0, chf); }
         else R.markCylinderArea(ctx, [o.x, HMIN, o.z], o.r, HMAX - HMIN, 0, chf);
       }
       if (!R.erodeWalkableArea(ctx, walkableRadius, chf)) throw new Error('erode');
+      if (st) for (const pass of [AREA_ROAD, AREA_XING]) for (const o of st) { // carriageways, then the junctions over them
+        if (o.road !== pass) continue;
+        if (o.xyz) { polyVerts.copy(o.xyz); R.markConvexPolyArea(ctx, polyVerts, o.n, HMIN, HMAX, pass, chf); }
+        else R.markCylinderArea(ctx, [o.x, HMIN, o.z], o.r, HMAX - HMIN, pass, chf);
+      }
       for (const s of fires) R.markCylinderArea(ctx, [s.x, HMIN, s.z], s.r, HMAX - HMIN, AREA_FIRE, chf);
       if (C.partition === 'monotone') { if (!R.buildRegionsMonotone(ctx, chf, border, minRegionArea, mergeRegionArea)) throw new Error('regions'); }
       else if (C.partition === 'layers') { if (!R.buildLayerRegions(ctx, chf, border, minRegionArea)) throw new Error('regions'); }
@@ -374,6 +404,8 @@ export async function createAI({ THREE = null, roads = null, metro = null, recas
       for (let i = 0; i < npolys; i++) {
         const a = pmesh.areas(i);
         if (a === AREA_FIRE) { pmesh.setFlags(i, FLAG_WALK | FLAG_FIRE); }
+        else if (a === AREA_ROAD) { pmesh.setFlags(i, FLAG_WALK | FLAG_ROAD); }
+        else if (a === AREA_XING) { pmesh.setFlags(i, FLAG_WALK); }
         else { pmesh.setAreas(i, AREA_GROUND); pmesh.setFlags(i, FLAG_WALK); }
       }
       const old = navMesh.getTileRefAt(t.tx, t.tz, 0);
@@ -453,14 +485,15 @@ export async function createAI({ THREE = null, roads = null, metro = null, recas
     return r.path.map(p => [p.x, p.z]);
   }
   function randomPointNear(x, z, r, opts = {}) {
-    const f = filterFor(opts.kind), min = opts.min || 0, tries = opts.tries || 16;
-    const start = snap(x, z, f, EXT_WIDE); if (!start) return null;
+    const ped = opts.kind === 'survivor', f = ped ? fPedPick : filterFor(opts.kind), min = opts.min || 0, tries = opts.tries || 16;
+    const start = snap(x, z, f, EXT_WIDE) || (ped ? snap(x, z, fPeople, EXT_WIDE) : null); if (!start) return null;
     for (let i = 0; i < tries; i++) {
       const res = query.findRandomPointAroundCircle({ x, y: 0, z }, r, { startRef: start.nearestRef, filter: f });
       if (!res.success || !res.randomPolyRef) continue;
       const p = res.randomPoint, d = Math.hypot(p.x - x, p.z - z);
       if (d > r * 1.1 || d < min) continue;
       if (opts.kind === 'nishi' && insideSafe(p.x, p.z, spotList, 0.5) >= 0) continue;
+      if (ped && C.isWater && C.isWater(p.x, p.z)) continue; // people stay on dry ground
       if (opts.hidden) {
         const hit = query.raycast(start.nearestRef, start.nearestPoint, { x: p.x, y: 0, z: p.z }, { filter: fAll });
         if (!(hit.success && hit.t < 1)) continue;
@@ -544,7 +577,7 @@ export async function createAI({ THREE = null, roads = null, metro = null, recas
     a.pub.tx = x; a.pub.tz = z;
     if (!a.ca) return false;
     if (!force && !needsRepath(a.goal, x, z, a.x, a.z, time - a.goal.t)) return true;
-    const s = snap(x, z, a.filter === 1 ? fNishi : fAll, EXT_WIDE);
+    const s = snap(x, z, filterOf(a.filter), EXT_WIDE) || snap(x, z, fAll, EXT_WIDE);
     if (!s) return false;
     const p = s.nearestPoint;
     crowd.raw.requestMoveTarget(a.idx, s.nearestRef, [p.x, p.y, p.z]);
@@ -554,7 +587,7 @@ export async function createAI({ THREE = null, roads = null, metro = null, recas
   function stop(a) { if (a.ca && a.goal.has) { crowd.raw.resetMoveTarget(a.idx); a.goal.has = false; } }
   function setGoal(id, x, z) {
     const a = agents.get(id); if (!a) return false;
-    if (x === null || x === undefined) { a.manual = null; return true; }
+    if (x === null || x === undefined) { if (a.manual && a.ca) stop(a); a.manual = null; return true; } // (cancelled: it stops where it is)
     a.manual = { x, z }; a.goal.has = false;
     return true;
   }
@@ -752,18 +785,18 @@ export async function createAI({ THREE = null, roads = null, metro = null, recas
       // back to the fire, then stand on the home side of it
       const hx = a.home.x - camp.x, hz = a.home.z - camp.z, hl = Math.hypot(hx, hz) || 1;
       const sx = camp.x + hx / hl * 1.6, sz = camp.z + hz / hl * 1.6;
-      if (Math.hypot(sx - a.x, sz - a.z) > 0.9) { a.state = 'return'; setParams(a, a.speed * 1.4, 0); moveTo(a, sx, sz); }
+      if (Math.hypot(sx - a.x, sz - a.z) > 0.9) { a.state = 'return'; setParams(a, a.speed * 1.4, 2); moveTo(a, sx, sz); }
       else { a.state = 'idle'; stop(a); }
       return;
     }
-    setParams(a, a.speed, 0);
+    setParams(a, a.speed, 2);
     if (a.state === 'wander') {
       if (Math.hypot(a.goal.x - a.x, a.goal.z - a.z) < 0.8 || time - a.goal.t > 25) { a.state = 'idle'; a.timer = time + rand(3, 9); stop(a); }
       return;
     }
     if (a.state !== 'idle') { a.state = 'idle'; a.timer = time + rand(1, 4); }
     if (time >= a.timer) {
-      const p = randomPointNear(camp.x, camp.z, C.campRadius, { min: 1.5 });
+      const p = randomPointNear(camp.x, camp.z, C.campRadius, { min: 1.5, kind: 'survivor' });
       if (p && moveTo(a, p.x, p.z, true)) a.state = 'wander'; else a.timer = time + 2;
     }
   }
@@ -866,7 +899,7 @@ export async function createAI({ THREE = null, roads = null, metro = null, recas
         a.think = 0.2 + rnd() * 0.05;
         if (a.kind === 'nishi') thinkNishi(a, P, spots, night, playerSafe);
         else if (a.kind === 'survivor') thinkSurvivor(a, P, night);
-        else thinkDog(a, P, night);
+        else if (a.kind === 'dog') thinkDog(a, P, night);
       }
     }
 
@@ -907,6 +940,8 @@ export async function createAI({ THREE = null, roads = null, metro = null, recas
         if (a.state === 'hunt' || a.state === 'lurk') { if (d > 0.01) a.yaw = Math.atan2(dx, dz); }
         else if (sp > 0.2) a.yaw = Math.atan2(a.vx, a.vz);
         a.anim = a.windT > 0 || a.attackT > 0 ? 'Attack' : a.wailT > 0 ? 'Wail' : a.state === 'dead' ? 'Death' : 'Float';
+      } else if (a.kind === 'ally') {
+        if (sp > 0.25) { a.yaw = Math.atan2(a.vx, a.vz); a.anim = sp > 2.4 ? 'Run' : 'Walk'; } else a.anim = 'Idle';
       } else if (a.kind === 'survivor') {
         if (a.state === 'talk') { a.yaw = Math.atan2(P.x - a.x, P.z - a.z); a.anim = 'Talk'; }
         else if (sp > 0.25) { a.yaw = Math.atan2(a.vx, a.vz); a.anim = sp > 2.2 ? 'Run' : 'Walk'; }

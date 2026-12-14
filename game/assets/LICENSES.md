@@ -137,6 +137,8 @@ generated with ElevenLabs (model eleven_v3) using these ElevenLabs Voice Library
 the Mufti: Hamim; Asif: Rakin; Saadad: Tanvir (Bangla Storyteller); Shihab: Mahtab Sayem; Mueen: Tarikur Rahman;
 Nowshad: Shishir (bangla ancholik); Ayesha Apa: Jahanara; Nusrat: Nusrat; Imran: Imran (Clear and Measured); Babul:
 Sabbir; Sumon: Nayeem; the mothers and the voices from the dark: Sharmin, Shapla, Farzana, Habib.
+The survivors' short lines (`bark_*.mp3`: greetings, night, rain, hurt, vehicle and quest lines; 54 clips) and the
+airport tea seller's 2 lines (Habib) were made the same way with eleven_v4.
 
 **Licence status: development only.** These clips were generated on ElevenLabs free plans, which do not grant
 commercial use. Before a public release, regenerate them on a paid ElevenLabs plan (same voices and lines; the tools

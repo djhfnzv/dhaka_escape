@@ -365,10 +365,10 @@ export function createRoomServer(opts = {}) {
     },
     ai(p, m) {
       const r = p.room; if (!r || r.host !== p.id) return; // host only; a just-demoted host's late frames are dropped
-      const nishi = cleanAiList(m.nishi), dogs = cleanAiList(m.dogs);
+      const nishi = cleanAiList(m.nishi), dogs = cleanAiList(m.dogs), bots = cleanAiList(m.bots); // bots: the host's bot friends
       const spawn = m.spawn === undefined ? null : cleanJson(m.spawn), kill = m.kill === undefined ? null : cleanJson(m.kill);
-      if (nishi === undefined || dogs === undefined || spawn === undefined || kill === undefined) return error(p, 'bad ai');
-      broadcast(r, { t: 'ai', nishi, dogs, spawn, kill }, p, true);
+      if (nishi === undefined || dogs === undefined || bots === undefined || spawn === undefined || kill === undefined) return error(p, 'bad ai');
+      broadcast(r, { t: 'ai', nishi, dogs, bots, spawn, kill }, p, true);
     },
     hit(p, m) {
       const r = p.room; if (!r || r.host === p.id) return;

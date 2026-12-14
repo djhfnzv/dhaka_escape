@@ -16,8 +16,8 @@ export const STARTS = {
   mirpur: { x: -3550, z: -6150, name: ['Mirpur stadium, the practice nets', 'মিরপুর স্টেডিয়াম, প্র্যাকটিস নেট'] },
   rampura: { x: 2440, z: -2000, name: ['Rampura', 'রামপুরা'] },
 };
-export const PROLOGUE_T0 = 16 + 44 / 60, HOLD_T = 18 + 5 / 60, FLASH_T = 18.25, FLASH_LATEST = 18.5;
-const PROLOGUE_REAL_S = 14 * 60; // 16:44 -> 18:05 takes about 14 real minutes (time to cross the city), then holds
+export const PROLOGUE_T0 = 9, HOLD_T = 18 + 5 / 60, FLASH_T = 18.25, FLASH_LATEST = 18.5;
+const PROLOGUE_REAL_S = 14 * 60; // 9:00 -> 18:05 takes about 14 real minutes (time to cross the city), then holds
 
 // day 1 (WP3): the joint task's six parts (handoff section 6); role = who does it (anyone in solo, or when that
 // character is not in the room)
@@ -82,7 +82,7 @@ export function createDirector(ctx) {
   // the script's speakers (SPEAKERS has the voices from the dark, the shore and the Morse signal too)
   const nameOf = who => { const S = (T().SPEAKERS || {})[who]; return S ? L(S) : ctx.whoName(who); };
   // a line plays only for whom it is meant: `only` one friend, `needsRahim` (not when he was left behind), `needsFuel`
-  const lineOk = l => !!l && !(l.only && l.only !== myRole()) && !(l.needsRahim && fl('rahimLeft')) && !(l.needsFuel && !(fl('fuel') || done('fuel')));
+  const lineOk = l => !!l && !(l.who && skipped(l.who)) && !(l.only && l.only !== myRole()) && !(l.needsRahim && fl('rahimLeft')) && !(l.needsFuel && !(fl('fuel') || done('fuel')));
   function lineFx(l) { // what a line does to the scene (story_text.js `fx`, `crackle`, `audio`)
     const Lc = ctx.launch;
     for (const f of [].concat(l.fx || [])) {
@@ -146,6 +146,7 @@ export function createDirector(ctx) {
   // after the area is loaded: vehicles at the starts (Asif's and Nowshad's cars), the phone message
   function arrive() {
     const s = st(); if (!s || s.beat > BEAT.JOURNEYS) return;
+    if (ctx.coop() && ctx.net.isHost && s.flags.cast == null) setFlag('cast', castMask([...roomRoles(), ...(ctx.botRoles ? ctx.botRoles() : [])])); // (a bot friend counts as in the game)
     const role = s.role, C = ctx.CAST[role] || ctx.CAST.asif;
     if (C.start === 'khilkhet' || role === 'nowshad') { // Asif's own car (Shihab rides in it); Nowshad's car at Rampura
       const v = ctx.parkCarNear(ctx.player.x, ctx.player.z, role === 'nowshad' ? 0x6b7076 : 0xf2f2ef);
@@ -153,7 +154,7 @@ export function createDirector(ctx) {
     }
     if (C.start === 'airport' && !asifComing()) ctx.parkCarNear(ctx.player.x, ctx.player.z, 0x2f8f3a, 'cng'); // a CNG at the gate, only if Asif is not coming
     if (!phoneShown) partCard(0);
-    if (!phoneShown) { phoneShown = true; const P = T().PHONE || {}; ctx.card(L(P.from, { en: 'Rahim Chacha', bn: 'রহিম চাচা' }), L(P.text, FALLBACK.phone), L(P.time, { en: '16:44', bn: '১৬:৪৪' }) + (P.note ? ' · ' + L(P.note) : '')); const J = (T().JOURNEYS || {})[C.start]; if (J && J.intro) setTimeout(() => ctx.say(L(J.intro)), 3000); }
+    if (!phoneShown) { phoneShown = true; const P = T().PHONE || {}; ctx.card(L(P.from, { en: 'Rahim Chacha', bn: 'রহিম চাচা' }), L(P.text, FALLBACK.phone), L(P.time, { en: '9:00', bn: '৯:০০' }) + (P.note ? ' · ' + L(P.note) : '')); const J = (T().JOURNEYS || {})[C.start]; if (J && J.intro) setTimeout(() => ctx.say(L(J.intro)), 3000); }
     setBeat(BEAT.JOURNEYS);
   }
 
@@ -224,12 +225,12 @@ export function createDirector(ctx) {
       const sp = Math.hypot(a.vx, a.vz);
       if (c.ch) { c.ch.play(sp > 0.2 ? 'Walk' : 'Idle', 0.3, sp > 0.2 ? Math.min(1.4, sp / 1.3) : 1); if (Math.hypot(a.x - P.x, a.z - P.z) < 90) c.ch.update(dt); }
       if (c.leaving && c.root.userData.fadeMat) c.root.visible = c.t < 8;
-      if (!c.leaving && (c.next -= dt) <= 0) { c.next = 6 + Math.random() * 10; const q = ctx.ai.randomPointNear(a.x, a.z, 35, { min: 8 }); if (q) ctx.ai.setGoal(c.aid, q.x, q.z); }
+      if (!c.leaving && (c.next -= dt) <= 0) { c.next = 6 + Math.random() * 10; const q = ctx.ai.randomPointNear(a.x, a.z, 35, { min: 8, kind: 'survivor' }); if (q) ctx.ai.setGoal(c.aid, q.x, q.z); }
     }
     const want = st().beat < BEAT.FLASH ? 24 : 0;
     if (crowdT <= 0 && crowd.length < want) {
       crowdT = 0.5;
-      const q = ctx.ai.randomPointNear(P.x, P.z, 70, { min: 25 });
+      const q = ctx.ai.randomPointNear(P.x, P.z, 70, { min: 25, kind: 'survivor' });
       if (q) { const c = ctx.addPerson(q.x, q.z); if (c) { c.next = Math.random() * 4; crowd.push(c); } }
     }
   }
@@ -237,7 +238,7 @@ export function createDirector(ctx) {
     for (const c of crowd) {
       c.leaving = true; c.t = 0;
       const a = ctx.ai.agent(c.aid); if (!a) continue;
-      const q = ctx.ai.randomPointNear(a.x, a.z, 80, { min: 40, hidden: true }) || ctx.ai.randomPointNear(a.x, a.z, 80, { min: 40 });
+      const q = ctx.ai.randomPointNear(a.x, a.z, 80, { min: 40, hidden: true, kind: 'survivor' }) || ctx.ai.randomPointNear(a.x, a.z, 80, { min: 40, kind: 'survivor' });
       if (q) ctx.ai.setGoal(c.aid, q.x, q.z);
     }
   }
@@ -315,15 +316,22 @@ export function createDirector(ctx) {
 
   // ---------------------------------------------------------------- day 1: the rule, the joint task, the Mufti
   const roomRoles = () => ctx.roomRoles ? ctx.roomRoles() : [];
-  const asifComing = () => ctx.coop() && roomRoles().includes('asif'); // Saadad waits for Asif's car (with Shihab) at the airport
+  const asifComing = () => ctx.coop() && roomRoles().includes('asif') && !skipped('asif'); // Saadad waits for Asif's car (with Shihab) at the airport
   const myRole = () => ctx.game.char && ctx.game.char.role;
+  // co-op: the friends who were in the room when the game started (the host writes it once, a bitmask flag). A friend
+  // nobody played at the start is skipped: their lines, their tasks and their stops. One who drops out later is not:
+  // they can rejoin, and meanwhile whoever is there does their part (mine(), mayDrive: the live room).
+  const ROLE_BIT = { asif: 1, saadad: 2, shihab: 4, mueen: 8, nowshad: 16 };
+  const castMask = rs => rs.reduce((m, r) => m | (ROLE_BIT[r] || 0), 0);
+  const skipped = r => { if (!r || !ROLE_BIT[r] || !ctx.coop() || !st()) return false; const c = st().flags.cast; return typeof c === 'number' && c > 0 && !(c & ROLE_BIT[r]); };
+  const needed = p => !skipped(p.role); // a joint-task part, a gate
   const mine = part => !part.role || !ctx.coop() || part.role === myRole() || !roomRoles().includes(part.role);
   const done = id => !!(st() && st().tasks[id]);
   const fl = k => st() && st().flags[k];
   function teachRule() {
     const lines = T().DAY1_RULE && T().DAY1_RULE.length ? T().DAY1_RULE : [{ who: 'rahim', en: 'Listen to me. At night they call you in the voice of someone you love. Never answer. Stay by the fire.', bn: 'শুনো। রাইতে ওরা তোমার আপন মানুষের গলায় ডাকে। কখনো সাড়া দিবা না। আগুনের কাছে থাকবা।' }];
     const said = new Set(lines.map(l => l.en)), asks = [];
-    for (const p of JOINT) { const J = ((T().JOINT_TASK || {}).parts || []).find(j => j.id === p.id); if (J && J.ask && mine(p)) for (const l of [].concat(J.ask)) if (!said.has(l.en)) asks.push(l); }
+    for (const p of JOINT) { const J = ((T().JOINT_TASK || {}).parts || []).find(j => j.id === p.id); if (J && J.ask && mine(p) && needed(p)) for (const l of [].concat(J.ask)) if (!said.has(l.en)) asks.push(l); }
     play({ lines: [...lines, ...asks], i: 0, t: 2.5, then: () => {} });
   }
   function jointUpdate() {
@@ -331,7 +339,7 @@ export function createDirector(ctx) {
     if (!done('first_fire') && ctx.barrelsNear(f.x, f.z, 25) >= 1) setTask('first_fire');
     if (!done('ring_of_fire') && ctx.barrelsNear(f.x, f.z, 45) >= 3) setTask('ring_of_fire');
     if (!done('ride_for_later') && ctx.vehNear('rick', f.x, f.z, 14)) setTask('ride_for_later');
-    if (JOINT.every(p => done(p.id)) && !fl('jointDone') && (!ctx.coop() || ctx.net.isHost)) setFlag('jointDone', true);
+    if (JOINT.every(p => done(p.id) || !needed(p)) && !fl('jointDone') && (!ctx.coop() || ctx.net.isHost)) setFlag('jointDone', true);
     if (fl('jointDone') && once('radio')) { // scene 2.3: each friend hears only their own line; the host's copy moves the beat on
       const R = T().RADIO_FRAGMENTS || {}, frag = (R.fragments || {})[myRole() || 'saadad'];
       const lines = [...(R.intro ? [].concat(R.intro) : []), ...(frag ? [{ ...frag, only: undefined }] : [{ who: 'radio', en: '…all survivors… the Mufti… Baitul Mukarram… the train…', bn: '…সব বেঁচে থাকা মানুষ… মুফতি সাহেব… বায়তুল মোকাররম… ট্রেন…' }]), ...(R.after || [])];
@@ -343,7 +351,7 @@ export function createDirector(ctx) {
     const s = st(); if (!s) return false;
     const P = ctx.player, f = ctx.stall(), nearRahim = Math.hypot(ctx.rahim().x - P.x, ctx.rahim().z - P.z) < 3.5;
     if (s.beat === BEAT.DAY1 && nearRahim) {
-      const want = [['feed_rahim', { food: 2 }], ['rahims_hand', { med: 1 }], ['rahims_radio', { scrap: 2 }]].find(([id]) => !done(id) && mine(JOINT.find(p => p.id === id)));
+      const want = [['feed_rahim', { food: 2 }], ['rahims_hand', { med: 1 }], ['rahims_radio', { scrap: 2 }]].find(([id]) => { const p = JOINT.find(q => q.id === id); return !done(id) && needed(p) && mine(p); });
       if (!want) { ctx.talk(ctx.whoName('rahim'), L(T().RAHIM_WAIT, { en: 'Light the fires and bring a rickshaw. Then we listen to the radio.', bn: 'আগুন জ্বালাও, একটা রিকশা আনো। তারপর রেডিও শুনুম।' })); return true; }
       const [id, need] = want;
       if (!ctx.consume(need)) { ctx.say(pick('You need ', 'লাগবে: ') + ctx.listItems(need)); return true; }
@@ -373,6 +381,7 @@ export function createDirector(ctx) {
     const P = ctx.player, M = ctx.mosque, tr0 = ctx.train, tr = tr0 && tr0.pos() ? tr0 : null; // (the train appears a moment after beat 5 starts)
     const st5 = step();
     if (st5 === 'to_mosque' && Math.hypot(M.door.x - P.x, M.door.z - P.z) < 45) nextStep();
+    if ((!ctx.coop() || ctx.net.isHost) && tr && ((st5 === 'doors' && skipped('nowshad')) || (st5 === 'treat' && skipped('shihab')))) { if (st5 === 'doors') tr.forceDoors(); nextStep(); }
     if (st5 === 'find_train' && tr && Math.hypot(tr.pos().x - P.x, tr.pos().z - P.z) < 40) { nextStep(); ctx.setTime(Math.max(ctx.game.t, 18.3)); }
     if (st5 === 'hold') { const s = st(); s.holdT = (s.holdT || 45) - dt; if ((ctx.waveT = (ctx.waveT || 0) - dt) <= 0) { ctx.waveT = 9; ctx.spawnWave(tr ? tr.pos() : P, 3); } if (s.holdT <= 0) { nextStep(); ctx.say(L(T().HELD, { en: 'They fall back. Get the Mufti out: drive the train to Motijheel.', bn: 'ওরা পিছিয়ে গেছে। মুফতি সাহেবকে বের করুন: ট্রেন চালিয়ে মতিঝিল নিয়ে যান।' })); } }
     if (st5 === 'drive_train' && tr && tr.arrived()) { nextStep(); ctx.muftiWalkTo(M.door); }
@@ -429,7 +438,7 @@ export function createDirector(ctx) {
   // the last night waits for the pickup run, Lalbagh and the tunnel: day 5 stops at 04:00 until the friends reach the ghat
   function clockHold4() { const s = st(); return s && s.beat >= BEAT.PICKUP && s.beat < BEAT.GHAT && ctx.game.day >= 5 ? 4.0 : null; }
   function clockHold3() { const s = st(); return s && s.beat === BEAT.RIVER && !s.engineRestarted ? 4.4 : null; } // the river stays dark until the engine runs again
-  function clockHold2() { const s = st(); if (!s || s.beat < BEAT.APART || s.beat > BEAT.SIGNALS || ctx.game.day < 4) return null; return (done('signal') && done('lanes') && fl('signal')) ? null : 16.95; }
+  function clockHold2() { const s = st(); if (!s || s.beat < BEAT.APART || s.beat > BEAT.SIGNALS || ctx.game.day < 4) return null; return (gateOk('signal') && gateOk('lanes') && fl('signal')) ? null : 16.95; }
   // revival (WP3): after the Mufti's first azan the dead come back in the prayer hall at the next azan; before it, and on
   // the final night, death is final
   const revivalOn = () => !!fl('mufti') && (st().beat || 0) < BEAT.RIVER;
@@ -443,14 +452,15 @@ export function createDirector(ctx) {
   }
   // ---------------------------------------------------------------- days 2-4: drop-off, districts, choices
   const ownerOf = id => TASK_OWNER[id];
-  const mineTask = id => mine({ role: ownerOf(id) });
+  const mineTask = id => !skipped(ownerOf(id)) && mine({ role: ownerOf(id) });
+  const gateOk = id => done(id) || skipped(ownerOf(id)); // the pickup's gates (the signal, the lanterns)
   const DT = id => (T().DISTRICT_TASKS || []).find(d => d.id === id);
   const myDistrict = () => DISTRICTS[myRole()] || DISTRICTS.asif;
   let dazed = [], petniKills = 0;
   function dropoffUpdate() {
     const s = st(), P = ctx.player, me = myRole() || 'asif', D = myDistrict();
     if (!done('dropped_' + me) && Math.hypot(D.pin.x - P.x, D.pin.z - P.z) < 70 && !ctx.inVehicle()) { setTask('dropped_' + me); sayLine((T().DROPOFF || {}).unlocked, { en: 'Your district is open. Your tasks are on the map.', bn: 'আপনার এলাকা খুলে গেছে। কাজগুলো ম্যাপে আছে।' }); }
-    if ((!ctx.coop() || ctx.net.isHost) && (ctx.coop() ? roomRoles() : [me]).every(r => done('dropped_' + r))) setBeat(BEAT.APART);
+    if ((!ctx.coop() || ctx.net.isHost) && (ctx.coop() ? roomRoles().filter(r => !skipped(r)) : [me]).every(r => done('dropped_' + r))) setBeat(BEAT.APART);
   }
   function districtUpdate(dt) {
     const s = st(), P = ctx.player;
@@ -461,7 +471,7 @@ export function createDirector(ctx) {
     }
     if (ctx.game.day === 2 && ctx.game.t >= 22 && s.beat === BEAT.APART && once('nightAlone')) queueLines(((T().FIRST_NIGHT_ALONE || {}).lines) || []); // scene 4.4
     // lanterns: a fire barrel within 6 m of each spot
-    if (!done('lanes') && LANTERNS.every(l => ctx.barrelsNear(l.x, l.z, LANTERN_R) >= 1)) setTask('lanes');
+    if (!done('lanes') && !skipped('asif') && LANTERNS.every(l => ctx.barrelsNear(l.x, l.z, LANTERN_R) >= 1)) setTask('lanes');
     if (!done('fuel') && mineTask('fuel') && ctx.inv.fuel >= 3) setTask('fuel');
     if (!done('petni') && ctx.petniKills() >= 2 && ctx.game.t < 24) setTask('petni');
     // the half-answered follow the one who led them; at a fire they are safe
@@ -470,7 +480,7 @@ export function createDirector(ctx) {
     // the two signals, day 3 at 21:00
     if (s.beat === BEAT.APART && ctx.game.day === 3 && ctx.game.t >= 21 && (!ctx.coop() || ctx.net.isHost)) setBeat(BEAT.SIGNALS);
     // day 4, 17:00: the pickup (needs the signal and the lanterns; the day waits for them)
-    if ((!ctx.coop() || ctx.net.isHost) && ctx.game.day >= 4 && ctx.game.t >= 17 && done('signal') && done('lanes') && fl('signal')) setBeat(BEAT.PICKUP);
+    if ((!ctx.coop() || ctx.net.isHost) && ctx.game.day >= 4 && ctx.game.t >= 17 && gateOk('signal') && gateOk('lanes') && fl('signal')) setBeat(BEAT.PICKUP);
   }
   function signalsNine() { // scene 5.2: both signals at once; Saadad hears the crackle and works out where the second comes from
     const S9 = T().SIGNALS_NINE || {}, lines = S9.lines && S9.lines.length ? S9.lines : [...[].concat(S9.arrive || []), ...[].concat(S9.real || []), ...[].concat(S9.fake || []), ...(S9.realise || []), ...(S9.plan || [])];
@@ -526,7 +536,7 @@ export function createDirector(ctx) {
   function districtObjective() {
     const me = myRole() || 'asif', D = myDistrict(), s = st();
     if (s.beat === BEAT.DROPOFF) {
-      if (me === 'asif' && ctx.coop() && ctx.inVehicle()) { const next = DROP_ORDER.find(r => r !== 'asif' && roomRoles().includes(r) && !done('dropped_' + r)); if (next) { const N = DISTRICTS[next]; return { text: tpl(pick('Drive {who} to {place}', '{who}-কে {place} পৌঁছে দিন'), { who: ctx.whoName(next), place: pick(N.name[0], N.name[1]) }), x: N.pin.x, z: N.pin.z }; } }
+      if (me === 'asif' && ctx.coop() && ctx.inVehicle()) { const next = DROP_ORDER.find(r => r !== 'asif' && roomRoles().includes(r) && !skipped(r) && !done('dropped_' + r)); if (next) { const N = DISTRICTS[next]; return { text: tpl(pick('Drive {who} to {place}', '{who}-কে {place} পৌঁছে দিন'), { who: ctx.whoName(next), place: pick(N.name[0], N.name[1]) }), x: N.pin.x, z: N.pin.z }; } }
       if (!done('dropped_' + me)) return { text: tpl(pick('Go to your district: {place}', 'নিজের এলাকায় যান: {place}'), { place: pick(D.name[0], D.name[1]) }), x: D.pin.x, z: D.pin.z };
       return { text: pick('Wait for the others to reach their districts', 'বাকিরা নিজের এলাকায় পৌঁছানো পর্যন্ত অপেক্ষা করুন'), x: D.pin.x, z: D.pin.z };
     }
@@ -560,6 +570,7 @@ export function createDirector(ctx) {
   function pickupUpdate() {
     const s = st(), S0 = PICKUP_STOPS[s.stop || 0]; if (!S0) return;
     if (ctx.game.t >= 18.25 && once('nightfall')) sayLine((T().PICKUP || {}).nightfall);
+    if (S0.players.length && S0.players.every(skipped) && !S0.npcs.some(npcComes) && !S0.final && !S0.stall) { s.stop = (s.stop || 0) + 1; return; }
     const bus = ctx.busPose(); if (!bus) return; // the driven bus (this player's or a teammate's)
     const at = stopPos(S0);
     if (Math.hypot(at.x - bus.x, at.z - bus.z) > 30 || Math.abs(bus.speed) > 1.5) return;
@@ -704,14 +715,14 @@ export function createDirector(ctx) {
     if (s.beat === BEAT.PICKUP) pickupUpdate();
     if (s.beat === BEAT.GHAT) ghatUpdate(dt);
     if (s.beat === BEAT.RIVER && riverT >= 0) riverUpdate(dt);
-    if (s.beat >= BEAT.DROPOFF && s.beat <= BEAT.SIGNALS) { districtUpdate(dt); if (myRole() === 'shihab' || !roomRoles().includes('shihab')) spawnDazed(); }
+    if (s.beat >= BEAT.DROPOFF && s.beat <= BEAT.SIGNALS) { districtUpdate(dt); if (!skipped('shihab') && (myRole() === 'shihab' || !roomRoles().includes('shihab'))) spawnDazed(); }
     seqUpdate(dt); flashUpdate(dt);
   }
   function journeyLines() { // 0.2 in Asif's car (Asif and Shihab, then Saadad at the airport); 0.3 the group call, for everyone
     const s = st(), me = myRole(), C = (T().CAR || {}).lines || [], inCar = me === 'asif' || me === 'shihab' || me === 'saadad';
     if ((me === 'asif' || me === 'shihab') && ctx.inVehicle() && once('car')) queueLines(C.filter(l => l.cue === 'leaveKhilkhet'));
     if (inCar && fl('saadadPicked') && once('carAirport')) { s.pickedAt = s.clock; queueLines(C.filter(l => l.cue === 'airport')); }
-    const ready = fl('saadadPicked') ? s.clock - (s.pickedAt ?? s.clock) > 35 : s.clock > (ctx.coop() && roomRoles().includes('saadad') ? 300 : 120);
+    const ready = fl('saadadPicked') ? s.clock - (s.pickedAt ?? s.clock) > 35 : s.clock > (ctx.coop() && roomRoles().includes('saadad') && !skipped('saadad') ? 300 : 120);
     if (ready && once('groupCall')) queueLines(((T().GROUP_CALL || {}).lines) || []);
   }
   // the HUD objective while the story owns it (null: the classic quest objective)
@@ -721,12 +732,12 @@ export function createDirector(ctx) {
     if (s.beat <= BEAT.JOURNEYS) { // scene 0.2: Asif and Shihab drive from Khilkhet, pick Saadad up at the airport, then all go to the stall
       const gate = STARTS.airport, me = myRole(), picked = fl('saadadPicked');
       if (me === 'saadad' && asifComing() && !picked) return ctx.inVehicle() ? { text: pick('Ride with Asif to Rahim Chacha\'s stall', 'আসিফের সাথে রহিম চাচার দোকানে চলুন'), x: f.x, z: f.z } : { text: pick('Wait at the arrivals gate: Asif and Shihab are coming for you', 'অ্যারাইভাল গেটে অপেক্ষা করুন: আসিফ আর শিহাব আপনাকে নিতে আসছে'), x: gate.x, z: gate.z };
-      if ((me === 'asif' || me === 'shihab') && roomRoles().includes('saadad') && !picked) return { text: me === 'asif' ? pick('Drive to the airport and pick up Saadad', 'এয়ারপোর্টে গিয়ে সাদাদকে তুলুন') : pick('Ride with Asif: first the airport for Saadad', 'আসিফের সাথে চলুন: আগে এয়ারপোর্ট, সাদাদের জন্য'), x: gate.x, z: gate.z };
+      if ((me === 'asif' || me === 'shihab') && roomRoles().includes('saadad') && !skipped('saadad') && !picked) return { text: me === 'asif' ? pick('Drive to the airport and pick up Saadad', 'এয়ারপোর্টে গিয়ে সাদাদকে তুলুন') : pick('Ride with Asif: first the airport for Saadad', 'আসিফের সাথে চলুন: আগে এয়ারপোর্ট, সাদাদের জন্য'), x: gate.x, z: gate.z };
       return { text: L(O[1], FALLBACK.toStall), x: f.x, z: f.z };
     }
     if (s.beat === BEAT.ADDA) return { text: L(O[2], FALLBACK.waitAll), x: f.x, z: f.z };
     if (s.beat === BEAT.FLASH) return null;
-    if (s.beat === BEAT.DAY1) { const left = JOINT.filter(p => !done(p.id)), mineLeft = left.filter(mine), p = mineLeft[0] || left[0]; if (!p) return { text: pick('Listen to Rahim Chacha\'s radio', 'রহিম চাচার রেডিও শুনুন'), x: f.x, z: f.z }; const tp = ((T().JOINT_TASK || {}).parts || []).find(j => j.id === p.id); return { text: (tp && tp.objective ? pick(tp.objective.en, tp.objective.bn) : pick(p.en, p.bn)) + ' · ' + pick(`${JOINT.length - left.length}/${JOINT.length} done`, `${ctx.digits(JOINT.length - left.length)}/${ctx.digits(JOINT.length)} শেষ`), x: f.x, z: f.z }; }
+    if (s.beat === BEAT.DAY1) { const parts = JOINT.filter(needed), left = parts.filter(p => !done(p.id)), mineLeft = left.filter(mine), p = mineLeft[0] || left[0]; if (!p) return { text: pick('Listen to Rahim Chacha\'s radio', 'রহিম চাচার রেডিও শুনুন'), x: f.x, z: f.z }; const tp = ((T().JOINT_TASK || {}).parts || []).find(j => j.id === p.id); return { text: (tp && tp.objective ? pick(tp.objective.en, tp.objective.bn) : pick(p.en, p.bn)) + ' · ' + pick(`${parts.length - left.length}/${parts.length} done`, `${ctx.digits(parts.length - left.length)}/${ctx.digits(parts.length)} শেষ`), x: f.x, z: f.z }; }
     if (s.beat === BEAT.MUFTI) return muftiObjective();
     if (s.beat >= BEAT.DROPOFF && s.beat <= BEAT.SIGNALS) return districtObjective();
     if (s.beat === BEAT.PICKUP) return pickupObjective();
@@ -737,5 +748,7 @@ export function createDirector(ctx) {
     return undefined; // later beats: the classic chain until WP4+
   }
   const nishiAllowed = () => { const s = st(); return !s || s.beat >= BEAT.DAY1; };
-  return { tunnelCue, tunnelEnd: () => tunnelCue('exit'), atWheel: () => !!(st() && st().atWheel), dazedList: () => dazed, start, arrive, update, objective, onNet, setBeat, setTask, setFlag, isStory, nishiAllowed, startSpot, interact, clockHold, revivalOn, nextAzan, step: () => st() && step(), JOINT, get state() { return st(); }, get crowd() { return crowd; } };
+  // Saadad waits at the airport gate (a tea stall there) until Asif's car comes with Shihab: only when Asif is in the room
+  const pickupWait = () => { const s = st(); return !!s && s.beat <= BEAT.JOURNEYS && myRole() === 'saadad' && asifComing() && !fl('saadadPicked'); };
+  return { skipped, pickupWait, tunnelCue, tunnelEnd: () => tunnelCue('exit'), atWheel: () => !!(st() && st().atWheel), dazedList: () => dazed, start, arrive, update, objective, onNet, setBeat, setTask, setFlag, isStory, nishiAllowed, startSpot, interact, clockHold, revivalOn, nextAzan, step: () => st() && step(), JOINT, get state() { return st(); }, get crowd() { return crowd; } };
 }

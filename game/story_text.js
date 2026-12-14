@@ -66,7 +66,7 @@ export const partForBeat = b => PARTS.find(p => p.beats.includes(b)) || null;
 
 // SCENES: the script's scene headers. when: the trigger the script gives (a stage direction, never spoken); note: production notes.
 export const SCENES = {
-  "0.1": { part: "prologue", beat: 0, title: L("The message", "মেসেজ"), when: L("Day 0, 4:44 PM. On all five phones at the same moment.", "দিন ০, বিকেল ৪:৪৪। পাঁচজনের ফোনে একই সময়ে।") },
+  "0.1": { part: "prologue", beat: 0, title: L("The message", "মেসেজ"), when: L("Day 0, 9:00 AM. On all five phones at the same moment.", "দিন ০, সকাল ৯:০০। পাঁচজনের ফোনে একই সময়ে।") },
   "0.2": { part: "prologue", beat: 1, title: L("Asif's car (Khilkhet to the airport)", "আসিফের গাড়ি (খিলক্ষেত থেকে বিমানবন্দর)"), when: L("When the car starts moving.", "গাড়ি চলতে শুরু করলে।") },
   "0.3": { part: "prologue", beat: 1, title: L("The group call", "গ্রুপ কল"), when: L("After getting on the expressway.", "এক্সপ্রেসওয়েতে ওঠার পর।") },
   "0.4": { part: "prologue", beat: 2, title: L("The adda", "আড্ডা"), when: L("When everyone is within 15 m of the stall.", "সবাই দোকানের ১৫ মিটারের মধ্যে এলে।") },
@@ -101,7 +101,7 @@ export const SCENES = {
 // ================================================================ prologue, scene 0.1: the message
 export const PHONE = {
   from: L("Rahim Chacha", "রহিম চাচা"),
-  time: L("Day 0, 4:44 PM", "দিন ০, বিকেল ৪:৪৪"),
+  time: L("Day 0, 9:00 AM", "দিন ০, সকাল ৯:০০"),
   text: L("Come to the stall this evening, baba. All of you. I have something to tell you.",
     "আজ সন্ধ্যায় অবশ্যই দোকানে আসবা, বাবা। সবাই। কথা আছে।"),
   when: SCENES["0.1"].when,

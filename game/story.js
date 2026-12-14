@@ -30,6 +30,15 @@ export const CAST = {
     look: { body: 'm', skin: 0xd9a47c, shirt: 0x34495e, lowerT: 'lungi', lowerC: 0x2f5d3a, hat: 'gamchha' } },
 };
 
+// the cast roll before a new game (main.js castRoll): one line on each friend, where they are when the story opens
+export const BIO = {
+  asif: ['Engineer, and the friends\' driver. Leaving Khilkhet by car with Shihab.', 'ইঞ্জিনিয়ার, বন্ধুদের চালক। শিহাবকে নিয়ে খিলক্ষেত থেকে গাড়িতে রওনা দিচ্ছে।'],
+  saadad: ['Radio operator, just landed at the airport. He hears what others miss.', 'রেডিও অপারেটর, এইমাত্র এয়ারপোর্টে নেমেছে। অন্যরা যা শোনে না, সে তা শোনে।'],
+  shihab: ['Medical student. Riding with Asif from Khilkhet.', 'মেডিকেলের শিক্ষার্থী। খিলক্ষেত থেকে আসিফের সাথে গাড়িতে।'],
+  mueen: ['Cricketer, at the practice nets in Mirpur. Never goes anywhere without his bat.', 'ক্রিকেটার, মিরপুরের প্র্যাকটিস নেটে। ব্যাট ছাড়া কোথাও যায় না।'],
+  nowshad: ['Mechanic in Rampura. He is the one who mended Rahim Chacha\'s kettle.', 'রামপুরার মেকানিক। রহিম চাচার কেটলিটা সে-ই সারিয়েছে।'],
+};
+
 // who may drive what (handoff: only the driver drives the stalled train, the bus and the launch's wheel; if no player is
 // the driver, anyone can). roles: the roles in the room (mine included); mine: my role.
 export const DRIVER_ONLY = new Set(['bus', 'train', 'launch']);
