@@ -1471,7 +1471,7 @@ function relToMe(wx, wz) {
   const yaw = player.veh ? (player.veh.a - Math.PI / 2 + camState.yaw) : player.yaw, dx = wx - player.x, dz = wz - player.z;
   return { x: dx * Math.cos(yaw) - dz * Math.sin(yaw), z: -(dx * Math.sin(yaw) + dz * Math.cos(yaw)) };
 }
-const SCS = { day: 1, rain: 0, playerName: '', nishiDir: null, onCall: n => say(t('From the dark, someone calls your name: "{n}... {n}..." Do not answer.', { n })) }, _nd = { x: 0, z: 0 };
+const SCS = { day: 1, rain: 0, playerName: '', nishiDir: null }, _nd = { x: 0, z: 0 };
 function updateAmbience(dt, dayRaw) {
   if (!AC) return;
   SCS.day = dayRaw; SCS.rain = weather.rain; SCS.playerName = game.char ? game.char.name : '';
@@ -1486,10 +1486,6 @@ function updateAmbience(dt, dayRaw) {
   if (tn) { const yaw = player.veh ? (player.veh.a - Math.PI / 2 + camState.yaw) : player.yaw; SCS.threatPan = Math.max(-1, Math.min(1, ((tn.x - player.x) * Math.cos(yaw) + (tn.z - player.z) * -Math.sin(yaw)) / Math.max(4, td))); }
   scape.setRadioPerk(perk('radio'));
   if (vchat && coop()) { const on = !!(game.story && game.story.flags && game.story.flags.relay); if (on !== vchatRadio) { vchatRadio = on; vchat.setRadio?.(on); } }
-  { // night 2 onwards (handoff beat 7): the Nishi call in a friend's voice, one friend per night
-    const friends = ROLES.filter(r => r !== game.char?.role);
-    SCS.callVoice = game.story && game.day >= 2 && game.char?.role ? friends[game.day % friends.length] : null; SCS.callFake = true;
-  }
   scape.update(dt, SCS);
 }
 let noiseBuf = null;

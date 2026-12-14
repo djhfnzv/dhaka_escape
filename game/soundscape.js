@@ -69,7 +69,7 @@ export function createSoundscape({ getAC, playSnd, SND, getOut = () => null, get
   let music = true;
   try { music = localStorage.getItem('nishiMusic') !== '0'; } catch { /* default on */ }
   const T = { phrase: 6, tanpura: 0, day: 30, night: 20, call: 50, gust: 0 };
-  let tanStep = 0, callSeries = 0, callX = 0, callZ = 0;
+  let tanStep = 0;
   let score = null, threat = 0, lastStinger = -99;
   const rnd = (a, b) => a + Math.random() * (b - a);
 
@@ -179,14 +179,6 @@ export function createSoundscape({ getAC, playSnd, SND, getOut = () => null, get
   // the Nishi calls your name: a long, low, breathy call from one direction (the original call, no voice)
   function legacyCall(name, pan, onCall) {
     whisper(pan, 0.02, 2);
-    try {
-      if (typeof speechSynthesis !== 'undefined') {
-        const vs = speechSynthesis.getVoices().filter(v => /^en/i.test(v.lang)), fem = vs.find(v => /zira|female/i.test(v.name));
-        const spoken = toLatin(name), u = new SpeechSynthesisUtterance(`${spoken}... ${spoken}...`);
-        if (fem || vs[0]) u.voice = fem || vs[0];
-        u.pitch = 0.35; u.rate = 0.55; u.volume = 0.32; speechSynthesis.speak(u);
-      }
-    } catch { /* no speech: the whisper and the text still come */ }
     const lowDrone = AC.createOscillator(), g = AC.createGain(), out = voiceOut(1, pan, 600); const t = AC.currentTime + 0.05;
     lowDrone.type = 'sine'; lowDrone.frequency.setValueAtTime(55, t); lowDrone.frequency.linearRampToValueAtTime(49, t + 3);
     lowDrone.connect(g); g.connect(out); env(g, t, 0.8, 1.2, 1.5, 0.06); lowDrone.start(t); lowDrone.stop(t + 4);
@@ -223,17 +215,7 @@ export function createSoundscape({ getAC, playSnd, SND, getOut = () => null, get
     }
     setPos(x, z); return { input, setPos };
   }
-  function speakName(name, V, fake, gain) { // English mode: the browser says the name too (not positional; quiet under the call)
-    if (typeof speechSynthesis === 'undefined' || typeof SpeechSynthesisUtterance === 'undefined') return;
-    try {
-      const vs = speechSynthesis.getVoices().filter(v => /^en/i.test(v.lang)); if (!vs.length) return;
-      const fem = v => /zira|female|susan|hazel|samantha|aria|jenny/i.test(v.name), pool = vs.filter(v => v.localService).length ? vs.filter(v => v.localService) : vs;
-      const spoken = toLatin(name), u = new SpeechSynthesisUtterance(`${spoken}... ${spoken}...`);
-      u.voice = (V.gender === 'f' ? pool.find(fem) : pool.find(v => !fem(v))) || pool[0];
-      u.pitch = Math.max(0.1, V.ttsPitch * (fake ? 0.72 : 0.95)); u.rate = V.ttsRate * 0.6; u.volume = Math.min(1, 0.3 * gain);
-      speechSynthesis.speak(u);
-    } catch { /* no speech: the synthesised call carries it */ }
-  }
+  function speakName() { /* (the browser's robotic voice no longer says names) */ }
   function callName(name, o = {}) {
     if (typeof o === 'number') { if (ready || init()) legacyCall(name, o, arguments[2]); return null; } // the old (name, pan, onCall)
     if (!ready && !init()) return null;
@@ -510,20 +492,7 @@ export function createSoundscape({ getAC, playSnd, SND, getOut = () => null, get
       else if (r < 0.6) creak(pan, 0.018);
       else whisper(pan, 0.012, 3 + (Math.random() * 4 | 0));
     }
-    // the name call: a series of two, a few minutes apart, from the nearest lurking Nishi (or somewhere unseen in the dark)
-    if (night && s.playerName) {
-      T.call -= dt;
-      if (callSeries > 0 && T.call <= 0) {
-        // in a voice (s.callVoice: a friend's, from night 2) from about 25 m off, else the old breathy call
-        if (s.callVoice) callName(s.playerName, { voice: s.callVoice, x: callX * 25, z: callZ * 25, fake: s.callFake ?? true, onCall: s.onCall });
-        else legacyCall(s.playerName, callX, s.onCall);
-        callSeries--; T.call = callSeries ? rnd(4, 7) : rnd(70, 150);
-      } else if (callSeries === 0 && T.call <= 0) { // from a lurking Nishi, or somewhere unseen
-        callX = s.nishiDir ? s.nishiDir.x : rnd(-1, 1);
-        callZ = s.nishiDir && s.nishiDir.z ? s.nishiDir.z : (Math.random() < 0.5 ? -1 : 1) * Math.sqrt(Math.max(0, 1 - callX * callX));
-        callSeries = 2; T.call = 0;
-      }
-    } else if (!night) { callSeries = 0; T.call = Math.max(T.call, 25); }
+    // (no random name calls at night: the story's recorded calls are the only ones)
   }
 
   function setMusic(on) {

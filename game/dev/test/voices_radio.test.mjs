@@ -169,12 +169,11 @@ test('silence: ambience and music fade out and come back; voices are untouched',
   assert.deepEqual(B.amb.gain.events.at(-1).slice(0, 2), ['linearRampToValueAtTime', 0.9]);
   assert.deepEqual(B.music.gain.events.at(-1).slice(0, 2), ['linearRampToValueAtTime', 0.6]);
 });
-test('update: night calls use s.callVoice when set (and the old call otherwise)', () => {
+test('update: no random name calls at night (only the story\'s recorded calls)', () => {
   const { AC, sc } = scape();
   const calls = [], s = { day: 0, rain: 0, playerName: 'Mueen', nishiDir: { x: 0.6, z: 0 }, onCall: n => calls.push(n), callVoice: 'shihab', callFake: true };
-  for (let i = 0; i < 70 && !calls.length; i++) { sc.update(1, s); AC.currentTime += 1; }
-  assert.deepEqual(calls, ['Mueen']);
-  const P = AC.nodes.filter(n => n.kind === 'panner').at(-1); assert.ok(P && Math.abs(P.positionX.value - 15) < 1e-9, 'from the lurking Nishi\'s side, 25 m off');
+  for (let i = 0; i < 400; i++) { sc.update(1, s); AC.currentTime += 1; }
+  assert.deepEqual(calls, []);
 });
 
 // ---------------------------------------------------------------- net.js createVoice: the team radio
