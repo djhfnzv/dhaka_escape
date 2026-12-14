@@ -1556,9 +1556,11 @@ function say(msg, kind) {
   const d = document.createElement('div'); d.textContent = msg; if (kind === 'stage') { d.style.fontStyle = 'italic'; d.style.opacity = '.9'; } $('log').append(d);
   setTimeout(() => d.remove(), 7000); while ($('log').children.length > 5) $('log').firstChild.remove();
 }
+let talkSeq = 0;
+function talkDone(after) { const id = talkSeq; setTimeout(() => { if (talkSeq === id) { $('talk').style.display = 'none'; talkAt = null; } }, after * 1000); } // a spoken line's box goes when its voice is done
 function talk(who, text, l) {
   if (l) who = (l.via === 'phone' ? '📱 ' : l.via === 'radio' || l.via === 'teamRadio' || l.crackle ? '📻 ' : l.via === 'morse' ? '· − · ' : '') + who + (l.whisper ? pick(' (whispers)', ' (ফিসফিস)') : '');
-  $('talkN').textContent = who; $('talkT').textContent = text; $('talk').style.display = 'block'; talkAt = { x: player.x, z: player.z };
+  $('talkN').textContent = who; $('talkT').textContent = text; $('talk').style.display = 'block'; talkAt = { x: player.x, z: player.z }; talkSeq++;
   const n = Object.values(npcObjs).find(q => npcName(q) === who); if (n) { if (!(l && l.voiced)) voices.say(n.id, text); barkState(n).next = Math.max(barkState(n).next, playT + 25); }
 }
 // survivors talk (voices.js) and speak up on their own (survivor_lines.js): a greeting when you walk up, then a line
@@ -1572,24 +1574,44 @@ fetch('assets/sounds/voice/manifest.json').then(r => r.ok ? r.json() : null).the
 function voKey(who, bn) { let h = 0x811c9dc5; const s = who + '|' + bn; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; } return h.toString(16).padStart(8, '0'); }
 const voEntry = (who, bn) => (VO.manifest && who && bn && VO.manifest[voKey(who, bn)]) || null;
 function voStop() { for (const s of VO.playing) { try { s.stop(); } catch {} } VO.playing.length = 0; }
-async function voBuffer(f) { let b = VO.buf.get(f); if (b) return b; const r = await fetch('assets/sounds/voice/' + f + '.mp3'); b = await AC.decodeAudioData(await r.arrayBuffer()); VO.buf.set(f, b); return b; }
+const voLoading = new Map();
+function voBuffer(f) { // one fetch per clip, however many lines ask for it
+  const b = VO.buf.get(f); if (b) return Promise.resolve(b);
+  let p = voLoading.get(f); if (p) return p;
+  p = fetch('assets/sounds/voice/' + f + '.mp3').then(r => r.arrayBuffer()).then(a => AC.decodeAudioData(a)).then(b => { VO.buf.set(f, b); voLoading.delete(f); return b; }, e => { voLoading.delete(f); throw e; });
+  voLoading.set(f, p); return p;
+}
+// a scene loads its clips before its first line, so each subtitle appears with its voice, not before it
+function voPrefetch(who, bn) { const e = voEntry(who, bn); if (e && AC) for (const f of e.f) voBuffer(f).catch(() => {}); }
+const voReady = (who, bn) => { const e = voEntry(who, bn); return !e || !AC || AC.state !== 'running' || e.f.every(f => VO.buf.has(f)); };
 // play a line's clip(s); returns the clip's length in seconds (0: no clip, the subtitle timing stays as it was)
 function voPlay(who, bn, l = {}) {
   const e = voEntry(who, bn); if (!e || !AC || AC.state !== 'running' || !masterGain) return 0;
   voStop();
-  if (!VO.out) { VO.out = AC.createGain(); VO.out.gain.value = 1; VO.out.connect(masterGain); }
+  if (!VO.out) { // the voices up front: a little warmth, presence where Bangla consonants carry, and a compressor so a whisper and a scream both land
+    VO.out = AC.createGain(); VO.out.gain.value = 1;
+    const warm = AC.createBiquadFilter(), pres = AC.createBiquadFilter(), comp = AC.createDynamicsCompressor(), make = AC.createGain();
+    warm.type = 'lowshelf'; warm.frequency.value = 220; warm.gain.value = 2.5; pres.type = 'peaking'; pres.frequency.value = 3200; pres.Q.value = 0.9; pres.gain.value = 4;
+    comp.threshold.value = -22; comp.knee.value = 8; comp.ratio.value = 4; comp.attack.value = 0.004; comp.release.value = 0.22; make.gain.value = 1.35;
+    VO.out.connect(warm); warm.connect(pres); pres.connect(comp); comp.connect(make); make.connect(masterGain);
+  }
+  // the story's big moments (manifest p: the betrayal, the sacrifice, the white light): a low hit under the first word, and the music drops away
+  if (e.p && BUS) { tone(64, 28, 1.3, 'sine', 0.55, 0, 'sfx'); tone(128, 40, 0.5, 'triangle', 0.18, 0, 'sfx'); noiseBurst(0.35, 180, 0.12, 0, 'sfx'); }
   const radio = l.via === 'radio' || l.via === 'teamRadio' || l.via === 'phone' || l.crackle, eerie = who === 'nishi' || who === 'family';
-  const at = AC.currentTime + 0.05;
-  e.f.forEach((f, i) => voBuffer(f).then(b => {
+  const at = AC.currentTime + 0.02;
+  const start = (f, i, b) => {
     const src = AC.createBufferSource(); src.buffer = b; let node = src;
     if (radio) { const hp = AC.createBiquadFilter(), lp = AC.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 380; lp.type = 'lowpass'; lp.frequency.value = l.via === 'phone' ? 3400 : 2600; node.connect(hp); hp.connect(lp); node = lp; }
     if (eerie) { const lp = AC.createBiquadFilter(), dl = AC.createDelay(1), fb = AC.createGain(), mix = AC.createGain(); lp.type = 'lowpass'; lp.frequency.value = 2400; dl.delayTime.value = 0.23; fb.gain.value = 0.35; node.connect(lp); lp.connect(mix); lp.connect(dl); dl.connect(fb); fb.connect(dl); dl.connect(mix); node = mix; }
     const g = AC.createGain(); g.gain.value = e.f.length > 1 ? 0.75 : 1; node.connect(g); g.connect(VO.out);
     src.start(Math.max(AC.currentTime, at + i * 0.04)); VO.playing.push(src); src.onended = () => { const k = VO.playing.indexOf(src); if (k >= 0) VO.playing.splice(k, 1); };
-  }).catch(() => {}));
+  };
+  e.f.forEach((f, i) => { const b = VO.buf.get(f); if (b) start(f, i, b); else voBuffer(f).then(b => start(f, i, b)).catch(() => {}); });
+  // the clip's real length when it is loaded (the manifest's is ElevenLabs' report, a little off at times)
+  const len = e.f.reduce((m, f, i) => Math.max(m, (VO.buf.get(f)?.duration || e.d || 0) + i * 0.04), 0);
   // the music and the city step back while someone speaks
-  if (BUS) { const t0 = AC.currentTime; for (const k of ['music', 'amb']) { BUS[k].gain.cancelScheduledValues(t0); BUS[k].gain.setTargetAtTime(BUS[k].gain.value * 0.35, t0, 0.15); } clearTimeout(VO.duck); VO.duck = setTimeout(() => mixLevels(), (e.d + 0.4) * 1000); }
-  return e.d || 0;
+  if (BUS) { const t0 = AC.currentTime; if (!VO.ducked) for (const k of ['music', 'amb']) { BUS[k].gain.cancelScheduledValues(t0); BUS[k].gain.setTargetAtTime(BUS[k].gain.value * (e.p ? 0.1 : 0.25), t0, 0.12); } VO.ducked = true; clearTimeout(VO.duck); VO.duck = setTimeout(() => { VO.ducked = false; mixLevels(); }, (len + 0.6) * 1000); }
+  return len;
 }
 const barks = new Map();
 const barkState = n => { let b = barks.get(n.id); if (!b) barks.set(n.id, b = { near: false, greetAt: -1e9, next: 0, hurtAt: -1e9, last: '' }); return b; };
@@ -2766,7 +2788,7 @@ const director = createDirector({
   allAboard() { if (!marks.aboard(player.x, player.y, player.z)) return false; for (const R of remotes.values()) if (R.has && R.s.anim !== 'Death' && !marks.aboard(R.s.x, R.s.y, R.s.z)) return false; return true; },
   boardNpcs() { const Lc = marks.launch; if (!Lc) return; let k = 0; for (const n of [...Object.values(npcObjs), muftiNpc].filter(Boolean)) { if (n.id === 'rahim' && game.story.flags.rahimLeft) continue; if (n.id !== 'rahim' && n.id !== 'mufti' && n.id !== 'ayesha' && !game.story.flags['mentor' + n.id[0].toUpperCase() + n.id.slice(1)]) continue; if (Math.hypot(n.x - player.x, n.z - player.z) > 120) continue; if (n.aid != null) { ai.removeAgent(n.aid); n.aid = null; } n.seated = false; n.onLaunch = { u: -10 + (k % 5) * 3.2, v: 13 + Math.floor(k / 5) * 2 }; k++; if (n.id === 'rahim') rahimOnLaunch = true; } },
   aboardNames: () => [game.char?.name, ...[...remotes.values()].filter(R => R.has && marks.aboard(R.s.x, R.s.y, R.s.z)).map(R => R.name)].filter(Boolean),
-  voice: (who, bn, l) => voPlay(who, bn, l), hasVoice: (who, bn) => !!voEntry(who, bn), stopVoice: voStop,
+  voice: (who, bn, l) => voPlay(who, bn, l), hasVoice: (who, bn) => !!voEntry(who, bn), stopVoice: voStop, prefetchVoice: voPrefetch, voiceReady: voReady, talkDone: talkDone,
   rahimToStern() { const n = npcObjs.rahim; if (n && n.onLaunch) n.onLaunch.target = { u: -29, v: 17 }; },
   // story moments on screen (cinema.js): a part's title on black, waking (the eyelids open), falling asleep
   pov: { part: ({ title, sub }) => cine.titleCard({ title, sub, hold: 2.6 }), wake: () => cine.blink({ open: true, ms: 2400 }), sleep: () => cine.sleep({ ms: 2600 }) },

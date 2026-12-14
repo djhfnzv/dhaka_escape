@@ -111,16 +111,20 @@ export function createDirector(ctx) {
     if (l.stage) ctx.say(txt, 'stage'); // a stage direction: a caption, never voiced
     else if (!l.who || l.who === 'narrator') ctx.say(txt);
     else if (l.recorded && l.who === 'rahim') ctx.subtitle(fill(l.bn), fill(l.en)); // his last line: big, centred
-    else ctx.talk(nameOf(l.who), txt, l);
-    return Math.max(d ? d + 0.6 : 3.2, Math.min(7.5, txt.length * 0.075)) + (l.pause || 0);
+    else { ctx.talk(nameOf(l.who), txt, l); if (d) ctx.talkDone?.(d + 1.4); }
+    // a voiced line: the next one starts as this voice ends (a short breath between speakers); unvoiced: reading time
+    return (d ? d + 0.3 : Math.max(3.2, Math.min(7.5, txt.length * 0.075))) + (l.pause || 0);
   }
-  const sayLine = (l, fb) => { const v = l || fb; if (!v) return; if (Array.isArray(v)) return queueLines(v); if (!lineOk(v)) return; if ((seq || seqQ.length) && v.who && v.who !== 'narrator' && !v.stage) return play({ lines: [v], i: 0, t: 0.3, local: true }); showLine(v); };
+  const sayLine = (l, fb) => { const v = l || fb; if (!v) return; if (Array.isArray(v)) return queueLines(v); if (!lineOk(v)) return; if (((seq || seqQ.length) || ctx.hasVoice?.(v.who, voiceBn(v))) && v.who && v.who !== 'narrator' && !v.stage) return play({ lines: [v], i: 0, t: 0.3, local: true }); showLine(v); };
   const once = k => { const s = st(); if (!s) return false; s.once = s.once || {}; if (s.once[k]) return false; s.once[k] = true; return true; };
   const isStory = () => !!st();
-  let crowd = [], crowdT = 0, seq = null, phoneShown = false, flashT = -1;
+  let crowd = [], crowdT = 0, seq = null, phoneShown = false, flashT = -1, flashShift = 0, flashBusy = 0;
+  const flashDone = new Set();
+  const FLASH_TALK = 10; // (the white light's script: the friends start talking at 11 s)
   // conversations flow one after another: a scene that starts while another is talking waits its turn
   const seqQ = [];
-  const play = (q, front = false) => { if (!q || !q.lines) return; if (!seq) { seq = q; return; } front ? seqQ.unshift(q) : seqQ.push(q); };
+  const prefetch = q => { for (const l of q.lines) if (l && !l.stage && l.who && l.bn) ctx.prefetchVoice?.(l.who, voiceBn(l)); };
+  const play = (q, front = false) => { if (!q || !q.lines) return; prefetch(q); if (!seq) { seq = q; return; } front ? seqQ.unshift(q) : seqQ.push(q); };
   const queueLines = (lines, then, local = true) => play({ lines, i: 0, t: 0.4, then, local });
   const talking = () => !!seq || seqQ.length > 0;
 
@@ -260,31 +264,40 @@ export function createDirector(ctx) {
       if (!seq && seqQ.length) { seq = seqQ.shift(); seq.t = Math.max(seq.t || 0, 0.8); } // a short breath between scenes
       return;
     }
-    const l = seq.lines[seq.i++]; if (!l || (l.en == null && l.bn == null) || !lineOk(l)) { seq.t = 0.05; return; }
-    seq.t = showLine(l);
+    const l = seq.lines[seq.i]; if (!l || (l.en == null && l.bn == null) || !lineOk(l)) { seq.i++; seq.t = 0.05; return; }
+    // its voice still loading: the subtitle waits for it (up to 2.5 s, then it goes up and the clip joins when it comes)
+    const loading = !l.stage && l.who && ctx.voiceReady && !ctx.voiceReady(l.who, voiceBn(l));
+    if (loading && (seq.wait = (seq.wait || 0) + 0.1) < 2.5) { seq.t = 0.1; return; }
+    seq.i++; seq.wait = 0; seq.t = showLine(l);
   }
 
   // ---------------------------------------------------------------- the white light (beat 3) and waking (beat 4)
-  function startFlash() { seq = null; seqQ.length = 0; flashT = 0; /* the white light cuts off whatever was being said */ ctx.game.t = Math.max(ctx.game.t, 18.2); const F = T().FLASH || [], cut = (F.find(l => l.cue === 'azanCut') || {}).at || 7.5; ctx.fx.azan?.('maghrib', cut); }
+  function startFlash() { seq = null; seqQ.length = 0; flashT = 0; flashShift = 0; flashBusy = 0; flashDone.clear(); prefetch({ lines: [...(T().FLASH || []), ...(T().FLASH_CALL || [])] }); /* the white light cuts off whatever was being said */ ctx.game.t = Math.max(ctx.game.t, 18.2); const F = T().FLASH || [], cut = (F.find(l => l.cue === 'azanCut') || {}).at || 7.5; ctx.fx.azan?.('maghrib', cut); }
   function flashUpdate(dt) {
     if (flashT < 0) return;
     const t0 = flashT; flashT += dt;
     const at = x => t0 < x && flashT >= x;
     const F = (T().FLASH || []).filter(l => l.at != null);
-    for (const l of F) if (at(l.at)) {
+    // the spoken lines keep their order and never talk over each other: a voice that runs past the next line's moment
+    // pushes the rest of the scene back (the narration before the first line, the azan and the light, stays on time)
+    for (const l of F) {
+      const spoken = l.who && l.who !== 'narrator', x = l.at + (l.at >= FLASH_TALK ? flashShift : 0);
+      if (flashT < x || flashDone.has(l)) continue; // (each line once: a later push-back moves the moments of lines already said)
+      if (l.at >= FLASH_TALK && flashT < flashBusy) { flashShift += flashBusy - flashT; continue; } // (the fade waits for the last voice too)
+      flashDone.add(l);
       if (l.cue === 'mother') { // each friend hears their own name in their mother's voice
         ctx.game.t = Math.max(ctx.game.t, 18.6); const c = (T().FLASH_CALL || [])[0] || l;
-        if (!ctx.voice?.('nishi', voiceBn(c), { who: 'nishi' })) ctx.fx.nameCall(ctx.myName(), 'mother');
-        ctx.talk(nameOf('nishi'), fill(pick(c.en, c.bn)), { voiced: true }); continue;
+        const d = ctx.voice?.('nishi', voiceBn(c), { who: 'nishi' }) || 0; if (!d) ctx.fx.nameCall(ctx.myName(), 'mother');
+        ctx.talk(nameOf('nishi'), fill(pick(c.en, c.bn)), { voiced: true }); if (d) { ctx.talkDone?.(d + 1.4); flashBusy = flashT + d + 0.3; } continue;
       }
-      if (lineOk(l)) showLine(l);
+      if (lineOk(l)) { const d = showLine(l); if (spoken) flashBusy = flashT + d; }
     }
     if (!F.length) { // no script: the old fixed moments
       if (at(7.5)) { ctx.fx.whiteLight(3); ctx.fx.silence(true); ctx.fx.lightsOut(true); ctx.fx.traffic(0); crowdWalkAway(); ctx.say(pick('The sky over Old Dhaka turns white. Every light dies.', 'পুরান ঢাকার আকাশ সাদা হয়ে যায়। সব আলো নিভে যায়।')); }
       if (at(14)) ctx.talk(ctx.whoName('rahim'), L(null, FALLBACK.pull));
       if (at(17)) ctx.fx.fade(true, 1.8);
     }
-    const end = F.length ? Math.max(...F.map(l => l.at)) + 3.5 : 19.5;
+    const end = F.length ? Math.max(...F.map(l => l.at)) + 3.5 + flashShift : 19.5;
     if (at(end)) { if (!ctx.coop() || ctx.net.isHost) setBeat(BEAT.DAY1); }
   }
   async function wakeDay1() {
