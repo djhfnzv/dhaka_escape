@@ -147,7 +147,9 @@ export function advanceClock(c, secs) {
 
 // ------------------------------------------------------------------ messages (client -> server)
 export const msg = {
-  hello: (name, look, role) => ({ t: 'hello', v: PROTO_V, name: cleanText(name, NAME_MAX), look: cleanLook(look), ...(STORY_ROLES.includes(role) ? { role } : {}) }),
+  hello: (name, look, role, tok) => ({ t: 'hello', v: PROTO_V, name: cleanText(name, NAME_MAX), look: cleanLook(look), ...(STORY_ROLES.includes(role) ? { role } : {}), ...(typeof tok === 'string' && /^[A-Za-z0-9]{8,32}$/.test(tok) ? { tok } : {}) }),
+  start: () => ({ t: 'start' }),
+  progress: s => ({ t: 'progress', s }),
   story: (beat, arg) => ({ t: 'story', beat: beat | 0, ...(arg === undefined ? {} : { arg }) }),
   task: (id, done) => ({ t: 'task', id: String(id), done: !!done }),
   flags: f => ({ t: 'flags', flags: f }),
@@ -462,6 +464,8 @@ export function createNet({ now = () => (globalThis.performance ? performance.no
       if (!encode(m)) { m.dogs = []; if (!encode(m)) m.nishi = m.nishi.slice(0, 20); }
       return net.send(m);
     },
+    start: () => net.send(msg.start()),
+    progress: s => net.send(msg.progress(s)),
     loot: i => net.send(msg.loot(i)),
     barrel: (x, z) => net.send(msg.barrel(x, z)),
     quest: (stage, accepted) => net.send(msg.quest(stage, accepted)),
@@ -505,7 +509,7 @@ export function createNet({ now = () => (globalThis.performance ? performance.no
     if (t.kind !== 'ws') { try { await t.open(); } catch (e) { tr = null; net.transport = null; t.onmessage = t.onclose = null; try { t.close(); } catch { /* */ } throw e; } }
     opts.transport = t.kind === 'inproc' ? 'inproc' : t.kind; // reconnects use the same kind
     const got = new Promise((res, rej) => { pending = { res, rej, to: setTimeout(() => { pending = null; rej(new Error('no answer from the room')); }, 12000) }; });
-    net.send(msg.hello(opts.name, opts.look, opts.role));
+    net.send(msg.hello(opts.name, opts.look, opts.role, opts.tok));
     if (t.kind === 'p2p' && t.role === 'join') net.send(msg.join(code));
     else if (mode === 'host') net.send(msg.host());
     else net.send(msg.join(code));
@@ -528,7 +532,7 @@ export function createNet({ now = () => (globalThis.performance ? performance.no
   function startPing() {
     clearInterval(pingT); pingT = null;
     if (!tr || (tr.kind === 'p2p' && tr.role === 'join')) return;
-    pingT = setInterval(() => { if (tr && tr.ready && net.inRoom) { pingAt = now(); net.send(msg.hello(opts.name, opts.look, opts.role)); } }, 3000);
+    pingT = setInterval(() => { if (tr && tr.ready && net.inRoom) { pingAt = now(); net.send(msg.hello(opts.name, opts.look, opts.role, opts.tok)); } }, 3000);
   }
   function setClock(c) {
     if (!c || !Number.isFinite(+c.t)) return;

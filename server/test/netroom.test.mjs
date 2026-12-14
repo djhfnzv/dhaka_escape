@@ -304,3 +304,25 @@ test('hello timeout disconnects silent peers', () => {
   tick(LIMITS.helloTimeoutMs + 100, 1000);
   assert.equal(a.closed.why, 'hello timeout');
 });
+
+test('lobby and rejoin: only the host starts; progress comes back to the same character; the same browser takes its character back', () => {
+  const { add } = harness();
+  const hello = (p, name, role, tok) => p.send({ t: 'hello', v: 1, name, look: {}, role, ...(tok ? { tok } : {}) });
+  const h = add(null); hello(h, 'Asif', 'asif', 'hosttoken1'); h.send({ t: 'host' });
+  const code = h.last('room').code; assert.equal(h.last('room').started, false);
+  const s = add(null); hello(s, 'Saadad', 'saadad', 'saadadtok1'); s.send({ t: 'join', code });
+  assert.equal(s.last('room').started, false); assert.equal(s.last('room').resume, null);
+  s.send({ t: 'start' }); assert.equal(h.last('start'), undefined, 'a joiner cannot start');
+  h.send({ t: 'start' }); assert.deepEqual(s.last('start'), { t: 'start' }); assert.deepEqual(h.last('start'), { t: 'start' });
+  s.send({ t: 'progress', s: { x: 12.5, y: 0, z: -40, hp: 70, inv: { food: 2, water: 1 } } });
+  // the same browser (same token) comes back while the room still holds the old connection: it takes Saadad back
+  const s2 = add(null); hello(s2, 'Saadad', 'saadad', 'saadadtok1'); s2.send({ t: 'join', code });
+  const r2 = s2.last('room'); assert.ok(r2, 'rejoined');
+  assert.equal(r2.started, true); assert.deepEqual(r2.resume, { x: 12.5, y: 0, z: -40, hp: 70, inv: { food: 2, water: 1 } });
+  assert.ok(s.closed, 'the stale connection was dropped');
+  // someone else (another token) still cannot take a character in use
+  const x = add(null); hello(x, 'Other', 'saadad', 'othertoken1'); x.send({ t: 'join', code });
+  assert.equal(x.last('error').msg, 'role taken');
+  // progress is per character: Asif's room message has no resume yet
+  const n = add(null); hello(n, 'Nowshad', 'nowshad'); n.send({ t: 'join', code }); assert.equal(n.last('room').resume, null);
+});

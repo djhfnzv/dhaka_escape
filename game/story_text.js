@@ -167,13 +167,13 @@ export const JOURNEY_BARKS = [...CAR.lines, ...GROUP_CALL.lines];
 // ================================================================ prologue, scene 0.4: the adda
 export const ADDA = [
   S("rahim", "You all came! Sit, sit. All five of you together, after so long.", "আইছো সবাই! বসো বসো। কতদিন পর পাঁচজন একসাথে।"),
-  S("nowshad", "Chacha, your kettle. Sumon bhai made it like new.", "চাচা, আপনার কেটলি। সুমন ভাই নতুন বানাই দিছে।"),
+  S("nowshad", "Chacha, your kettle. Sumon bhai made it like new.", "চাচা, আপনার কেটলি। সুমন ভাই নতুন বানাই দিছে।", { fx: ["kettleGive"] }),
   S("rahim", "This is my kettle? It looks brand new!", "এইটা আমার কেটলি? নতুন হইয়া গেছে দেখি!"),
-  S("shihab", "Give me your hand, Chacha. You've cut it again.", "হাতটা দেন, চাচা। আবার কাটছেন।"),
+  S("shihab", "Give me your hand, Chacha. You've cut it again.", "হাতটা দেন, চাচা। আবার কাটছেন।", { fx: ["kettleSet"] }),
   S("rahim", "Making tea, a hand gets cut sometimes, baba.", "চা বানাইতে গেলে হাত একটু কাটেই, বাবা।"),
-  S("saadad", "And this is for you. A battery radio.", "আর এইটা আপনার জন্য। ব্যাটারির রেডিও।"),
+  S("saadad", "And this is for you. A battery radio.", "আর এইটা আপনার জন্য। ব্যাটারির রেডিও।", { fx: ["radioGive"] }),
   S("rahim", "…Good. This will be needed.", "…ভালো করছো। এইটা লাগবো।", { dir: D("holds the radio, silent for a long moment", "রেডিওটা হাতে নিয়ে অনেকক্ষণ চুপ"), pause: 2 }),
-  S("mueen", "Chacha, what did you want to tell us?", "চাচা, কী কথা আছে বলছিলেন?"),
+  S("mueen", "Chacha, what did you want to tell us?", "চাচা, কী কথা আছে বলছিলেন?", { fx: ["radioSet"] }),
   S("rahim", "Drink your tea first. I'll tell you.", "চা খাও আগে। কইতাছি।", { dir: D("looking at the southern sky", "দক্ষিণের আকাশের দিকে তাকিয়ে") }),
 ];
 

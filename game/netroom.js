@@ -55,7 +55,7 @@ const ANIM_RE = /^[A-Za-z_]{1,16}$/;
 const VEH_T_RE = /^[a-z_]{1,12}$/;
 // the story's five characters (story.js CAST): one each in a story room
 export const ROLES = ['asif', 'saadad', 'shihab', 'mueen', 'nowshad'];
-const TASK_RE = /^[a-z][a-z0-9_]{0,23}$/, FLAG_RE = /^[a-zA-Z][a-zA-Z0-9_]{0,23}$/;
+const TOK_RE = /^[A-Za-z0-9]{8,32}$/, TASK_RE = /^[a-z][a-z0-9_]{0,23}$/, FLAG_RE = /^[a-zA-Z][a-zA-Z0-9_]{0,23}$/;
 const RIDE_RE = /^v?\d{1,10}:[0-9]$/; // passenger seat: 'driverId:seat' in a teammate's vehicle, 'v<vehicle id>:seat' in a parked one
 const GIVE_ITEMS = new Set(['food', 'water', 'med', 'fuel', 'scrap']);
 const KEY_RE = /^[A-Za-z_][A-Za-z0-9_]{0,23}$/;
@@ -242,7 +242,8 @@ export function createRoomServer(opts = {}) {
     return { t: 'room', code: r.code, you: p.id, host: r.host, players: [...r.players.values()].map(playerInfo),
       clock: snapshotClock(r), weather: snapshotWeather(r), loot: lootLeft(r), barrels: r.barrels.map(b => [b.x, b.z, b.by]),
       quest: { stage: r.quest.stage, accepted: r.quest.accepted }, chat: r.chat.slice(),
-      story: r.story ? { beat: r.storyState.beat, tasks: { ...r.storyState.tasks }, flags: { ...r.storyState.flags } } : null };
+      story: r.story ? { beat: r.storyState.beat, tasks: { ...r.storyState.tasks }, flags: { ...r.storyState.flags } } : null,
+      started: !!r.started, resume: p.role && r.saves[p.role] || null }; // started: the host has left the lobby; resume: this character's last progress
   }
   function newRoom() {
     let code = null;
@@ -250,7 +251,7 @@ export function createRoomServer(opts = {}) {
     if (!code) return null;
     const r = { code, players: new Map(), host: null, clock: { t: 8, day: 1 }, weather: { rain: 0, target: 0, left: 0, flood: 0, did1: false },
       loot: new Map(), barrels: [], quest: { stage: 0, accepted: false }, chat: [], emptySince: null, syncAt: now(),
-      story: false, storyState: { beat: 0, tasks: {}, flags: {} } };
+      story: false, storyState: { beat: 0, tasks: {}, flags: {} }, started: false, saves: {} };
     rooms.set(code, r); return r;
   }
   function addToRoom(p, r) {
@@ -284,6 +285,7 @@ export function createRoomServer(opts = {}) {
       p.name = cleanText(m.name, L.nameMax) || `Player ${p.id}`;
       p.look = cleanLook(m.look);
       p.role = ROLES.includes(m.role) ? m.role : null;
+      p.tok = typeof m.tok === 'string' && TOK_RE.test(m.tok) ? m.tok : null; // the same browser coming back (rejoin)
       sendTo(p, { t: 'welcome', id: p.id });
     },
     host(p) {
@@ -302,9 +304,26 @@ export function createRoomServer(opts = {}) {
       if (!r) return error(p, 'no such room');
       if (r === p.room) return error(p, 'already in this room');
       if (r.players.size >= roomMax(r)) return error(p, 'room full');
-      if (r.story && p.role && [...r.players.values()].some(q => q.role === p.role)) return error(p, 'role taken');
+      if (r.story && p.role) {
+        const q = [...r.players.values()].find(q => q.role === p.role);
+        // the same player coming back while the room still holds their dropped connection: they take their character back
+        if (q && p.tok && q.tok === p.tok) { log(`room ${r.code} player=#${q.id} replaced by its rejoin #${p.id}`); kick(q, 4000, 'rejoined'); }
+        else if (q) return error(p, 'role taken');
+      }
       leaveRoom(p, 'leave');
       addToRoom(p, r);
+    },
+    // the host leaves the lobby: everyone enters the world together
+    start(p) {
+      const r = p.room; if (!r || r.host !== p.id || r.started) return;
+      r.started = true; log(`room ${r.code} started`);
+      broadcast(r, { t: 'start' });
+    },
+    // each player's own progress (place, health, bag) about every 2 s: a rejoin with the same character resumes it
+    progress(p, m) {
+      const r = p.room; if (!r || !p.role) return;
+      const s = cleanJson(m.s); if (!s || typeof s !== 'object' || Array.isArray(s)) return error(p, 'bad progress');
+      r.saves[p.role] = s;
     },
     leave(p) { if (p.room) leaveRoom(p, 'leave'); },
     // ---- the story (story rooms): the host moves the beats and sets the shared flags; anyone completes tasks

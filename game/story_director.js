@@ -96,6 +96,7 @@ export function createDirector(ctx) {
       else if (f === 'musicStop') ctx.fx.silence(true);
       else if (f === 'horn') ctx.fx.horn?.();
       else if (f === 'radioOn') ctx.fx.radioCrackle?.();
+      else ctx.fx.stage?.(f); // props on the stage (main.js stage: the kettle, the radio)
     }
     if (l.crackle || l.via === 'radio' || l.via === 'teamRadio') ctx.fx.radioCrackle?.();
     if (l.audio === 'azan:isha') ctx.fx.azan?.('isha');
