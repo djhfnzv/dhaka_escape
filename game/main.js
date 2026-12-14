@@ -1570,7 +1570,8 @@ const voices = createVoices({ getAC: () => AC, getLang: () => lang, VOICES, getO
 // A line is found by its speaker and its Bangla text (FNV-1a over UTF-16 units, as tools write the manifest); lines
 // spoken by several voices at once (the friends' "Apa, no!!", the voices from the bank) have several files.
 const VO = { manifest: null, buf: new Map(), playing: [], duck: 0, out: null };
-fetch('assets/sounds/voice/manifest.json').then(r => r.ok ? r.json() : null).then(m => { VO.manifest = m; }).catch(() => {});
+const VO_VER = 2; // raise when clips are re-recorded: /assets is cached for a day, and the old takes would keep playing
+fetch('assets/sounds/voice/manifest.json?v=' + VO_VER).then(r => r.ok ? r.json() : null).then(m => { VO.manifest = m; }).catch(() => {});
 function voKey(who, bn) { let h = 0x811c9dc5; const s = who + '|' + bn; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; } return h.toString(16).padStart(8, '0'); }
 const voEntry = (who, bn) => (VO.manifest && who && bn && VO.manifest[voKey(who, bn)]) || null;
 function voStop() { for (const s of VO.playing) { try { s.stop(); } catch {} } VO.playing.length = 0; }
@@ -1578,7 +1579,7 @@ const voLoading = new Map();
 function voBuffer(f) { // one fetch per clip, however many lines ask for it
   const b = VO.buf.get(f); if (b) return Promise.resolve(b);
   let p = voLoading.get(f); if (p) return p;
-  p = fetch('assets/sounds/voice/' + f + '.mp3').then(r => r.arrayBuffer()).then(a => AC.decodeAudioData(a)).then(b => { VO.buf.set(f, b); voLoading.delete(f); return b; }, e => { voLoading.delete(f); throw e; });
+  p = fetch('assets/sounds/voice/' + f + '.mp3?v=' + VO_VER).then(r => r.arrayBuffer()).then(a => AC.decodeAudioData(a)).then(b => { VO.buf.set(f, b); voLoading.delete(f); return b; }, e => { voLoading.delete(f); throw e; });
   voLoading.set(f, p); return p;
 }
 // a scene loads its clips before its first line, so each subtitle appears with its voice, not before it
