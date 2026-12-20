@@ -116,8 +116,8 @@ const K = {
   under: 0x5c5955, girder: 0xb4b0a8, girderLo: 0x9c988f, paraTop: 0xc9c5bc, bed: 0x5f5a54, sleeper: 0x9b978f,
   railTop: 0xb2b6ba, railSide: 0x5b5248, col: 0xbcb7ad, colHead: 0xaea99f, bearing: 0x6f6c66, mast: 0x7d848a, wire: 0x26282b,
   floor: 0xd8d3c9, plat: 0xcdc8be, tactile: 0xe3b524, ledge: 0x6c6f73, slabSide: 0xb8b3a9, ceiling: 0x8d8a84,
-  facade: 0xa0a6ab, roof: 0xc6cacd, roofUnder: 0xe2e0da, fascia: 0x2f6f55, stair: 0xb2ada4, riser: 0x8d887f,
-  esc: 0x3a3d42, glass: 0x9cc0cc, rail: 0x2c2f33, canopy: 0x4f7a6c, canopyU: 0x8e9c97, white: 0xffffff, dark: 0x2a2c30,
+  facade: 0xa0a6ab, roof: 0x23955a, roofUnder: 0xdfe2df, fascia: 0xb7333b, gable: 0x1c7f4b, truss: 0xe6e9eb, concrete: 0xb9b5ab, stair: 0xb2ada4, riser: 0x8d887f,
+  esc: 0x3a3d42, glass: 0x9cc0cc, rail: 0x2c2f33, canopy: 0x23955a, canopyU: 0xd3d8d5, white: 0xffffff, dark: 0x2a2c30,
   trainW: 0xe8ebee, trainS: 0xc7ccd1, red: 0xc61f2e, green: 0x08784a, skirt: 0x4a4e54, bogie: 0x2b2d30, roofT: 0xa9aeb3,
   inFloor: 0x6d7176, inWall: 0xdde1e4, seat: 0x3d6ea8, gangway: 0x55595f, wind: 0x1d2a33, machine: 0x2f6f55,
 };
@@ -190,7 +190,7 @@ class GB {
 const AW = 1024, AH = 2048, CELL = 256, SLOT0 = 1024;
 // board slots share the lower 1024 px: 100 px each for up to 10 stations, thinner when the line has more
 const slotH = nst => Math.min(100, Math.floor(1024 / Math.max(10, nst)));
-const CI = { white: 0, posterA: 1, posterB: 2, posterC: 3, glazing: 4, perf: 5, trainWin: 6, door: 7, logo: 8, psd: 9, esc: 10, platSign: 11, exitSign: 12, ticket: 13 };
+const CI = { white: 0, posterA: 1, posterB: 2, posterC: 3, glazing: 4, perf: 5, trainWin: 6, door: 7, logo: 8, psd: 9, esc: 10, platSign: 11, exitSign: 12, ticket: 13, brick: 14, brickL: 15 };
 function cellRect(i) { const x = (i % 4) * CELL, y = Math.floor(i / 4) * CELL; return [(x + 6) / AW, (y + 6) / AH, (x + CELL - 6) / AW, (y + CELL - 6) / AH]; }
 function slotRect(k, nst) { const h = slotH(nst), y = SLOT0 + k * h; return [4 / AW, (y + h * 0.03) / AH, (AW - 4) / AW, (y + h * 0.94) / AH]; }
 const WR = cellRect(CI.white), WU = (WR[0] + WR[2]) / 2, WV = (WR[1] + WR[3]) / 2;
@@ -248,6 +248,20 @@ function drawAtlas(cv, boards) {
     g.fillStyle = '#3b4c58'; g.fillRect(30, 40, 76, 100); g.fillRect(150, 40, 76, 100); g.fillStyle = '#c61f2e'; g.fillRect(6, 168, 244, 16);
   });
   cell(CI.logo, () => { g.fillStyle = '#fff'; g.fillRect(0, 0, CELL, CELL); logo(128, 128, 110); });
+  // the stations' red brick cladding (a 4 m bay: courses of 8 px, joints offset), plain and with a louvred vent
+  const brick = () => {
+    g.fillStyle = '#b5563d'; g.fillRect(0, 0, CELL, CELL);
+    for (let y = 0, r = 0; y < CELL; y += 8, r++) for (let x = (r & 1) * 16 - 16; x < CELL; x += 32) { const v = rr(-14, 14) | 0; g.fillStyle = `rgb(${181 + v},${86 + v * 0.6 | 0},${61 + v * 0.5 | 0})`; g.fillRect(x + 1, y + 1, 30, 6); }
+    g.fillStyle = 'rgba(214,196,176,.9)'; for (let y = 0; y < CELL; y += 8) g.fillRect(0, y, CELL, 1.5);
+    speck(500, 60, 140, 0.18);
+    g.fillStyle = '#9d9a92'; g.fillRect(0, 0, CELL, 6); g.fillRect(0, CELL - 6, CELL, 6); // concrete lintel and sill
+  };
+  cell(CI.brick, brick);
+  cell(CI.brickL, () => {
+    brick();
+    g.fillStyle = '#8f8c85'; g.fillRect(58, 70, 140, 100); g.fillStyle = '#4b4f53'; g.fillRect(66, 78, 124, 84);
+    for (let y = 82; y < 160; y += 10) { g.fillStyle = '#c9ccce'; g.fillRect(66, y, 124, 5); g.fillStyle = '#7d8185'; g.fillRect(66, y + 5, 124, 2); }
+  });
   cell(CI.psd, () => {
     g.fillStyle = '#a9c9d4'; g.fillRect(0, 0, CELL, CELL); g.fillStyle = '#596067'; g.fillRect(0, 0, CELL, 14); g.fillRect(0, 0, 10, CELL); g.fillRect(CELL - 10, 0, 10, CELL);
     g.fillStyle = '#e3b524'; g.fillRect(60, 14, 4, CELL); g.fillRect(192, 14, 4, CELL); g.fillStyle = '#fff'; g.fillRect(84, 120, 88, 40);
@@ -267,9 +281,9 @@ function drawAtlas(cv, boards) {
   });
   boards.forEach((b, k) => {
     const sh = slotH(boards.length), y0 = SLOT0 + k * sh; g.save(); g.translate(0, y0); g.scale(1, sh / 100); g.textAlign = 'center'; g.textBaseline = 'middle'; // drawn in a 100 px design box
-    g.fillStyle = '#0d5236'; g.fillRect(0, 0, AW, 97); g.fillStyle = '#c61f2e'; g.fillRect(0, 86, AW, 8); g.fillStyle = '#e3b524'; g.fillRect(0, 0, AW, 4);
-    logo(52, 44, 34); logo(AW - 52, 44, 34);
-    fit(b.bn, AW / 2, 34, 820, 46, '#fff', 700); fit(b.en, AW / 2, 70, 820, 26, '#ffe9a8', 600);
+    g.fillStyle = '#f7f7f3'; g.fillRect(0, 0, AW, 97); g.fillStyle = '#0d7a46'; g.fillRect(0, 84, AW, 13); g.fillStyle = '#c61f2e'; g.fillRect(0, 80, AW, 4);
+    logo(52, 42, 34); logo(AW - 52, 42, 34);
+    fit(b.bn, AW / 2, 32, 820, 46, '#1b1d1f', 700); fit(b.en, AW / 2, 66, 820, 24, '#0d6b3e', 600);
     g.restore();
   });
   return true;
@@ -891,7 +905,13 @@ export async function createMetroAsync({ THREE, scene, M, roads, insideBuilding 
   }
 
   // ---------------------------------------------------------------- stations: geometry
-  const GLZ = cellRect(CI.glazing), PERF = cellRect(CI.perf), PSDR = cellRect(CI.psd), ESC = cellRect(CI.esc);
+  const GLZ = cellRect(CI.glazing), PERF = cellRect(CI.perf), PSDR = cellRect(CI.psd), ESC = cellRect(CI.esc), BRK = cellRect(CI.brick), BRKL = cellRect(CI.brickL);
+  // a barrel-vault canopy (the street entrances): across lo..hi, rising `bow` m in the middle, from s0 at y0 to s1 at y1
+  function vault(g, s0, s1, lo, hi, y0, y1, bow) {
+    const N = 6, at = (k, s, y) => { const t = k / N, o = lo + (hi - lo) * t; return pt(s, o, y + bow * 4 * t * (1 - t)); };
+    for (let k = 0; k < N; k++) { const A = at(k, s0, y0), B = at(k, s1, y1), C = at(k + 1, s1, y1), D = at(k + 1, s0, y0); quad(g, A, B, C, D, K.canopy, null, [0, 1, 0]); quad(g, A, B, C, D, K.canopyU, null, [0, -1, 0]); }
+    for (const [ss, yy] of [[s0, y0], [s1, y1]]) for (let k = 0; k < N; k++) beam(g, at(k, ss, yy - 0.08), at(k + 1, ss, yy - 0.08), 0.12, 0.12, K.truss);
+  }
   function stairGeo(T, sTop, sFoot, oa, ob, yTop, yFoot, escOuter, canopy) {
     const dir = Math.sign(sFoot - sTop), len = Math.abs(sFoot - sTop), H = yTop - yFoot, nStep = Math.max(2, Math.round(H / 0.18)), rise = H / nStep, tread = len / nStep;
     const lo = Math.min(oa, ob), hi = Math.max(oa, ob), om = (lo + hi) / 2;
@@ -913,8 +933,7 @@ export async function createMetroAsync({ THREE, scene, M, roads, insideBuilding 
     }
     quad(T.S, pt(sTop, lo, yTop - 0.55), pt(sFoot, lo, yFoot - 0.3), pt(sFoot, hi, yFoot - 0.3), pt(sTop, hi, yTop - 0.55), K.ceiling, null, [0, -1, 0]);
     if (canopy) {
-      const cA = pt(sTop, lo - 0.35, yTop + 3.0), cB = pt(sFoot, lo - 0.35, yFoot + 2.8), cC = pt(sFoot, hi + 0.35, yFoot + 2.8), cD = pt(sTop, hi + 0.35, yTop + 3.0);
-      quad(T.S, cA, cB, cC, cD, K.canopy, null, [0, 1, 0]); quad(T.S, cA, cB, cC, cD, K.canopyU, null, [0, -1, 0]);
+      vault(T.S, sTop, sFoot + Math.sign(sFoot - sTop) * 0.8, lo - 0.45, hi + 0.45, yTop + 3.0, yFoot + 2.8, 0.9);
       for (const o of [lo - 0.3, hi + 0.3]) for (const s of [sTop, sMid, sFoot]) beam(T.S, pt(s, o, hs(s) + 0.1), pt(s, o, hs(s) + 2.85 + 0.2 * (s === sTop ? 1 : s === sMid ? 0.5 : 0)), 0.1, 0.1, K.mast);
     }
   }
@@ -962,22 +981,27 @@ export async function createMetroAsync({ THREE, scene, M, roads, insideBuilding 
       // facade: concourse glazing (lit) with openings, perforated band, platform-level band with glazed bays, fascia
       const openings = st.stairs.filter(t => t.sg === sg).map(t => t.sl).sort((x, y) => x - y);
       let a2 = s0 - LC; const segs = []; for (const c of openings) { segs.push([a2, c - LAND_HW]); a2 = c + LAND_HW; } segs.push([a2, s0 + LC]);
-      for (const [sa, sb] of segs) { bays(Lm, sa, sb, sg * (WC + 0.03), cY, cY + 3, sg, K.white, GLZ, 4); bays(Lm, sa, sb, sg * (WC - 0.03), cY, cY + 3, -sg, K.white, GLZ, 4); }
-      bays(S, s0 - LC, s0 + LC, sg * (WC + 0.03), cY + 3, pY + 0.3, sg, K.white, PERF, 4);
+      // the Dhaka MRT look: red brick in a grey concrete frame on the concourse, a concrete band, a brick parapet on the
+      // platform level and open above it under the green roof
+      for (const [sa, sb] of segs) { const nb2 = Math.max(1, Math.round((sb - sa) / 4)), w2 = (sb - sa) / nb2; for (let k = 0; k < nb2; k++) longPanel(S, sa + k * w2, sa + (k + 1) * w2, sg * (WC + 0.03), cY, cY + 3, sg, K.white, k % 2 ? BRKL : BRK, w2 + 1); longPanel(S, sa, sb, sg * (WC - 0.03), cY, cY + 3, -sg, K.inWall, null, 6); }
+      longPanel(S, s0 - LC, s0 + LC, sg * (WC + 0.03), cY + 3, pY + 0.3, sg, K.concrete, null, 6);
       longPanel(S, s0 - LC, s0 + LC, sg * (WC - 0.03), cY + 3, pY - 0.5, -sg, K.facade, null, 6);
       for (const f of [-1, 1]) longPanel(S, f < 0 ? s0 - LP : s0 + LC, f < 0 ? s0 - LC : s0 + LP, sg * (WC + 0.03), pY - 0.5, pY + 0.3, sg, K.slabSide, null, 6);
       const nb = 34, bw = 2 * LP / nb;
-      for (let k = 0; k < nb; k++) {
-        const sa = s0 - LP + k * bw, sb = sa + bw, glazed = k % 3 === 1;
-        longPanel(glazed ? Lm : S, sa, sb, sg * (WC + 0.03), pY + 0.3, yE + 0.25, sg, K.white, glazed ? GLZ : PERF, bw + 1);
-        longPanel(glazed ? Lm : S, sa, sb, sg * (WC - 0.03), pY + 0.3, yE + 0.25, -sg, glazed ? K.white : K.facade, glazed ? GLZ : null, bw + 1);
+      for (let k = 0; k < nb; k++) { // platform level: a brick parapet, open above (the trains show from the street)
+        const sa = s0 - LP + k * bw, sb = sa + bw;
+        longPanel(S, sa, sb, sg * (WC + 0.03), pY + 0.3, pY + 1.5, sg, K.white, BRK, bw + 1);
+        longPanel(S, sa, sb, sg * (WC - 0.03), pY + 0.3, pY + 1.5, -sg, K.concrete, null, bw + 1);
       }
+      sweep(s0 - LP, s0 + LP, sg > 0 ? [WC - 0.05, pY + 1.5, WC + 0.08, pY + 1.5, WC + 0.08, pY + 1.62, WC - 0.05, pY + 1.62] : [-WC - 0.08, pY + 1.5, -WC + 0.05, pY + 1.5, -WC + 0.05, pY + 1.62, -WC - 0.08, pY + 1.62], [K.concrete], tileOpt); // parapet coping
+      // concrete pilasters: the frame around the brick, from under the concourse up to the eaves
+      for (let s = s0 - LC; s <= s0 + LC + 0.01; s += (2 * LC) / 12) obox(S, s, sg * (WC + 0.2), 0.35, 0.2, cY - SLAB_T, s >= s0 - LP && s <= s0 + LP ? pY + 1.62 : cY + 3, K.concrete, 1 | 4 | 8 | (sg > 0 ? 16 : 32));
       // concourse end walls
-      for (const f of [-1, 1]) for (const ff of [-1, 1]) capQuad(Lm, s0 + f * LC + ff * 0.03 * f, -WC, WC, cY, cY + 3, f * ff, K.white, GLZ);
-      for (const f of [-1, 1]) capQuad(S, s0 + f * (LC + 0.03), sg * PSD, sg * WC, cY + 3, pY - 0.5, f, K.facade);
+      for (const f of [-1, 1]) for (const ff of [-1, 1]) capQuad(S, s0 + f * LC + ff * 0.03 * f, -WC, WC, cY, cY + 3, f * ff, ff > 0 ? K.white : K.inWall, ff > 0 ? BRK : null);
+      for (const f of [-1, 1]) capQuad(S, s0 + f * (LC + 0.03), sg * PSD, sg * WC, cY + 3, pY - 0.5, f, K.concrete);
       // station name board on the outer face, lit
       longPanel(Lm, s0 - 15, s0 + 15, sg * (WC + 0.12), pY + 0.9, pY + 3.7, sg, K.white, SR, 2);
-      obox(S, s0, sg * (WC + 0.07), 15.2, 0.05, pY + 0.8, pY + 3.8, K.dark, 1 | 2 | 4 | 8);
+      obox(S, s0, sg * (WC + 0.07), 15.2, 0.05, pY + 0.8, pY + 3.8, K.concrete, 1 | 2 | 4 | 8);
       // hanging boards over each platform, facing the tracks, lit
       for (let k = -2; k <= 2; k++) {
         const sc = s0 + k * 34; if (st.pstairs.some(p => p.sg === sg && sc > Math.min(p.sFoot, p.sTop) - 4 && sc < Math.max(p.sFoot, p.sTop) + 4)) continue;
@@ -999,8 +1023,13 @@ export async function createMetroAsync({ THREE, scene, M, roads, insideBuilding 
     const top = [], und = []; for (let k = NA; k >= 0; k--) top.push(arch[2 * k], arch[2 * k + 1]); for (let k = 0; k <= NA; k++) und.push(arch[2 * k], arch[2 * k + 1] - 0.15);
     sweep(s0 - LP - 3, s0 + LP + 3, top, [K.roof], Object.assign({ open: true }, tileOpt));
     sweep(s0 - LP - 3, s0 + LP + 3, und, [K.roofUnder], Object.assign({ open: true }, tileOpt));
-    for (const sg of [-1, 1]) sweep(s0 - LP - 3, s0 + LP + 3, sg > 0 ? [ROOF_W, yE - 0.6, ROOF_W, yE] : [-ROOF_W, yE, -ROOF_W, yE - 0.6], [K.fascia], Object.assign({ open: true }, tileOpt));
-    for (const f of [-1, 1]) { frame(s0 + f * (LP + 3)); for (let k = 0; k < NA; k++) { const oa = arch[2 * k], ya = arch[2 * k + 1], ob = arch[2 * k + 2], yb = arch[2 * k + 3]; const P = (o, y) => [F.x + F.nx * o, y, F.z + F.nz * o]; quad(S, P(oa, ya - 0.6), P(ob, yb - 0.6), P(ob, yb + 0.02), P(oa, ya + 0.02), K.fascia, null, [F.tx * f, 0, F.tz * f]); } }
+    for (const sg of [-1, 1]) sweep(s0 - LP - 3, s0 + LP + 3, sg > 0 ? [ROOF_W, yE - 0.32, ROOF_W, yE] : [-ROOF_W, yE, -ROOF_W, yE - 0.32], [K.gable], Object.assign({ open: true }, tileOpt));
+    for (const sg of [-1, 1]) sweep( // (the red strip under the green edge)
+      s0 - LP - 3, s0 + LP + 3, sg > 0 ? [ROOF_W, yE - 0.6, ROOF_W, yE - 0.32] : [-ROOF_W, yE - 0.32, -ROOF_W, yE - 0.6], [K.fascia], Object.assign({ open: true }, tileOpt));
+    for (const f of [-1, 1]) { frame(s0 + f * (LP + 3)); for (let k = 0; k < NA; k++) { const oa = arch[2 * k], ya = arch[2 * k + 1], ob = arch[2 * k + 2], yb = arch[2 * k + 3]; const P = (o, y) => [F.x + F.nx * o, y, F.z + F.nz * o]; quad(S, P(oa, ya - 0.6), P(ob, yb - 0.6), P(ob, yb + 0.02), P(oa, ya + 0.02), K.gable, null, [F.tx * f, 0, F.tz * f]); } }
+    for (let s = s0 - LP - 2.5; s <= s0 + LP + 2.6; s += (2 * LP + 5) / 10) { // the arched trusses: top chord under the sheet, bottom chord, struts
+      for (let k = 0; k < NA; k++) { const oa = arch[2 * k], ya = arch[2 * k + 1], ob = arch[2 * k + 2], yb = arch[2 * k + 3]; beam(S, pt(s, oa, ya - 0.3), pt(s, ob, yb - 0.3), 0.16, 0.2, K.truss); beam(S, pt(s, oa * 0.97, ya - 1.25), pt(s, ob * 0.97, yb - 1.25), 0.12, 0.12, K.truss); if (k % 2) beam(S, pt(s, oa, ya - 0.3), pt(s, ob * 0.97, yb - 1.25), 0.07, 0.07, K.truss); }
+    }
     // platform stairs (concourse to platform) and their signs
     const PS = cellRect(CI.platSign), EX = cellRect(CI.exitSign);
     for (const p of st.pstairs) {
@@ -1022,10 +1051,14 @@ export async function createMetroAsync({ THREE, scene, M, roads, insideBuilding 
       rl(sl - LAND_HW, oOut, sl + LAND_HW, oOut);
       stairGeo(T, sTop, sFoot, oIn, oOut, cY, 0, false, true);
       // landing canopy
-      const cA = pt(sl - LAND_HW, lo, cY + 3.0), cB = pt(sl + LAND_HW, lo, cY + 3.0), cC = pt(sl + LAND_HW, hi + sg * 0.35, cY + 3.0), cD = pt(sl - LAND_HW, hi + sg * 0.35, cY + 3.0);
-      quad(S, cA, cB, cC, cD, K.canopy, null, [0, 1, 0]); quad(S, cA, cB, cC, cD, K.canopyU, null, [0, -1, 0]);
+      vault(S, sl - LAND_HW - 0.3, sl + LAND_HW + 0.3, lo, hi + sg * 0.35, cY + 3.0, cY + 3.0, 0.7);
       // supports
       for (const [s, o, y1] of [[sl, sg * os, cY - 0.4], [(sTop + sFoot) / 2, sg * os, cY / 2 - 0.5]]) { obox(S, s, o, 0.3, 0.3, 0, y1, K.col, 61); const [x, z] = xz(s, o); addCol(x, z, 0.45, 0, y1); }
+      { // the station's name over the entrance, facing the street (lit), with a dark back
+        const dr = Math.sign(sFoot - sTop), sF = sFoot + dr * 0.85; frame(sF); const om2 = sg * os;
+        vpanel(Lm, F.x + F.nx * om2, F.z + F.nz * om2, dr * F.tx, dr * F.tz, 3.6, 2.85, 3.45, K.white, SR);
+        vpanel(S, F.x + F.nx * om2 - dr * F.tx * 0.03, F.z + F.nz * om2 - dr * F.tz * 0.03, -dr * F.tx, -dr * F.tz, 3.6, 2.85, 3.45, K.concrete, null);
+      }
       // exit sign inside the concourse, over the opening
       frame(sl); const o = sg * (WC - 0.9);
       vpanel(Lm, F.x + F.nx * o, F.z + F.nz * o, -sg * F.nx, -sg * F.nz, 2.0, cY + 2.4, cY + 2.9, K.white, EX);

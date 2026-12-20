@@ -29,7 +29,7 @@ import { createMetroAsync } from './metro.js';
 import { createStreetProps } from './streetprops.js';
 import { createWorldStream } from './engine/worldstream.js';
 import { createFuelStations } from './fuelstations.js';
-import { createLandmarks } from './landmarks.js';
+import { createLandmarks, inLalbaghFort } from './landmarks.js';
 import { createTunnel } from './tunnel.js';
 import { ROLES, CAST, BACKGROUNDS, BIO, mayDrive, mapBg } from './story.js';
 import { createDirector, BEAT, MUFTI_STEPS } from './story_director.js';
@@ -99,6 +99,8 @@ try {
   M = await loadMap(WORLD + (MAN.base || 'base.json') + '?' + WV);
 } catch (e) { $('progt').textContent = t('Could not load the map: {e}', { e: e.message }); throw e; }
 const [HX, HZ] = M.half;
+// Lalbagh Fort's garden paths are mapped as service roads: inside its walls (landmarks.js) they are footpaths, not asphalt
+for (let i = 0; i < M.roads.length; i++) { const r = M.roads[i], info = M.roadInfo[i]; if (info[0] < 5 || info[0] > 6 || M.roadH[i]) continue; let all = true; for (let k = 1; k < r.length; k += 2) if (!inLalbaghFort(r[k], r[k + 1], 2)) { all = false; break; } if (all) { info[0] = 7; r[0] = 2.4; } }
 // Dhanmondi Lake's bridges are raised decks: the map has them at water level (two-vertex ways, so the build gave them
 // no deck). Each bridge over the lake (and the island paths between them, which lie in the water) gets a deck with
 // stairs (footbridges: 2 m up, steep enough to be drawn as steps) or ramps (road bridges: 2.5 m, 11%) at each free
@@ -1029,7 +1031,7 @@ function roadsideSpot(x, z, minW = 4, maxD = 250, back = 2.6, foot = [[-2.4, -3.
       const px = sg.ax + sg.dx * t, pz = sg.az + sg.dz * t, near = (x - px) * nx + (z - pz) * nz >= 0 ? 1 : -1;
       for (const sd of [near, -near]) {
         const cx = px + nx * off * sd, cz = pz + nz * off * sd, a = Math.atan2(-nx * sd, -nz * sd), c = Math.cos(a), si = Math.sin(a);
-        if (foot.every(([u, v]) => { const wx = cx + u * c + v * si, wz = cz - u * si + v * c; return !insideBuilding(wx, wz) && !inWater(wx, wz); })) return { x: cx, z: cz, a };
+        if (foot.every(([u, v]) => { const wx = cx + u * c + v * si, wz = cz - u * si + v * c; return !insideBuilding(wx, wz) && !inWater(wx, wz) && !marks.inFort(wx, wz, 2); })) return { x: cx, z: cz, a }; // (not inside Lalbagh Fort's walls)
       }
     }
   }
@@ -1858,6 +1860,7 @@ function renderInv() {
 }
 const areaLabels = M.labels.filter(l => l[2] !== 'road');
 function placeName() {
+  if (typeof inTunnel !== 'undefined' && inTunnel) return pick('The tunnel under Lalbagh Fort', 'লালবাগ কেল্লার নিচের সুড়ঙ্গ'); // (it lies off the map: no street names down here)
   let best = null, bd = 1e18;
   for (const l of areaLabels) { const d = (l[0] - player.x) ** 2 + (l[1] - player.z) ** 2, w = l[2] === 'area' ? d : d * 2.2; if (w < bd) { bd = w; best = l; } }
   return best ? pick(best[3], best[4]) : pick('Dhaka', 'ঢাকা');
@@ -2463,6 +2466,10 @@ function update(dt) {
     const d = Math.hypot(n.fx - player.x, n.fz - player.z); if (d < 6) nearFire = true; if (d < ncd) { ncd = d; nc = n; }
     n.flame.scale.y = 1 + Math.sin(performance.now() / 90 + n.fx) * 0.15;
     if (n.onLaunch || n.gone || n.guide) continue; // on the launch (updateLaunchNpcs), gone into the river, or leading the way in the tunnel (updateTunnelGuide)
+    if (n.cellar) { // Ayesha by the open cellar door, beckoning (until the tunnel)
+      n.x = n.cellar.x; n.z = n.cellar.z; n.g.position.set(n.x, 0.1, n.z); n.g.rotation.y = Math.atan2(player.x - n.x, player.z - n.z);
+      if (n.ch) { n.ch.play(Math.hypot(player.x - n.x, player.z - n.z) < 6 ? 'Talk' : 'Idle', 0.4); n.ch.update(dt); } continue;
+    }
     if (n.seated) { if (!n.g.parent || !n.g.parent.parent) storyUnseat(n, player); else if (n.ch) { n.ch.play('Sit', 0.3); n.ch.update(dt); } continue; } // riding the pickup bus
     // position, facing and clip from the AI agent (quests use n.x / n.z); before the navmesh reaches it, as before
     const a = ai.agent(n.aid), live = !n.atPost && a && a.state !== 'wait';
@@ -2602,7 +2609,9 @@ function hud() {
     $('veh').style.display = 'none';
     const n = nearestNpc(3.2), i = nearestLoot(2.6), vv = nearestVehicle(1.8), sp = props.prompt(player.x, player.z), mp = metro.prompt(player.x, player.z, player.y);
     const stp = metro.stalled.prompt(player.x, player.z, player.y);
-    if (stp) msg = stp.text;
+    const cellarNear = game.story && game.story.beat === BEAT.LALBAGH && game.story.cellarOpen && stalls.ayesha && stalls.ayesha.B.cellar && (() => { const st = stalls.ayesha, c = st.W(st.B.cellar.x, st.B.cellar.z); return Math.hypot(player.x - c.x, player.z - c.z) < 2.6; })();
+    if (cellarNear) msg = pick('Step onto the cellar stairs to go down', 'নিচে নামতে মেঝের সিঁড়িতে পা রাখুন');
+    else if (stp) msg = stp.text;
     else if (benchSit) msg = pick('E or move  Stand up', 'E বা হাঁটলে  উঠে দাঁড়ান');
     else if (atTeaCounter()) msg = pick('E  Have tea and a snack', 'E  চা-নাস্তা খান');
     else if (!player.veh && benchSeat(1.3)) msg = pick('E  Sit on the bench', 'E  বেঞ্চে বসুন');
@@ -2620,7 +2629,20 @@ function hud() {
   }
   if (vchoice && (player.veh || Math.hypot(vchoice.v.x - player.x, vchoice.v.z - player.z) > VT[vchoice.v.t].hl + 3)) vchoiceClose(); // walked away
   pr.textContent = msg; pr.style.display = msg ? 'block' : 'none';
-  cityMap.drawMini(miniCtx, 200, miniZ); cityMap.updateHUD(hudMapState());
+  if (typeof inTunnel !== 'undefined' && inTunnel) drawTunnelMini(); else { cityMap.drawMini(miniCtx, 200, miniZ); cityMap.updateHUD(hudMapState()); }
+}
+// the minimap underground: no streets, the passage as a dim line with you on it and the river end ahead
+function drawTunnelMini() {
+  const g = miniCtx, R = 100; g.save(); g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, 200, 200);
+  g.beginPath(); g.arc(R, R, R, 0, Math.PI * 2); g.clip();
+  const gr = g.createRadialGradient(R, R, 10, R, R, R); gr.addColorStop(0, '#3b2a1c'); gr.addColorStop(1, '#120c08'); g.fillStyle = gr; g.fillRect(0, 0, 200, 200);
+  const P = tunnel.debug && tunnel.debug.ORIGIN, path = [[3.4, 0], [67.8, 0], [67.8, 47.6], [112.8, 47.6], [130.5, 47.6]], k = 0.9; // tunnel.js PATH (local x, z)
+  if (P) { const px = player.x - P.x, pz = player.z - P.z, X = x => R + (x - px) * k, Z = z => R + (z - pz) * k;
+    g.strokeStyle = '#8a5a36'; g.lineWidth = 7; g.lineCap = g.lineJoin = 'round'; g.beginPath(); path.forEach(([x, z], i) => i ? g.lineTo(X(x), Z(z)) : g.moveTo(X(x), Z(z))); g.stroke();
+    g.fillStyle = '#6fb2d8'; g.beginPath(); g.arc(X(130.5), Z(47.6), 6, 0, Math.PI * 2); g.fill(); }
+  g.fillStyle = '#f6b93b'; g.save(); g.translate(R, R); g.rotate(-player.yaw - Math.PI / 2 + Math.PI / 2); g.beginPath(); g.moveTo(0, -9); g.lineTo(6, 6); g.lineTo(0, 3); g.lineTo(-6, 6); g.closePath(); g.fill(); g.restore();
+  g.fillStyle = 'rgba(255,230,200,.8)'; g.font = '600 13px "Hind Siliguri", sans-serif'; g.textAlign = 'center'; g.fillText(pick('Underground', 'মাটির নিচে'), R, 182);
+  g.restore();
 }
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -2881,7 +2903,7 @@ function makeMufti(x, y, z) {
 }
 function updateMufti(dt) {
   if (!muftiNpc && game.story && game.story.beat === BEAT.MUFTI && metro.stalled.shown) { const mp = metro.stalled.muftiPose(); muftiNpc = makeMufti(mp.x, mp.y, mp.z); }
-  if (!muftiNpc && game.story && game.story.flags && game.story.flags.mufti) muftiNpc = makeMufti(1500, 1.2, 2268.4); // (a loaded game: he is at the mosque)
+  if (!muftiNpc && game.story && game.story.flags && game.story.flags.mufti) muftiNpc = makeMufti(750, 1.2, 1134.2); // (a loaded game: he is at the mosque; the half-size city)
   if (muftiNpc && !muftiNpc.seated && !muftiNpc.onLaunch && metro.stalled.shown && !metro.stalled.arrived) { // standing in the stalled train, riding along
     const n = muftiNpc, mp = metro.stalled.muftiPose();
     if (n.aid != null) { ai.removeAgent(n.aid); n.aid = null; } n.onTrain = true;
@@ -2954,7 +2976,7 @@ async function enterTunnel() {
   leaveVehicles(); if (metro.riding()) metro.cancelRide();
   for (const n of [...Object.values(npcObjs), muftiNpc].filter(Boolean)) if (n.seated) storyUnseat(n, { x: -519.5, z: 1713.5 });
   tunnel.reset(); tunnel.setVisible(true);
-  { const ay = npcObjs.ayesha; if (ay && !ay.gone) { if (ay.aid != null) { ai.removeAgent(ay.aid); ay.aid = null; } ay.seated = false; ay.guide = { s: 6 }; const q = tunnel.guideAt(6); ay.x = q.x; ay.z = q.z; scene.add(ay.g); ay.g.position.set(q.x, q.y, q.z); ay.g.rotation.set(0, q.yaw, 0); } } // Ayesha goes first
+  { const ay = npcObjs.ayesha; if (ay && !ay.gone) { if (ay.aid != null) { ai.removeAgent(ay.aid); ay.aid = null; } ay.seated = false; ay.cellar = null; ay.guide = { s: 6 }; const q = tunnel.guideAt(6); ay.x = q.x; ay.z = q.z; scene.add(ay.g); ay.g.position.set(q.x, q.y, q.z); ay.g.rotation.set(0, q.yaw, 0); } } // Ayesha goes first
   const e = tunnel.entry;
   placePlayer(e.x, e.y, e.z); await prepareArea(e.x, e.z); placePlayer(e.x, e.y, e.z); pc.teleport(e.x, e.y + 0.05, e.z);
   player.yaw = e.yaw; player.pitch = 0;
@@ -3054,6 +3076,10 @@ const director = createDirector({
   npcFollow(d, P) { const a = ai.agent(d.aid); if (!a) return; d.x = a.x; d.z = a.z; d.y = a.y; if (Math.hypot(a.x - P.x, a.z - P.z) > 3 && (d.fT = (d.fT || 0) - 1) < 0) { d.fT = 20; ai.setGoal(d.aid, P.x + 1.2, P.z + 1.2); } d.root.position.set(a.x, a.y, a.z); d.root.rotation.y = a.yaw; if (d.ch) { d.ch.play(Math.hypot(a.vx, a.vz) > 0.2 ? 'Walk' : 'Idle', 0.3); d.ch.update(0.016); } },
   choice: storyChoice,
   enterTunnel: () => enterTunnel(),
+  // the cellar under Ayesha's bakery: the way into the tunnel (stalls.js buildBakery)
+  cellarPos: () => { const st = stalls.ayesha; return st && st.B.cellar ? st.W(st.B.cellar.x, st.B.cellar.z) : null; },
+  nearCellar: () => { const st = stalls.ayesha; if (!st || !st.B.cellar || player.veh) return false; const c = st.W(st.B.cellar.x, st.B.cellar.z); return Math.hypot(player.x - c.x, player.z - c.z) < 0.75 && player.y < 1; },
+  ayeshaToCellar: () => { const st = stalls.ayesha, ay = npcObjs.ayesha; if (!st || !ay || ay.gone || !st.B.cellarStand) return; const p = st.W(st.B.cellarStand.x, st.B.cellarStand.z); if (ay.aid != null) { ai.removeAgent(ay.aid); ay.aid = null; } ay.atPost = false; ay.seated = false; ay.cellar = { x: p.x, z: p.z }; ay.x = p.x; ay.z = p.z; ay.g.position.set(p.x, 0.1, p.z); },
   tunnelExit: () => inTunnel ? tunnel.exit : null,
   busPose() {
     if (player.veh && player.veh.t === 'bus' && drive) return { x: player.veh.x, z: player.veh.z, speed: drive.speed };

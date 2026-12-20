@@ -146,7 +146,21 @@ export function buildBakery(THREE) {
   cyl(g, -0.1, 0.24, -1.7, 0.08, 0.1, 0.06, 0xf1e6cc, 12);
   const benches = [bench(g, 0.6, 1.6, 0, 1.8)];
   solid(-0.3, 0, 1.42, 1.5, 0.47, 1.78);
-  return { group: g, boxes, benches, glow,
+  // the cellar: a trapdoor in the floor by the left wall, in front of the tandoor; its leaf stands open against the
+  // tandoor, stone steps go down into lamplight (the way into the tunnel under the fort)
+  const CX0 = -1.95, CX1 = -1.0, CZ0 = -1.25, CZ1 = -0.42;
+  for (const [x0, z0, x1, z1] of [[CX0 - 0.08, CZ0 - 0.08, CX1 + 0.08, CZ0], [CX0 - 0.08, CZ1, CX1 + 0.08, CZ1 + 0.08], [CX0 - 0.08, CZ0, CX0, CZ1], [CX1, CZ0, CX1 + 0.08, CZ1]]) box(g, x0, 0.1, z0, x1, 0.14, z1, 0x7d7368); // the stone kerb
+  { const cv = document.createElement('canvas'); cv.width = 128; cv.height = 256; const c2 = cv.getContext('2d');
+    const gr = c2.createLinearGradient(0, 0, 0, 256); gr.addColorStop(0, '#1a0f08'); gr.addColorStop(0.55, '#3a2214'); gr.addColorStop(1, '#c87a32'); c2.fillStyle = gr; c2.fillRect(0, 0, 128, 256);
+    for (let k = 0; k < 9; k++) { const y = 18 + k * k * 2.9, h = 4 + k * 1.6; c2.fillStyle = `rgba(${150 + k * 9},${92 + k * 6},${55 + k * 3},${0.55 + k * 0.04})`; c2.fillRect(10 - k * 0.9, y, 108 + k * 1.8, h); c2.fillStyle = 'rgba(0,0,0,.45)'; c2.fillRect(10 - k * 0.9, y + h, 108 + k * 1.8, 2); } // the steps, nearer ones bigger
+    c2.fillStyle = 'rgba(0,0,0,.55)'; c2.fillRect(0, 0, 10, 256); c2.fillRect(118, 0, 10, 256);
+    const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace;
+    const hole = new THREE.Mesh(new THREE.PlaneGeometry(CX1 - CX0, CZ1 - CZ0), new THREE.MeshBasicMaterial({ map: tex }));
+    hole.rotation.x = -Math.PI / 2; hole.position.set((CX0 + CX1) / 2, 0.112, (CZ0 + CZ1) / 2); g.add(hole); } // (the far end, by the tandoor, glows: the steps go down that way)
+  box(g, CX0, 0.12, CZ0 - 0.16, CX1, 0.95, CZ0 - 0.1, woodDark); // the open leaf, upright against the tandoor
+  for (const y of [0.3, 0.75]) box(g, CX0 + 0.02, y, CZ0 - 0.17, CX1 - 0.02, y + 0.05, CZ0 - 0.165, 0x2a2a2a); // its iron straps
+  cyl(g, CX1 - 0.12, 0.95, CZ0 - 0.13, 0.05, 0.05, 0.12, 0x2a2a2a, 8); // a ring handle
+  return { group: g, boxes, benches, glow, cellar: { x: (CX0 + CX1) / 2, z: (CZ0 + CZ1) / 2 }, cellarStand: { x: -0.55, z: -0.85 },
     post: { x: 0.0, z: -1.25, yaw: Math.PI, anim: 'Knead' }, // Ayesha: kneeling at the dough board (facing it, her back to the street)
     firePos: { x: 2.9, z: 1.2 } };
 }

@@ -307,9 +307,16 @@ function buildTunnel(B) {
     box(-6.6, 0, -W - T, 4, ENTRY_H + 0.4, -W, 'brick', { draw: false }); box(-6.6, 0, W, 4, ENTRY_H + 0.4, W + T, 'brick', { draw: false });
     box(-6.6, 0, -W, -6, ENTRY_H + 0.4, W, 'brick', { draw: false }); box(-6, ENTRY_H, -W, 4, ENTRY_H + 0.4, W, 'brick', { draw: false });
     // the door back up to the bakery: planks in a frame, an iron ring
-    box(-6, LAND, -0.75, -5.94, LAND + 2.3, 0.75, 'prop', { solid: false, col: PROP.wood });
+    // (props get no baked light: the door is drawn lamplit, warm wood with dark seams, so it reads as a door, not a hole)
+    box(-6, LAND, -0.75, -5.94, LAND + 2.3, 0.75, 'glow', { solid: false, col: 0x5c3a22 });
+    for (const z of [-0.45, -0.15, 0.15, 0.45]) box(-5.94, LAND + 0.05, z - 0.01, -5.93, LAND + 2.25, z + 0.01, 'glow', { solid: false, col: 0x2a190e }); // the planks
+    for (const y of [0.5, 1.8]) box(-5.94, LAND + y, -0.72, -5.925, LAND + y + 0.08, 0.72, 'glow', { solid: false, col: 0x262321 }); // iron bands
     for (const z of [-0.75, 0.69]) box(-6, LAND, z, -5.9, LAND + 2.36, z + 0.06, 'prop', { solid: false, col: PROP.iron });
     box(-6, LAND + 2.3, -0.75, -5.9, LAND + 2.36, 0.75, 'prop', { solid: false, col: PROP.iron });
+    // lamplight from the bakery above leaks under the door and round its edges
+    box(-5.9, LAND + 0.005, -0.69, -5.86, LAND + 0.06, 0.69, 'glow', { solid: false, col: 0xffb35a });
+    for (const z of [-0.69, 0.66]) box(-5.9, LAND + 0.06, z, -5.87, LAND + 2.26, z + 0.03, 'glow', { solid: false, col: 0xff9d3a });
+    box(-5.9, LAND + 2.26, -0.69, -5.87, LAND + 2.3, 0.69, 'glow', { solid: false, col: 0xffa040 });
     box(-5.94, LAND + 1.05, 0.38, -5.9, LAND + 1.2, 0.5, 'prop', { solid: false, col: PROP.iron });
     // flour sacks and a basket Ayesha left on the landing
     box(-5.6, LAND, -W + 0.1, -5.0, LAND + 0.55, -W + 0.6, 'prop', { solid: false, col: 0xcfc4ad }); box(-4.9, LAND, -W + 0.1, -4.4, LAND + 0.45, -W + 0.55, 'prop', { solid: false, col: 0xbfb39b });

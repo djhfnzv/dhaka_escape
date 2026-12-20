@@ -609,7 +609,7 @@ export function createDirector(ctx) {
   }
   function lalbaghStart() {
     const A = T().AYESHA || {}, lines = [...(A.welcome ? [].concat(A.welcome) : []), ...(A.reveal || []), ...(A.clue ? [].concat(A.clue) : [])];
-    play({ lines: lines.length ? lines : [{ who: 'ayesha', en: 'There is a tunnel under the fort. It reaches the river. Follow me, and touch no one you meet down there.', bn: 'কেল্লার নিচে একটা সুড়ঙ্গ আছে। নদী পর্যন্ত গেছে। আমার পেছনে আসো, নিচে কাউকে ছুঁয়ো না।' }], i: 0, t: 1, then: () => ctx.enterTunnel?.(), local: true }); // every friend goes down, not only the host
+    play({ lines: lines.length ? lines : [{ who: 'ayesha', en: 'There is a tunnel under the fort. It reaches the river. Follow me, and touch no one you meet down there.', bn: 'কেল্লার নিচে একটা সুড়ঙ্গ আছে। নদী পর্যন্ত গেছে। আমার পেছনে আসো, নিচে কাউকে ছুঁয়ো না।' }], i: 0, t: 1, then: () => { const s2 = st(); if (s2) s2.cellarOpen = true; ctx.ayeshaToCellar?.(); ctx.say?.(pick('Ayesha lifts the trapdoor by the tandoor. Steps go down into lamplight.', 'তন্দুরের পাশের মেঝের দরজাটা আয়েশা আপা তুলে ধরেন। নিচে আলো, সিঁড়ি নেমে গেছে।')); }, local: true }); // every friend goes down, not only the host
   }
 
   function tunnelCue(cue) { const TL = (T().TUNNEL || {}).lines || []; if (once('tunnel_' + cue)) queueLines(TL.filter(l => l.cue === cue)); }
@@ -713,6 +713,7 @@ export function createDirector(ctx) {
     if (s.beat === BEAT.MUFTI && fl('mufti') && ctx.game.day >= 2 && ctx.game.t >= 5 && (!ctx.coop() || ctx.net.isHost)) { ctx.fx.azan?.('fajr'); setBeat(BEAT.DROPOFF); }
     if (s.beat === BEAT.DROPOFF) dropoffUpdate();
     if (s.beat === BEAT.PICKUP) pickupUpdate();
+    if (s.beat === BEAT.LALBAGH && s.cellarOpen && !ctx.tunnelExit?.() && ctx.nearCellar?.()) ctx.enterTunnel?.(); // down the cellar steps
     if (s.beat === BEAT.GHAT) ghatUpdate(dt);
     if (s.beat === BEAT.RIVER && riverT >= 0) riverUpdate(dt);
     if (s.beat >= BEAT.DROPOFF && s.beat <= BEAT.SIGNALS) { districtUpdate(dt); if (!skipped('shihab') && (myRole() === 'shihab' || !roomRoles().includes('shihab'))) spawnDazed(); }
@@ -744,7 +745,7 @@ export function createDirector(ctx) {
     if (s.beat === BEAT.GHAT) return ghatObjective();
     if (s.beat === BEAT.RIVER) return riverObjective();
     if (s.beat >= BEAT.FIRSTLIGHT) return null;
-    if (s.beat === BEAT.LALBAGH) { const A = (T().AYESHA || {}).objective, ex = ctx.tunnelExit?.(); return { text: ex ? pick('Through the tunnel to the river. Touch no one.', 'সুড়ঙ্গ ধরে নদীর দিকে। কাউকে ছোঁবেন না।') : A ? pick(A.en, A.bn) : pick('Follow Ayesha Apa into the tunnel under the fort', 'আয়েশা আপার পেছনে কেল্লার নিচের সুড়ঙ্গে যান'), x: ex ? ex.x : -1039, z: ex ? ex.z : 3427 }; }
+    if (s.beat === BEAT.LALBAGH) { const A = (T().AYESHA || {}).objective, ex = ctx.tunnelExit?.(), cel = s.cellarOpen ? ctx.cellarPos?.() : null; return { text: ex ? pick('Through the tunnel to the river. Touch no one.', 'সুড়ঙ্গ ধরে নদীর দিকে। কাউকে ছোঁবেন না।') : cel ? pick('Go down the cellar steps in Ayesha\'s bakery', 'আয়েশার বেকারির মেঝের সিঁড়ি দিয়ে নিচে নামুন') : A ? pick(A.en, A.bn) : pick('Follow Ayesha Apa into the tunnel under the fort', 'আয়েশা আপার পেছনে কেল্লার নিচের সুড়ঙ্গে যান'), x: ex ? ex.x : (cel || ctx.npc?.('ayesha') || { x: -519.5 }).x, z: ex ? ex.z : (cel || ctx.npc?.('ayesha') || { z: 1713.5 }).z }; }
     return undefined; // later beats: the classic chain until WP4+
   }
   const nishiAllowed = () => { const s = st(); return !s || s.beat >= BEAT.DAY1; };

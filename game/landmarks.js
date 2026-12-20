@@ -37,7 +37,7 @@ const C = { // colours
 function builder(THREE) {
   const groups = {}, solids = [], col = new THREE.Color();
   const G = k => groups[k] || (groups[k] = { p: [], n: [], c: [], uv: [] });
-  const UVT = { facade: [6, 6, 1.2], inner: [4, 6, 1.2], carpet: [1.25, 1.25, 0], marble: [2, 2, 0], deck: [3, 3, 0], body: [1, 1, 0], glow: [1, 1, 0], water: [4, 4, 0] };
+  const UVT = { fort: [3, 6, 0], fortpath: [1.6, 1.6, 0], facade: [6, 6, 1.2], inner: [4, 6, 1.2], carpet: [1.25, 1.25, 0], marble: [2, 2, 0], deck: [3, 3, 0], body: [1, 1, 0], glow: [1, 1, 0], water: [4, 4, 0] };
   function quad(m, v, nrm, color = 0xffffff, uv) {
     const g = G(m); col.setHex(color).convertSRGBToLinear();
     const t = UVT[m] || [1, 1, 0];
@@ -175,6 +175,30 @@ function textures(THREE, mk) {
     // 4: x 0..1024, y 768..896 wheelhouse board
     g.fillStyle = '#ffffff'; g.fillRect(0, 768, 1024, 128); g.fillStyle = '#c0282d'; g.font = `800 80px ${bn}`; g.fillText('ভোরের আলো', 300, 832, 560); g.fillStyle = '#1f5fa8'; g.font = `700 48px ${en}`; g.fillText('DHAKA – BARISHAL', 780, 832, 440);
   }, false);
+  // Lalbagh Fort: orange-red lime plaster with blind niches (a 3 m x 6 m bay: a pointed-arch niche over a square one),
+  // weathered; and the herringbone brick of the garden paths
+  T.fort = canvasTex(THREE, mk, 128, 256, (g, w, h) => {
+    g.fillStyle = '#c9683f'; g.fillRect(0, 0, w, h);
+    for (let i = 0; i < 260; i++) { const a = Math.random(); g.fillStyle = a < 0.5 ? 'rgba(120,52,30,.10)' : 'rgba(240,170,120,.10)'; g.fillRect(Math.random() * w, Math.random() * h, 3 + Math.random() * 16, 2 + Math.random() * 10); }
+    g.fillStyle = 'rgba(70,40,30,.18)'; for (let i = 0; i < 40; i++) g.fillRect(Math.random() * w, h * 0.75 + Math.random() * h * 0.25, 1 + Math.random() * 3, 4 + Math.random() * 20); // damp at the foot
+    const niche = (x0, y0, x1, y1, arch) => {
+      g.fillStyle = '#a94f2e'; g.beginPath(); g.moveTo(x0, y1); g.lineTo(x0, y0 + (arch ? (x1 - x0) * 0.45 : 0));
+      if (arch) { g.quadraticCurveTo(x0, y0, (x0 + x1) / 2, y0 - 2); g.quadraticCurveTo(x1, y0, x1, y0 + (x1 - x0) * 0.45); } else g.lineTo(x1, y0);
+      g.lineTo(x1, y1); g.closePath(); g.fill();
+      g.strokeStyle = '#e39a6a'; g.lineWidth = 3; g.stroke();
+    };
+    g.fillStyle = '#b55c37'; g.fillRect(0, 0, 6, h); g.fillRect(w - 6, 0, 6, h); // pilasters
+    niche(24, 30, 104, 120, true); niche(30, 150, 98, 232, false);
+    g.fillStyle = '#9c4a2b'; g.fillRect(0, 0, w, 8); g.fillStyle = '#d8845a'; g.fillRect(0, 8, w, 3); // cornice
+  }, true);
+  T.fortpath = canvasTex(THREE, mk, 128, 128, (g, w, h) => {
+    g.fillStyle = '#b96a48'; g.fillRect(0, 0, w, h);
+    for (let y = -16; y < h + 16; y += 16) for (let x = -32; x < w + 32; x += 16) {
+      const v = (Math.random() * 30) | 0; g.fillStyle = `rgb(${190 + v},${110 + v * 0.6 | 0},${80 + v * 0.4 | 0})`;
+      g.save(); g.translate(x + (y / 16 & 1) * 8, y); g.rotate(((x / 16) & 1) ? Math.PI / 4 : -Math.PI / 4); g.fillRect(-10, -3.5, 20, 7); g.restore();
+    }
+    g.strokeStyle = 'rgba(120,70,50,.35)'; g.lineWidth = 1; for (let y = 0; y < h; y += 8) { g.beginPath(); g.moveTo(0, y); g.lineTo(w, y); g.stroke(); }
+  }, true);
   return T;
 }
 const SIGN = { mosque: [0, 0.75, 1, 1], hull: [0, 0.625, 1, 0.75], mihrab: [0, 0.25, 0.25, 0.625], doors: [0.25, 0.375, 0.75, 0.625], wheel: [0, 0.125, 1, 0.25] };
@@ -251,6 +275,206 @@ function buildMosque(B) {
   box(1538.6, 8.2, gz0, 1540.6, 10.4, gz1, C.marble, 'flood');
   quad('sign', [[1540.62, 8.35, gz1 - 0.2], [1540.62, 8.35, gz0 + 0.2], [1540.62, 10.25, gz0 + 0.2], [1540.62, 10.25, gz1 - 0.2]], [1, 0, 0], 0xffffff, rectUV(SIGN.mosque));
   quad('sign', [[1538.58, 8.35, gz0 + 0.2], [1538.58, 8.35, gz1 - 0.2], [1538.58, 10.25, gz1 - 0.2], [1538.58, 10.25, gz0 + 0.2]], [-1, 0, 0], 0xffffff, rectUV(SIGN.mosque));
+}
+
+// ================================================================ Lalbagh Fort (world coordinates, the half-size city)
+// The Mughal fort in Old Dhaka (1678, unfinished): one axis west to east, the three-domed mosque, Pari Bibi's tomb in the
+// middle, the Diwan-i-Aam with its long water channel, the tank (OSM water) beyond; lawns (OSM green) with hedged brick
+// paths; orange-red lime-plastered walls lined with blind niches, a grand south gate with domed turrets, a small north
+// gate. Footprints follow the OSM outlines (halved like the city); heights stay real. Walls keep clear of Lalbagh Road
+// (north), Shaista Khan Road (east) and Kazi Riaz Uddin Road (south).
+const LB = {
+  // the walls: north along Lalbagh Road, east following Shaista Khan Road 3 m off its kerb (the tank inside, as in the
+  // real fort), south along Kazi Riaz Uddin Road; clockwise from the north-west corner
+  wall: [[-580, 1672.5], [-419.4, 1672.5], [-413.8, 1688.5], [-409.5, 1702.8], [-408.2, 1709.45], [-407.6, 1717.15], [-410.4, 1727.45], [-419.0, 1755.9], [-421.1, 1763.4], [-421.8, 1768], [-580, 1768]], WT: 0.9, WH: 3.8,
+  // the outer walls above are the compound's (lower, later); the Mughal rampart is OSM way 624024884: a thick wall
+  // inside the south boundary with the grand gate in its notch, the great south-west bastion at its west end
+  rampart: [[[-557.4, 1758.95], [-526.6, 1758.3]], [[-521.7, 1757.3], [-494.9, 1756.5]]], RT: 3.0, RH: 8.5, bastion: [-559.5, 1759.2],
+  south: { x: -524.2, w: 4.6, z: 1758 }, north: { x: -532, w: 3.6 }, axisZ: 1721,
+  // OSM outlines: Poribibir Mazar 624024857, Lalbagh Fort Mosque 624024874, Lalbagh Fort Museum 624024864 (the Diwan-i-Aam
+  // and, on its west, the one-storey hammam)
+  tomb: { x: -529.25, z: 1723.5, h: 11 }, mosque: { x: -562.6, z: 1726.3, hx: 2.1, hz: 4.6 }, diwan: { x: -470.9, z: 1720.1, hx: 2.9, hz: 7.2 },
+  hammam: [[-479.8, 1712.3, -476.5, 1717.4], [-479.8, 1717.4, -473.8, 1724.4]],
+  chan: { x0: -517, x1: -481, hw: 1.15 },
+};
+// inside Lalbagh Fort's walls (m: margin outward); main.js uses it before the roads are built, landmarks.js for skipRing
+export function inLalbaghFort(x, z, m = 0) {
+  const W = LB.wall, n = W.length; let inside = false, d = Infinity;
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const [xi, zi] = W[i], [xj, zj] = W[j];
+    if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) inside = !inside;
+    const ex = xj - xi, ez = zj - zi, t = Math.max(0, Math.min(1, ((x - xi) * ex + (z - zi) * ez) / (ex * ex + ez * ez))); d = Math.min(d, Math.hypot(xi + ex * t - x, zi + ez * t - z));
+  }
+  return m >= 0 ? inside || d < m : inside && d > -m;
+}
+const CL = { plaster: 0xffffff, dark: 0x3a2a24, dome: 0x4a5a58, domeR: 0xd8875f, hedge: 0x3f7a2a, hedgeT: 0x5a9a37, stone: 0xd9cfc0, iron: 0x23201e, white: 0xf3efe6, water: 0xffffff };
+function buildLalbagh(B, inWater) {
+  const { box, quad, tri } = B;
+  const col = new Map();
+  // a lathe (domes, drums, turrets): profile [[r, y], ...] from the bottom, n sides, ribs shade alternate faces
+  const lathe = (cx, cz, prof, n, color, m = 'body', ribs = false) => {
+    for (let i = 0; i + 1 < prof.length; i++) for (let k = 0; k < n; k++) {
+      const a0 = k / n * Math.PI * 2, a1 = (k + 1) / n * Math.PI * 2, [r0, y0] = prof[i], [r1, y1] = prof[i + 1];
+      const P = (r, y, a) => [cx + r * Math.cos(a), y, cz + r * Math.sin(a)];
+      const c = ribs && k % 2 ? shade(color, 0.86) : color;
+      const A = P(r0, y0, a0), Bq = P(r0, y0, a1), C = P(r1, y1, a1), D = P(r1, y1, a0);
+      if (r0 > 1e-4 || r1 > 1e-4) { if (r0 > 1e-4) tri(m, A, C, Bq, c); if (r1 > 1e-4) tri(m, A, D, C, c); }
+    }
+  };
+  const shade = (hex, k) => { const key = hex + ':' + k; if (!col.has(key)) col.set(key, (Math.round((hex >> 16 & 255) * k) << 16) | (Math.round((hex >> 8 & 255) * k) << 8) | Math.round((hex & 255) * k)); return col.get(key); };
+  // a bulbous (melon) dome on a drum: base radius r at height y
+  const dome = (cx, cz, y, r, color, finial = true) => {
+    const prof = []; for (let i = 0; i <= 8; i++) { const t = i / 8, a = t * Math.PI * 0.62; prof.push([r * (1 + 0.16 * Math.sin(t * Math.PI * 1.2)) * Math.cos(a) * (1 - t * 0.12), y + r * 1.05 * Math.sin(a) + r * 0.3 * t * t]); }
+    prof.push([0, y + r * 1.62]);
+    lathe(cx, cz, prof, 16, color, 'body', true);
+    if (finial) { box(cx - 0.05, y + r * 1.6, cz - 0.05, cx + 0.05, y + r * 1.6 + r * 0.55, cz + 0.05, 0xc9a24a, 'body', { solid: false }); lathe(cx, cz, [[r * 0.12, y + r * 1.75], [0, y + r * 1.95]], 8, 0xc9a24a); }
+  };
+  // an octagonal turret with a small melon dome (a box collider)
+  const turret = (cx, cz, r, h, domeCol = CL.domeR) => {
+    lathe(cx, cz, [[r, 0], [r, h]], 8, CL.plaster, 'fort');
+    lathe(cx, cz, [[r * 1.18, h], [r * 1.18, h + 0.25], [0.01, h + 0.26]], 8, 0xa94f2e);
+    lathe(cx, cz, [[r * 0.8, h + 0.25], [r * 0.8, h + 0.9]], 8, CL.plaster, 'fort'); // the open kiosk under the dome
+    dome(cx, cz, h + 0.9, r * 0.85, domeCol);
+    box(cx - r * 0.8, 0, cz - r * 0.8, cx + r * 0.8, h, cz + r * 0.8, CL.plaster, 'fort', { draw: false });
+  };
+  // a block with plastered walls (niches), a dark band of doorways at the foot if `doors`
+  const block = (x0, z0, x1, z1, h, solid = true) => box(x0, 0, z0, x1, h, z1, { all: CL.plaster, py: 0xb35a36 }, { py: 'body', all: 'fort' }, { solid });
+  const arch = (face, c, w, y0, h, x, z) => { // a dark arched opening drawn on a wall face: face 'x+' etc., centre c along the wall
+    const e = 0.02, hw = w / 2, top = y0 + h, spring = top - hw * 0.9, pts = [];
+    for (let i = 0; i <= 6; i++) { const t = i / 6, a = Math.PI * t; pts.push([c - hw * Math.cos(a), spring + hw * 0.9 * Math.sin(a) * (1 + 0.25 * (1 - Math.abs(2 * t - 1)))]); }
+    const P = (u, y) => face[0] === 'x' ? [x + (face[1] === '+' ? e : -e), y, u] : [u, y, z + (face[1] === '+' ? e : -e)];
+    const flip = (face === 'x+' || face === 'z-');
+    const T3 = (a, b, cc) => flip ? tri('body', a, cc, b, CL.dark) : tri('body', a, b, cc, CL.dark);
+    T3(P(c - hw, y0), P(c + hw, y0), P(c + hw, spring)); T3(P(c - hw, y0), P(c + hw, spring), P(c - hw, spring));
+    for (let i = 0; i < 6; i++) T3(P(c, spring), P(pts[i][0], pts[i][1]), P(pts[i + 1][0], pts[i + 1][1]));
+  };
+
+  // ---- the walls: straight plastered runs between the corners (oriented: a box collider each), gate openings left open
+  const W = LB.wall, WT = LB.WT / 2, WH = LB.WH, nW = W.length, zN = W[0][1], zS = W[nW - 1][1];
+  const wq = (m, pts, nrm, color) => { // a quad, wound to face nrm
+    const [a, b, c] = pts, ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+    const dot = (uy * vz - uz * vy) * nrm[0] + (uz * vx - ux * vz) * nrm[1] + (ux * vy - uy * vx) * nrm[2];
+    quad(m, dot >= 0 ? pts : [pts[0], pts[3], pts[2], pts[1]], nrm, color);
+  };
+  B.obbs = [];
+  const run = (x0, z0, x1, z1) => {
+    const L = Math.hypot(x1 - x0, z1 - z0); if (L < 0.2) return;
+    const dx = (x1 - x0) / L, dz = (z1 - z0) / L, nx = -dz, nz = dx, P = (u, v, y) => [x0 + dx * u + nx * v, y, z0 + dz * u + nz * v];
+    for (const sd of [1, -1]) wq('fort', [P(0, sd * WT, 0), P(L, sd * WT, 0), P(L, sd * WT, WH), P(0, sd * WT, WH)], [nx * sd, 0, nz * sd], CL.plaster);
+    for (const [u, sd] of [[0, -1], [L, 1]]) wq('fort', [P(u, -WT, 0), P(u, WT, 0), P(u, WT, WH), P(u, -WT, WH)], [dx * sd, 0, dz * sd], CL.plaster);
+    wq('body', [P(0, -WT - 0.15, WH), P(L, -WT - 0.15, WH), P(L, WT + 0.15, WH), P(0, WT + 0.15, WH)], [0, 1, 0], 0xa94f2e); // the coping
+    for (const sd of [1, -1]) wq('body', [P(0, sd * (WT + 0.15), WH - 0.3), P(L, sd * (WT + 0.15), WH - 0.3), P(L, sd * (WT + 0.15), WH), P(0, sd * (WT + 0.15), WH)], [nx * sd, 0, nz * sd], 0xa94f2e);
+    B.obbs.push([(x0 + x1) / 2, WH / 2, (z0 + z1) / 2, L / 2, WH / 2, WT, Math.atan2(-dz, dx)]);
+  };
+  for (let i = 0; i < nW; i++) {
+    const [ax, az] = W[i], [bx, bz] = W[(i + 1) % nW];
+    const cuts = []; // the gate openings on the north and south walls (the gate blocks cover the ends)
+    if (az === zN && bz === zN) cuts.push([LB.north.x - 6, LB.north.x + 6]);
+    if (az === zS && bz === zS) cuts.push([LB.south.x - 3, LB.south.x + 3]);
+    let sx = ax, sz = az;
+    const dir = Math.sign(bx - ax) || 1;
+    for (const [c0, c1] of cuts.sort((p, q) => dir * (p[0] - q[0]))) { const e0 = dir > 0 ? c0 : c1, e1 = dir > 0 ? c1 : c0; run(sx, sz, e0, sz); sx = e1; }
+    run(sx, sz, bx, bz);
+  }
+  // corner bastions
+  for (const [x, z] of [W[0], W[1], W[nW - 2], W[nW - 1]]) turret(x, z, 1.3, WH + 1.2);
+  for (const dx of [-3.4, 3.4]) { box(LB.south.x + dx - 0.5, 0, zS - 0.5, LB.south.x + dx + 0.5, WH + 1.2, zS + 0.5, { all: CL.plaster, py: 0xb35a36 }, { py: 'body', all: 'fort' }); dome(LB.south.x + dx, zS, WH + 1.2, 0.45, CL.domeR, false); } // the compound entrance's pillars
+  // ---- the Mughal rampart: thick, tall, niches in two tiers on both faces, a walkway on top behind a parapet
+  for (const [[ax, az], [bx, bz]] of LB.rampart) {
+    const L = Math.hypot(bx - ax, bz - az), dx = (bx - ax) / L, dz = (bz - az) / L, nx = -dz, nz = dx, T = LB.RT / 2, H = LB.RH;
+    const P = (u, v, y) => [ax + dx * u + nx * v, y, az + dz * u + nz * v];
+    for (const sd of [1, -1]) { wq('fort', [P(0, sd * T, 0), P(L, sd * T, 0), P(L, sd * T, 6), P(0, sd * T, 6)], [nx * sd, 0, nz * sd], CL.plaster); wq('fort', [P(0, sd * T, 6), P(L, sd * T, 6), P(L, sd * T, H), P(0, sd * T, H)], [nx * sd, 0, nz * sd], 0xe8e0d8); }
+    for (const [u, sd] of [[0, -1], [L, 1]]) wq('fort', [P(u, -T, 0), P(u, T, 0), P(u, T, H), P(u, -T, H)], [dx * sd, 0, dz * sd], CL.plaster);
+    wq('body', [P(0, -T, H - 0.9), P(L, -T, H - 0.9), P(L, T, H - 0.9), P(0, T, H - 0.9)], [0, 1, 0], 0xa98a6a); // the walkway
+    for (const sd of [1, -1]) { wq('body', [P(0, sd * T, H - 0.9), P(L, sd * T, H - 0.9), P(L, sd * T, H), P(0, sd * T, H)], [-nx * sd, 0, -nz * sd], 0xb35a36); wq('body', [P(0, sd * (T + 0.2), H - 0.2), P(L, sd * (T + 0.2), H - 0.2), P(L, sd * (T + 0.2), H), P(0, sd * (T + 0.2), H)], [nx * sd, 0, nz * sd], 0x9c4a2b); }
+    B.obbs.push([(ax + bx) / 2, H / 2, (az + bz) / 2, L / 2, H / 2, T, Math.atan2(-dz, dx)]);
+  }
+  { const [x, z] = LB.bastion; lathe(x, z, [[4.6, 0], [4.2, LB.RH + 1.5]], 8, CL.plaster, 'fort'); lathe(x, z, [[4.5, LB.RH + 1.5], [4.5, LB.RH + 2.1], [0.01, LB.RH + 2.12]], 8, 0xa94f2e); box(x - 3.4, 0, z - 3.4, x + 3.4, LB.RH + 1.5, z + 3.4, CL.plaster, 'fort', { draw: false });
+    turret(x, z, 1.2, LB.RH + 4.2); } // the great south-west bastion, a kiosk on top
+  // the grounds: one lawn under everything inside the walls (the OSM lawns and the paths lie over it)
+  { let cx = 0, cz = 0; for (const [x, z] of W) { cx += x / nW; cz += z / nW; }
+    for (let i = 0; i < nW; i++) { const [ax, az] = W[i], [bx, bz] = W[(i + 1) % nW]; const a = [cx, 0.025, cz], b = [ax, 0.025, az], c = [bx, 0.025, bz]; const ny = (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]); ny > 0 ? tri('body', a, b, c, 0x6f9a43) : tri('body', a, c, b, 0x6f9a43); } }
+
+  // ---- the south gate: a tall block astride the wall, a pointed arch through it, two domed turrets, small kiosks
+  { const g = LB.south, z = g.z, gx0 = g.x - 8, gx1 = g.x + 8, gz0 = z - 4, gz1 = z + 4, H = 11, ow = g.w / 2;
+    box(gx0, 0, gz0, g.x - ow, H, gz1, { all: CL.plaster, py: 0xb35a36 }, { py: 'body', all: 'fort' });
+    box(g.x + ow, 0, gz0, gx1, H, gz1, { all: CL.plaster, py: 0xb35a36 }, { py: 'body', all: 'fort' });
+    box(g.x - ow, 7.6, gz0, g.x + ow, H, gz1, { all: CL.plaster, py: 0xb35a36 }, { py: 'body', all: 'fort' });
+    box(g.x - ow, 7.2, gz0, g.x + ow, 7.6, gz1, 0xa94f2e, 'body'); // the arch's soffit
+    for (const [face, zz] of [['z+', gz1], ['z-', gz0]]) { arch(face, g.x, g.w + 1.4, 0, 8.4, 0, zz); arch(face, g.x - 5, 2.2, 0.4, 3.6, 0, zz); arch(face, g.x + 5, 2.2, 0.4, 3.6, 0, zz); }
+    box(gx0 - 0.2, H, gz0 - 0.2, gx1 + 0.2, H + 0.35, gz1 + 0.2, 0xa94f2e, 'body', { solid: false }); // cornice
+    turret(gx0 + 0.2, gz1 - 0.2, 1.5, H + 3.5); turret(gx1 - 0.2, gz1 - 0.2, 1.5, H + 3.5); turret(gx0 + 0.2, gz0 + 0.2, 1.1, H + 1.5); turret(gx1 - 0.2, gz0 + 0.2, 1.1, H + 1.5);
+    lathe(g.x, z, [[2.4, H + 0.35], [2.4, H + 1.6]], 12, CL.plaster, 'fort'); dome(g.x, z, H + 1.6, 2.3, CL.dome); // the central dome over the gate
+    for (const dx of [-4.5, 4.5]) { lathe(g.x + dx, gz1 - 1, [[0.8, H + 0.35], [0.8, H + 1.2]], 8, CL.plaster, 'fort'); dome(g.x + dx, gz1 - 1, H + 1.2, 0.75, CL.domeR); }
+  }
+  // ---- the north gate: smaller, one arch
+  { const g = LB.north, z = zN, H = 8.5, ow = g.w / 2;
+    box(g.x - 6, 0, z - 3, g.x - ow, H, z + 3, { all: CL.plaster, py: 0xb35a36 }, { py: 'body', all: 'fort' });
+    box(g.x + ow, 0, z - 3, g.x + 6, H, z + 3, { all: CL.plaster, py: 0xb35a36 }, { py: 'body', all: 'fort' });
+    box(g.x - ow, 6.2, z - 3, g.x + ow, H, z + 3, { all: CL.plaster, py: 0xb35a36 }, { py: 'body', all: 'fort' });
+    for (const [face, zz] of [['z+', z + 3], ['z-', z - 3]]) arch(face, g.x, g.w + 1, 0, 6.9, 0, zz);
+    turret(g.x - 6, z - 3, 1.0, H + 1.2); turret(g.x + 6, z - 3, 1.0, H + 1.2);
+  }
+
+  // ---- Pari Bibi's tomb: a square block, a dark octagonal-drum dome (the copper sheath), four corner turrets
+  { const t = LB.tomb, h = 5.5, H = 8.5;
+    block(t.x - h, t.z - h, t.x + h, t.z + h, H);
+    for (const [face, x, z] of [['x+', t.x + h, 0], ['x-', t.x - h, 0]]) { arch(face, t.z, 2.4, 0, 4.4, x, z); arch(face, t.z - 3.2, 1.4, 0.6, 2.6, x, z); arch(face, t.z + 3.2, 1.4, 0.6, 2.6, x, z); }
+    for (const [face, z] of [['z+', t.z + h], ['z-', t.z - h]]) { arch(face, t.x, 2.4, 0, 4.4, 0, z); arch(face, t.x - 3.2, 1.4, 0.6, 2.6, 0, z); arch(face, t.x + 3.2, 1.4, 0.6, 2.6, 0, z); }
+    box(t.x - h - 0.2, H, t.z - h - 0.2, t.x + h + 0.2, H + 0.4, t.z + h + 0.2, 0xa94f2e, 'body', { solid: false });
+    lathe(t.x, t.z, [[3.1, H + 0.4], [3.1, H + 2.2]], 8, CL.plaster, 'fort'); // octagonal drum
+    dome(t.x, t.z, H + 2.2, 3.0, CL.dome);
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) turret(t.x + sx * h, t.z + sz * h, 0.75, H + 1.6);
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) if (true) { lathe(t.x + sx * 2.6, t.z + sz * 2.6, [[0.55, H + 0.4], [0.55, H + 1.1]], 8, CL.plaster, 'fort'); dome(t.x + sx * 2.6, t.z + sz * 2.6, H + 1.1, 0.5, CL.domeR, false); }
+  }
+  // ---- the mosque: a long prayer hall facing east, three domes in a row, corner turrets
+  { const m = LB.mosque, H = 6.2;
+    block(m.x - m.hx, m.z - m.hz, m.x + m.hx, m.z + m.hz, H);
+    for (const dz of [-3.7, 0, 3.7]) arch('x+', m.z + dz, dz ? 1.6 : 2.2, 0, dz ? 3.0 : 3.8, m.x + m.hx, 0);
+    box(m.x - m.hx - 0.15, H, m.z - m.hz - 0.15, m.x + m.hx + 0.15, H + 0.35, m.z + m.hz + 0.15, 0xa94f2e, 'body', { solid: false });
+    for (const dz of [-3.7, 0, 3.7]) { const r = dz ? 1.7 : 2.1; lathe(m.x, m.z + dz, [[r, H + 0.35], [r, H + 0.9]], 12, CL.plaster, 'fort'); dome(m.x, m.z + dz, H + 0.9, r, CL.domeR); }
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) turret(m.x + sx * m.hx, m.z + sz * m.hz, 0.55, H + 2.2);
+  }
+  // ---- the Diwan-i-Aam: two storeys of arches, the upper loggia of three arches over the channel
+  { const d = LB.diwan, H = 10.4, x0 = d.x - d.hx, x1 = d.x + d.hx, z0 = d.z - d.hz, z1 = d.z + d.hz;
+    block(x0, z0, x1, z1, H);
+    box(x0 - 0.3, 5.0, z0 - 0.3, x1 + 0.3, 5.35, z1 + 0.3, 0xa94f2e, 'body', { solid: false }); // the string course between the floors
+    box(x0 - 0.3, H, z0 - 0.3, x1 + 0.3, H + 0.3, z1 + 0.3, 0xa94f2e, 'body', { solid: false });
+    box(d.x - 1.2, H + 0.3, d.z - 4.5, d.x + 1.2, H + 1.4, d.z + 4.5, { all: CL.plaster, py: 0xb35a36 }, { py: 'body', all: 'fort' }, { solid: false }); // the raised parapet
+    for (const [face, x] of [['x-', x0], ['x+', x1]]) {
+      if (face === 'x+') for (const dz of [-6.2, -3.1, 0, 3.1, 6.2]) arch(face, d.z + dz, 1.7, 0, 3.6, x, 0);   // ground floor (the hammam covers the west one)
+      for (const dz of [-1.7, 0, 1.7]) arch(face, d.z + dz, 1.45, 5.7, 3.6, x, 0);           // the loggia
+      for (const dz of [-5.6, 5.6]) arch(face, d.z + dz, 1.6, 5.9, 3.0, x, 0);
+    }
+    // the hammam: one storey on the Diwan's west side (the OSM outline), arched bays towards the channel
+    for (const [hx0, hz0, hx1, hz1] of LB.hammam) { block(hx0, hz0, hx1, hz1, 4.6); box(hx0 - 0.25, 4.6, hz0 - 0.25, hx1 + 0.25, 4.9, hz1 + 0.25, 0xa94f2e, 'body', { solid: false }); }
+    for (const dz of [-4.2, -1.4, 1.4, 4.2]) arch('x-', 1718.35 + dz * 0.75, 1.3, 0, 3.0, LB.hammam[1][0], 0);
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) turret(d.x + sx * d.hx, d.z + sz * d.hz, 0.45, H + 1.1);
+  }
+  // ---- the water channel from the Diwan towards the tomb: a sunk stone trough, water, fountain jets, iron railings
+  { const c = LB.chan, z = LB.axisZ, y = 0.06;
+    box(c.x0, 0, z - c.hw - 0.35, c.x1, 0.32, z - c.hw, CL.stone, 'body', { solid: false });
+    box(c.x0, 0, z + c.hw, c.x1, 0.32, z + c.hw + 0.35, CL.stone, 'body', { solid: false });
+    for (const x of [c.x0 - 0.35, c.x1]) box(x, 0, z - c.hw - 0.35, x + 0.35, 0.32, z + c.hw + 0.35, CL.stone, 'body', { solid: false });
+    quad('water', [[c.x0, y + 0.12, z + c.hw], [c.x1, y + 0.12, z + c.hw], [c.x1, y + 0.12, z - c.hw], [c.x0, y + 0.12, z - c.hw]], [0, 1, 0], 0xffffff);
+    for (let x = c.x0 + 2; x < c.x1 - 1; x += 3.2) box(x - 0.04, y + 0.12, z - 0.04, x + 0.04, y + 0.75, z + 0.04, CL.white, 'glow', { solid: false });
+    for (const zz of [z - c.hw - 0.95, z + c.hw + 0.95]) { // railings: posts and two rails (solid: no one falls in by accident)
+      box(c.x0, 0.85, zz - 0.03, c.x1, 0.9, zz + 0.03, CL.iron, 'body', { solid: false }); box(c.x0, 0.35, zz - 0.02, c.x1, 0.39, zz + 0.02, CL.iron, 'body', { solid: false });
+      for (let x = c.x0; x <= c.x1 + 0.01; x += 2.2) box(x - 0.04, 0, zz - 0.04, x + 0.04, 0.95, zz + 0.04, CL.iron, 'body', { solid: false });
+      box(c.x0, 0, zz - 0.05, c.x1, 0.95, zz + 0.05, CL.iron, 'body', { draw: false });
+    }
+  }
+  // ---- herringbone brick paths and hedges: the west-east axis, the north-south one, and the ring by the walls
+  const path = (x0, z0, x1, z1) => quad('fortpath', [[x0, 0.035, z1], [x1, 0.035, z1], [x1, 0.035, z0], [x0, 0.035, z0]], [0, 1, 0], 0xffffff);
+  const hedge = (x0, z0, x1, z1) => box(x0, 0, z0, x1, 0.75, z1, { all: CL.hedge, py: CL.hedgeT }, 'body', { solid: false });
+  const ax = LB.axisZ, nsx = LB.tomb.x - 0.5;
+  path(-576, ax - 1.6, -424, ax + 1.6); path(LB.north.x - 1.6, 1675, LB.north.x + 1.6, 1718); path(LB.south.x - 1.6, 1728.5, LB.south.x + 1.6, 1767);
+  path(-576, 1676, -417, 1678.6); path(-576, 1761, -424, 1763.6); path(-576, 1676, -573.4, 1763.6); // (the tank fills the east side)
+  const busy = (x0, x1, z0, z1) => [[LB.tomb.x - 7, LB.tomb.x + 7, LB.tomb.z - 7, LB.tomb.z + 7], [LB.diwan.x - LB.diwan.hx - 2, LB.diwan.x + LB.diwan.hx + 2, LB.diwan.z - LB.diwan.hz - 2, LB.diwan.z + LB.diwan.hz + 2],
+    [LB.mosque.x - LB.mosque.hx - 2, LB.mosque.x + LB.mosque.hx + 2, LB.mosque.z - LB.mosque.hz - 2, LB.mosque.z + LB.mosque.hz + 2], [-482, -468, 1710, 1727], [-562, -490, 1752, 1764], [LB.chan.x0 - 1, LB.chan.x1, ax - 2.6, ax + 2.6], [-447, -412, 1700, 1740]]
+    .some(([a, b, c, d]) => x1 > a && x0 < b && z1 > c && z0 < d);
+  for (let x = -571; x < -427; x += 6) for (const z of [ax - 2.2, ax + 1.6]) if (!busy(x, x + 5, z, z + 0.6) && Math.abs(x + 2.5 - nsx) > 3) hedge(x, z, x + 5, z + 0.6);
+  for (let z = 1680; z < 1752; z += 6) for (const x0 of [-2.2, 1.6]) { const x = (z < 1722 ? LB.north.x : LB.south.x) + x0; if (!busy(x, x + 0.6, z, z + 5) && Math.abs(z + 2.5 - ax) > 3) hedge(x, z, x + 0.6, z + 5); }
 }
 
 // ================================================================ the launch (local frame: u along the bank, v out into the river)
@@ -524,6 +748,8 @@ export function createLandmarks({ THREE, scene, launchAt, createCanvas = () => d
     inner: new THREE.MeshLambertMaterial({ map: T.inner, emissive: 0xffffff, emissiveMap: T.inner, emissiveIntensity: 0.22 }),
     carpet: new THREE.MeshLambertMaterial({ map: T.carpet, emissive: 0xffffff, emissiveMap: T.carpet, emissiveIntensity: 0.2 }),
     marble: new THREE.MeshLambertMaterial({ map: T.marble, vertexColors: true }),
+    fort: new THREE.MeshLambertMaterial({ map: T.fort, vertexColors: true, emissive: 0xffffff, emissiveMap: T.fort, emissiveIntensity: 0.04 }),
+    fortpath: new THREE.MeshLambertMaterial({ map: T.fortpath, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
     deck: new THREE.MeshLambertMaterial({ map: T.deck, vertexColors: true, emissive: 0xffffff, emissiveMap: T.deck, emissiveIntensity: 0.18 }),
     water: new THREE.MeshPhongMaterial({ map: T.water, shininess: 80, specular: 0x88aacc }),
     sign: new THREE.MeshLambertMaterial({ map: T.sign, emissive: 0xffffff, emissiveMap: T.sign, emissiveIntensity: 0.2 }),
@@ -538,9 +764,10 @@ export function createLandmarks({ THREE, scene, launchAt, createCanvas = () => d
       const m = new THREE.Mesh(geo, mats[k] || mats.body); m.castShadow = k !== 'glow' && k !== 'sign'; m.receiveShadow = true; g.add(m);
     }
     g.matrixAutoUpdate = false; if (matrix) g.matrix.copy(matrix); g.matrixWorldNeedsUpdate = true;
-    scene.add(g); return { g, solids: B.solids };
+    scene.add(g); return { g, solids: B.solids, obbs: B.obbs || [] };
   };
   const mosque = make(buildMosque, null, 'baitul-mukarram', MS);
+  const fort = make(B => buildLalbagh(B, inWater), null, 'lalbagh-fort'); fort.cx = -500; fort.cz = 1720;
   mosque.cx = ((MQ.X0 + MQ.X1) / 2 - 4) * MS; mosque.cz = MQ.ZC * MS;
   let launch = null, pontoon = null, nightK = 0;
   if (launchAt) launch = makeLaunch();
@@ -643,10 +870,16 @@ export function createLandmarks({ THREE, scene, launchAt, createCanvas = () => d
   // the OSM outline the mosque replaces (and anything else whose centre falls inside the plinth)
   function skipRing(ring) {
     const n = ring.length / 2; let x = 0, z = 0; for (let k = 0; k < n; k++) { x += ring[2 * k] / n; z += ring[2 * k + 1] / n; }
+    if (inFort(x, z, 1.5)) return true; // Lalbagh Fort's own OSM outlines (and anything inside its walls)
+    for (let k = 0; k < n; k++) if (inFort(ring[2 * k], ring[2 * k + 1], 2.2)) return true; // and any building poking into its walls
     x /= MS; z /= MS;
     return x > 1436 && x < 1543 && z > 2226 && z < 2309 && !(x < 1467 && (z < 2250 || z > 2288));
   }
   function addColliders(phys, ai) {
+    fort.obbs.forEach((o, k) => phys.addBox('lalbaghw' + k, o[0], o[1], o[2], o[3], o[4], o[5], o[6]));
+    if (ai) ai.addBuildingTile('lalbaghw', fort.obbs.map(o => { const c = Math.cos(o[6]), sn = -Math.sin(o[6]), P = (u, v) => [o[0] + c * u - sn * v, o[2] + sn * u + c * v]; return { ring: new Float32Array([...P(-o[3], -o[5]), ...P(o[3], -o[5]), ...P(o[3], o[5]), ...P(-o[3], o[5])]), h: o[4] * 2 }; }));
+    fort.solids.forEach((b, k) => phys.addBox('lalbagh' + k, (b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2, (b[3] - b[0]) / 2, (b[4] - b[1]) / 2, (b[5] - b[2]) / 2, 0));
+    if (ai) ai.addBuildingTile('lalbagh', fort.solids.filter(b => b[4] > 2 && (b[3] - b[0]) * (b[5] - b[2]) > 1).map(b => ({ ring: new Float32Array([b[0], b[2], b[3], b[2], b[3], b[5], b[0], b[5]]), h: b[4] })));
     mosque.solids.forEach((b, k) => phys.addBox('mosque' + k, (b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2, (b[3] - b[0]) / 2, (b[4] - b[1]) / 2, (b[5] - b[2]) / 2, 0));
     if (launch) {
       pontoon.solids.forEach((b, k) => { const w = pontoon.W((b[0] + b[3]) / 2, (b[2] + b[5]) / 2); phys.addBox('launch' + k, w.x, (b[1] + b[4]) / 2, w.z, (b[3] - b[0]) / 2, (b[4] - b[1]) / 2, (b[5] - b[2]) / 2, launchAt.a); });
@@ -656,11 +889,13 @@ export function createLandmarks({ THREE, scene, launchAt, createCanvas = () => d
   }
   function update(x, z, R, night) {
     mosque.g.visible = Math.hypot(mosque.cx - x, mosque.cz - z) < R + 120;
+    fort.g.visible = Math.hypot(fort.cx - x, fort.cz - z) < R + 160;
     if (launch) {
       const w = launch.W(0, LN.VC), p = pontoon.W(0, 4.5);
       launch.g.visible = Math.hypot(w.x - x, w.z - z) < R + 80; pontoon.g.visible = Math.hypot(p.x - x, p.z - z) < R + 40;
       nightK = night; launch._light();
     }
+    mats.fort.emissiveIntensity = 0.04 + 0.3 * night; // the fort is floodlit at night
     mats.facade.emissiveIntensity = 0.1 + 0.3 * night; mats.flood.emissiveIntensity = 0.22 * night; // floodlit at night
     mats.inner.emissiveIntensity = 0.22 + 0.25 * night; mats.carpet.emissiveIntensity = 0.2 + 0.2 * night;
     mats.sign.emissiveIntensity = 0.2 + 0.7 * night;
@@ -680,11 +915,13 @@ export function createLandmarks({ THREE, scene, launchAt, createCanvas = () => d
     return y > LN.MAIN - 0.3 && y < LN.ROOF + 6 && v > LN.V0 - 0.2 && v < LN.V1 + 0.2 && u > LN.U0 - 0.2 && u < LN.BOW;
   }
   const _uv = { u: 0, v: 0 };
-  const places = [{ keys: ['baitul mukarram', 'baitul mokarram', 'national mosque', 'mosque', 'বায়তুল মোকাররম', 'মসজিদ'], x: 1550 * MS, z: MQ.ZC * MS, name: ['Baitul Mukarram National Mosque', 'বায়তুল মোকাররম জাতীয় মসজিদ'] }];
+  // inside Lalbagh Fort's walls (with a margin): the OSM outlines there are not drawn, stalls are not placed there
+  const inFort = inLalbaghFort;
+  const places = [{ keys: ['lalbagh fort', 'lalbagh kella', 'fort', 'লালবাগ কেল্লা', 'লালবাগ দুর্গ', 'কেল্লা'], x: LB.south.x, z: LB.wall[LB.wall.length - 1][1] + 7, name: ['Lalbagh Fort', 'লালবাগ কেল্লা'] }, { keys: ['baitul mukarram', 'baitul mokarram', 'national mosque', 'mosque', 'বায়তুল মোকাররম', 'মসজিদ'], x: 1550 * MS, z: MQ.ZC * MS, name: ['Baitul Mukarram National Mosque', 'বায়তুল মোকাররম জাতীয় মসজিদ'] }];
   let launchGate = null;
   if (launch) { launchGate = pontoon.W(0, -3); places.push({ keys: ['launch', 'ship', 'boat', 'লঞ্চ', 'ভোরের আলো'], x: launchGate.x, z: launchGate.z, name: ['the launch, MV Bhorer Alo', 'লঞ্চ, এমভি ভোরের আলো'] }); }
   // the Nishi never set foot in the mosque compound (the whole plinth: prayer hall, wing, verandas, courtyard and gate,
   // x 1436..1543, z 2226..2309 at full size): a 3 x 2 grid of no-go circles that covers every corner; at night they wait outside it
   const safe = [1454, 1489, 1525].flatMap(x => [2246, 2289].map(z => ({ x: x * MS, z: z * MS, r: 30 * MS + 3 })));
-  return { skipRing, addColliders, update, aboard, indoors, places, launchGate, safe, mosque, launch, debug: { MQ, LN, POSTS, LAMP, RIVER } };
+  return { skipRing, inFort, fort, addColliders, update, aboard, indoors, places, launchGate, safe, mosque, launch, debug: { MQ, LN, POSTS, LAMP, RIVER } };
 }
