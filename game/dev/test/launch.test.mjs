@@ -20,7 +20,8 @@ const inPoly = (x, z, p) => { let c = false; for (let i = 0, j = p.length - 2; i
 const polys = M.water.map(f => { let a = 1e9, b = -1e9, c = 1e9, d = -1e9; for (let i = 0; i < f.length; i += 2) { a = Math.min(a, f[i]); b = Math.max(b, f[i]); c = Math.min(c, f[i + 1]); d = Math.max(d, f[i + 1]); } return { pts: f, minx: a, maxx: b, minz: c, maxz: d }; });
 const inWater = (x, z) => polys.some(w => x > w.minx && x < w.maxx && z > w.minz && z < w.maxz && inPoly(x, z, w.pts));
 
-const AT = { x: 1121.6, z: 4891.7, a: Math.atan2(-0.5121, 0.8589) }; // main.js launchAt
+const WS = M.scale || 1; // the city is half size on the ground since tools/scale_world.py
+const AT = { x: 1121.6 * WS, z: 4891.7 * WS, a: Math.atan2(-0.5121, 0.8589) }; // main.js launchAt
 const W = (p, u, v) => ({ x: p.x + u * Math.cos(p.a) + v * Math.sin(p.a), z: p.z - u * Math.sin(p.a) + v * Math.cos(p.a) });
 // the hull (u -30..37, v 11..23) with `m` metres around it all in water?
 const hullWet = (p, m = 0) => { for (let u = -30 - m; u <= 37 + m; u += 67 / 12) for (const v of [11 - m, 17, 23 + m]) { const w = W(p, u, v); if (!inWater(w.x, w.z)) return false; } return true; };
@@ -34,14 +35,14 @@ test('path starts exactly at the mooring, heading along the bank (bow first)', (
   const q = V.path.at(0); near(q.tx, Math.cos(AT.a), 1e-9, 'tx'); near(q.tz, -Math.sin(AT.a), 1e-9, 'tz');
 });
 test('path is smooth and 2.5-3 km long; samples ~1 m apart in s are ~1 m apart in space', () => {
-  const P = riverPath(); assert.ok(P.len > 2500 && P.len < 3100, 'length ' + P.len);
+  const P = riverPath(); assert.ok(WS < 1 ? P.len > 1100 && P.len < 1600 : P.len > 2500 && P.len < 3100, 'length ' + P.len); // half size: 1.1-1.6 km
   let prev = P.at(0), a0 = Math.atan2(-prev.tz, prev.tx), maxTurn = 0;
   for (let s = 1; s <= P.len; s += 1) {
     const q = P.at(s), d = Math.hypot(q.x - prev.x, q.z - prev.z); assert.ok(d > 0.85 && d < 1.15, `step at ${s}: ${d}`);
     const a1 = Math.atan2(-q.tz, q.tx); let da = Math.abs(a1 - a0); if (da > Math.PI) da = 2 * Math.PI - da; maxTurn = Math.max(maxTurn, da);
     prev = { x: q.x, z: q.z }; a0 = a1;
   }
-  assert.ok(maxTurn < 0.007, 'max heading change per metre (turning radius > 140 m): ' + maxTurn);
+  assert.ok(maxTurn < (WS < 1 ? 0.009 : 0.007), 'max heading change per metre (turning radius > 140 m, > 110 m in the half-size city): ' + maxTurn);
 });
 test('the hull stays in water with 3 m to spare along the whole path (centre line, no yaw)', () => {
   const V = createVoyage(AT), P = V.path;
@@ -63,7 +64,7 @@ test('the path ends before the Postogola bridge (the only raised road over it) w
       if (d < dmin) dmin = d;
     }
   });
-  assert.ok(dmin > 90 && dmin < 400, 'bow to the nearest raised road: ' + dmin);
+  assert.ok(dmin > (WS < 1 ? 25 : 90) && dmin < 400, 'bow to the nearest raised road: ' + dmin);
 });
 
 // ---------------------------------------------------------------- the controller
@@ -98,11 +99,11 @@ test('without inWater (the path\'s bank widths only) she still never touches lan
   }
 });
 test('the wheel beats the drift; restarting the engine takes her back to the middle', () => {
-  const V = createVoyage({ ...AT, inWater }); V.depart(); run(V, 200); V.setEngine(false); run(V, 60);
+  const V = createVoyage({ ...AT, inWater }); V.depart(); run(V, 200 * WS); V.setEngine(false); run(V, 60);
   const off0 = V.state().off, side = V.state().driftSide;
   V.steer(side); run(V, 20); // + steer = to port (-v): steer toward -side... sign check below
   const off1 = V.state().off; assert.ok(Math.sign(off1 - off0) === -side, `steer ${side} moved ${off0} -> ${off1}`);
-  V.steer(0); V.setEngine(true); run(V, 180);
+  V.steer(0); V.setEngine(true); run(V, 180 * WS); // (a shorter river in the half-size city: she must not reach its end)
   const e = V.state(); assert.ok(Math.abs(e.off) < 6, 'back near the middle: ' + e.off); near(e.speed, VOYAGE.CRUISE, 0.1, 'cruise');
 });
 test('drift side can be forced; drift state reports metres per second toward the bank', () => {
@@ -175,7 +176,7 @@ test('[three] posts, aboard() and indoors() follow her; the light count never ch
   assert.ok(L.aboard(p.x, p.y + 0.1, p.z) && L.indoors(p.x, p.y + 0.1, p.z), 'aboard and indoors in the moving frame');
   assert.ok(!L.aboard(post0.x, post0.y + 0.1, post0.z), 'the old spot is open water now');
   const ds = Ln.deckSpot(3); assert.ok(L.aboard(ds.x, ds.y, ds.z) && L.indoors(ds.x, ds.y, ds.z), 'deck spot on the main deck');
-  const g = L.launchGate; assert.ok(Math.hypot(g.x - 1121.6, g.z - 4891.7) < 5, 'the gate stays at the pontoon');
+  const g = L.launchGate; assert.ok(Math.hypot(g.x - AT.x, g.z - AT.z) < 5, 'the gate stays at the pontoon');
   Ln.setSearchlight(false); Ln.setSearchlight(true);
   assert.equal(lights(), n0, 'light count fixed'); assert.equal(scene.getObjectByName('launch-searchlight').intensity > 0, true);
   Ln.setSearchlight(false); assert.equal(scene.getObjectByName('launch-searchlight').intensity, 0);

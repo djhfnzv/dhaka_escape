@@ -1,6 +1,6 @@
 # Dhaka Escape
 
-An open-world co-op survival game (working title "Nishi: Dhaka After Dark") set on the real streets of **all of Dhaka**, from Uttara to Old Dhaka and Sadarghat, and from Mirpur and Mohammadpur to Badda. The city is built from OpenStreetMap data: about **517,000 buildings**, **29,000 roads** (with real flyovers, the Elevated Expressway and footbridges), **24,000 real shops** and the MRT Line 6 metro. It runs in a web browser with three.js and WebAssembly and needs no game engine or build step. The game is in Bangla by default, with English one click away.
+An open-world co-op survival game (working title "Nishi: Dhaka After Dark") set on the real streets of **all of Dhaka**, from Uttara to Old Dhaka and Sadarghat, and from Mirpur and Mohammadpur to Badda. The city is built from OpenStreetMap data: about **517,000 buildings**, **29,000 roads** (with real flyovers, the Elevated Expressway and footbridges), **24,000 real shops** and the MRT Line 6 metro. The city is shrunk to half size on the ground (distances, road widths, footprints), so a trip across it takes half as long; heights stay real. It runs in a web browser with three.js and WebAssembly and needs no game engine or build step. The game is in Bangla by default, with English one click away.
 
 The world streams around the player. Buildings come in 500 m tiles that Web Workers build with a WebAssembly kernel, roads are built per tile near the player, and only about 200 m around the player is drawn, fading into the haze.
 
@@ -67,6 +67,7 @@ Single player saves to the browser's local storage every 20 seconds and whenever
 
 - `goto <place>`: travel to any named area, road, shop, park or metro station (`goto farmgate`, `goto gulshan 1`, `goto agargaon metro`). Also `goto <x> <z>`, `goto home` (Rahim Chacha's tea stall), `goto car`, `goto waypoint`, a story person (`goto babul`, `goto ghat`), `goto mosque` (Baitul Mukarram), `goto launch` or a teammate's name. In a vehicle, the vehicle comes along.
 - `find <name>` lists up to 10 matches with distances; `goto <number>` then picks one. `places` lists the story places and metro stations; `pos` shows where you are.
+- Dev: `rebirth` gets you back up where you fell; `step` finishes the current story step (the Mufti's next step, else the next part); `goto obj` travels to the objective; `coords` shows your x / z on screen; `controls` (or F1) shows the controls card.
 - `give <teammate> <item> [n]`, `players` (co-op); `heal`, `add <item> [n]`, `fuel`; `time <0-24>` and `weather rain|storm|clear` (single player only: in co-op the room keeps the clock and weather).
 
 ## Rebuild the world from OpenStreetMap
@@ -76,6 +77,7 @@ The processed world `game/world/` is included. It holds `manifest.json`, `base.j
 ```
 python tools/fetch_full.py          # all of Dhaka in small cells; resumable, retries busy servers
 python tools/build_world.py         # about a minute; writes game/world/ atomically
+python -I tools/scale_world.py      # the game's city is half size on the ground: x and z x 0.5, heights unchanged
 python tools/check_world.py         # validates every tile
 python tools/check_sizes.py         # GitHub/Vercel size limits
 ```

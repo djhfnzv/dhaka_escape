@@ -139,6 +139,8 @@ Nowshad: Shishir (bangla ancholik); Ayesha Apa: Jahanara; Nusrat: Nusrat; Imran:
 Sabbir; Sumon: Nayeem; the mothers and the voices from the dark: Sharmin, Shapla, Farzana, Habib.
 The survivors' short lines (`bark_*.mp3`: greetings, night, rain, hurt, vehicle and quest lines; 54 clips) and the
 airport tea seller's 2 lines (Habib) were made the same way with eleven_v4.
+The Nishi's night name calls (`call_<name>.mp3`, 21 clips: the five friends, 15 common Bangladeshi names and one
+nameless call) are whispers in the Shapla voice, eleven_v4, the same way.
 
 **Licence status: development only.** These clips were generated on ElevenLabs free plans, which do not grant
 commercial use. Before a public release, regenerate them on a paid ElevenLabs plan (same voices and lines; the tools

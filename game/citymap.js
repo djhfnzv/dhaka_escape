@@ -1167,7 +1167,7 @@ export function createCityMap({ M, buildings = null, world = null, getState, act
     };
     if (st.objective) edge(st.objective.x, st.objective.z, '#f6b93b', '', true);
     if (act) edge(act.x, act.z, '#e8317a', digits(act.n));
-    for (const q of st.players || []) { const [x, y] = P(q.x, q.z); if (inside(x, y, 6)) drawArrow(ctx, x, y, q.dir, 6.5, q.color || '#19a7a0'); } // co-op teammates
+    for (const q of st.players || []) { const [x, y] = P(q.x, q.z); if (inside(x, y, 6)) drawArrow(ctx, x, y, q.dir, 6.5, q.color || '#19a7a0'); else edge(q.x, q.z, q.color || '#19a7a0', [...String(q.name || '?')][0].toUpperCase()); } // co-op teammates (off the map: an arrow on the rim with their initial)
     drawArrow(ctx, R, R, p.dir, 8);
     ctx.fillStyle = '#141634'; ctx.beginPath(); ctx.arc(R, 11, 9, 0, TAU); ctx.fill();
     ctx.fillStyle = '#f6b93b'; ctx.font = '800 12px "Baloo Da 2", sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(pick('N', 'উ'), R, 12);

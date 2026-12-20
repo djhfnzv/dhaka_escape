@@ -11,13 +11,13 @@ export const BEAT = { MESSAGE: 0, JOURNEYS: 1, ADDA: 2, FLASH: 3, DAY1: 4, MUFTI
 
 // prologue starts (world metres; snapped to a road by main.js): handoff section 3
 export const STARTS = {
-  airport: { x: 800, z: -10950, name: ['Hazrat Shahjalal Airport, arrival gate', 'হযরত শাহজালাল বিমানবন্দর, অ্যারাইভাল গেট'] },
-  khilkhet: { x: 2450, z: -8880, name: ['Khilkhet', 'খিলক্ষেত'] },
-  mirpur: { x: -3550, z: -6150, name: ['Mirpur stadium, the practice nets', 'মিরপুর স্টেডিয়াম, প্র্যাকটিস নেট'] },
-  rampura: { x: 2440, z: -2000, name: ['Rampura', 'রামপুরা'] },
+  airport: { x: 400, z: -5475, name: ['Hazrat Shahjalal Airport, arrival gate', 'হযরত শাহজালাল বিমানবন্দর, অ্যারাইভাল গেট'] },
+  khilkhet: { x: 1225, z: -4440, name: ['Khilkhet', 'খিলক্ষেত'] },
+  mirpur: { x: -1775, z: -3075, name: ['Mirpur stadium, the practice nets', 'মিরপুর স্টেডিয়াম, প্র্যাকটিস নেট'] },
+  rampura: { x: 1220, z: -1000, name: ['Rampura', 'রামপুরা'] },
 };
 export const PROLOGUE_T0 = 9, HOLD_T = 18 + 5 / 60, FLASH_T = 18.25, FLASH_LATEST = 18.5;
-const PROLOGUE_REAL_S = 14 * 60; // 9:00 -> 18:05 takes about 14 real minutes (time to cross the city), then holds
+const PROLOGUE_REAL_S = 7 * 60; // 9:00 -> 18:05 takes about 7 real minutes (time to cross the city), then holds
 
 // day 1 (WP3): the joint task's six parts (handoff section 6); role = who does it (anyone in solo, or when that
 // character is not in the room)
@@ -37,29 +37,29 @@ const AZAN_TIMES = [5, 13, 16.5, 18.25, 20]; // when the dead come back (after t
 
 // days 2-4 (WP4-WP6): each friend's district (drop-off pin) and tasks; mentor tasks reuse main.js QUESTS (by npc)
 export const DISTRICTS = {
-  asif: { pin: { x: -489, z: -133 }, name: ['Kawran Bazar', 'কারওয়ান বাজার'], tasks: ['peacock', 'lanes'] },
-  saadad: { pin: { x: -3105, z: -13166 }, name: ['Uttara North', 'উত্তরা উত্তর'], tasks: ['relay', 'signal'] },
-  shihab: { pin: { x: -205, z: 1164 }, name: ['Shahbag', 'শাহবাগ'], tasks: ['wounded', 'halfanswered'] },
-  mueen: { pin: { x: -3030, z: -6452 }, name: ['Mirpur 10', 'মিরপুর ১০'], tasks: ['stadium', 'petni'] },
-  nowshad: { pin: { x: 122, z: -1160 }, name: ['Tejgaon', 'তেজগাঁও'], tasks: ['scrap', 'fuel'] },
+  asif: { pin: { x: -244.5, z: -66.5 }, name: ['Kawran Bazar', 'কারওয়ান বাজার'], tasks: ['peacock', 'lanes'] },
+  saadad: { pin: { x: -1552.5, z: -6583 }, name: ['Uttara North', 'উত্তরা উত্তর'], tasks: ['relay', 'signal'] },
+  shihab: { pin: { x: -102.5, z: 582 }, name: ['Shahbag', 'শাহবাগ'], tasks: ['wounded', 'halfanswered'] },
+  mueen: { pin: { x: -1515, z: -3226 }, name: ['Mirpur 10', 'মিরপুর ১০'], tasks: ['stadium', 'petni'] },
+  nowshad: { pin: { x: 61, z: -580 }, name: ['Tejgaon', 'তেজগাঁও'], tasks: ['scrap', 'fuel'] },
 };
 export const DROP_ORDER = ['shihab', 'nowshad', 'mueen', 'saadad', 'asif']; // Asif's route from the mosque (handoff section 5)
 const TASK_OWNER = { peacock: 'asif', lanes: 'asif', relay: 'saadad', signal: 'saadad', wounded: 'shihab', halfanswered: 'shihab', stadium: 'mueen', petni: 'mueen', scrap: 'nowshad', fuel: 'nowshad' };
 const MENTOR_TASK = { babul: 'peacock', nusrat: 'wounded', sumon: 'scrap', imran: 'signal' };
 export const LANTERN_R = 12; // a fire this close counts: the marked spots can sit by buildings, and a barrel goes on the nearest free ground
-export const LANTERNS = [{ x: -700, z: 1900 }, { x: -860, z: 2650 }, { x: -980, z: 3200 }]; // Old Dhaka, towards Ayesha's bakery
-const SPOTS = { relay: { x: -3105, z: -13166 }, halfanswered: { x: -3650, z: 900 }, stadium: { x: -3550, z: -6150 } };
+export const LANTERNS = [{ x: -350, z: 950 }, { x: -430, z: 1325 }, { x: -490, z: 1600 }]; // Old Dhaka, towards Ayesha's bakery
+const SPOTS = { relay: { x: -1552.5, z: -6583 }, halfanswered: { x: -1825, z: 450 }, stadium: { x: -1775, z: -3075 } };
 
 // day 4 (WP7): the pickup run by bus (handoff section 5 item 5); npcs board only if their district task was done
 export const PICKUP_STOPS = [
-  { key: 'uttara', x: -3105, z: -13166, players: ['saadad'], npcs: ['imran'], name: ['Uttara', 'উত্তরা'] },
-  { key: 'mirpur', x: -3030, z: -6452, players: ['mueen'], npcs: [], name: ['Mirpur', 'মিরপুর'] },
-  { key: 'tejgaon', x: 122, z: -1160, players: ['nowshad'], npcs: ['sumon'], name: ['Tejgaon', 'তেজগাঁও'] },
-  { key: 'kawran', x: -489, z: -133, players: [], npcs: ['babul'], name: ['Kawran Bazar', 'কারওয়ান বাজার'] },
-  { key: 'shahbag', x: -205, z: 1164, players: ['shihab'], npcs: ['nusrat', 'dazed'], name: ['Shahbag', 'শাহবাগ'] },
+  { key: 'uttara', x: -1552.5, z: -6583, players: ['saadad'], npcs: ['imran'], name: ['Uttara', 'উত্তরা'] },
+  { key: 'mirpur', x: -1515, z: -3226, players: ['mueen'], npcs: [], name: ['Mirpur', 'মিরপুর'] },
+  { key: 'tejgaon', x: 61, z: -580, players: ['nowshad'], npcs: ['sumon'], name: ['Tejgaon', 'তেজগাঁও'] },
+  { key: 'kawran', x: -244.5, z: -66.5, players: [], npcs: ['babul'], name: ['Kawran Bazar', 'কারওয়ান বাজার'] },
+  { key: 'shahbag', x: -102.5, z: 582, players: ['shihab'], npcs: ['nusrat', 'dazed'], name: ['Shahbag', 'শাহবাগ'] },
   { key: 'dhanmondi', stall: true, players: [], npcs: ['rahim'], name: ['Dhanmondi', 'ধানমন্ডি'] },
-  { key: 'mosque', x: 1550, z: 2268, players: [], npcs: ['mufti'], name: ['Baitul Mukarram', 'বায়তুল মোকাররম'] },
-  { key: 'lalbagh', x: -1039, z: 3427, players: [], npcs: [], final: true, name: ['Lalbagh', 'লালবাগ'] },
+  { key: 'mosque', x: 775, z: 1134, players: [], npcs: ['mufti'], name: ['Baitul Mukarram', 'বায়তুল মোকাররম'] },
+  { key: 'lalbagh', x: -519.5, z: 1713.5, players: [], npcs: [], final: true, name: ['Lalbagh', 'লালবাগ'] },
 ];
 const MENTOR_FLAG = { imran: 'mentorImran', sumon: 'mentorSumon', babul: 'mentorBabul', nusrat: 'mentorNusrat' }; // (flag keys: letters and digits only)
 
@@ -573,7 +573,7 @@ export function createDirector(ctx) {
     if (S0.players.length && S0.players.every(skipped) && !S0.npcs.some(npcComes) && !S0.final && !S0.stall) { s.stop = (s.stop || 0) + 1; return; }
     const bus = ctx.busPose(); if (!bus) return; // the driven bus (this player's or a teammate's)
     const at = stopPos(S0);
-    if (Math.hypot(at.x - bus.x, at.z - bus.z) > 30 || Math.abs(bus.speed) > 1.5) return;
+    if (Math.hypot(at.x - bus.x, at.z - bus.z) > (S0.final ? 90 : 30) || Math.abs(bus.speed) > 1.5) return; // Lalbagh: Old Dhaka's lanes are tight for a bus in the half-size city, so anywhere near will do
     if (S0.final) { ctx.unseatAll?.(at); if (!ctx.coop() || ctx.net.isHost) setBeat(BEAT.LALBAGH); return; }
     if (S0.key === 'dhanmondi' && npcComes('rahim')) {
       // the driver decides (Asif, or whoever drives when he is not in the room); the answer is a shared flag, so every
@@ -605,7 +605,7 @@ export function createDirector(ctx) {
     const driver = !ctx.coop() || me === 'asif' || !roomRoles().includes('asif');
     if (driver) return { text: tpl(pick('Drive the bus: {place}', 'বাস চালান: {place}'), { place: pick(S0.name[0], S0.name[1]) }) + ` (${ctx.digits((s.stop || 0) + 1)}/${ctx.digits(PICKUP_STOPS.length)})`, x: at.x, z: at.z };
     const myStop = PICKUP_STOPS.find(p => p.players.includes(me)) || PICKUP_STOPS[0];
-    return ctx.inVehicle() ? { text: pick('Ride the bus to Lalbagh', 'বাসে চড়ে লালবাগ যান'), x: -1039, z: 3427 } : { text: tpl(pick('Wait for the bus at {place} and get on (F, G)', '{place}-এ বাসের জন্য অপেক্ষা করুন, তারপর উঠুন (F, G)'), { place: pick(myStop.name[0], myStop.name[1]) }), x: myStop.x, z: myStop.z };
+    return ctx.inVehicle() ? { text: pick('Ride the bus to Lalbagh', 'বাসে চড়ে লালবাগ যান'), x: -519.5, z: 1713.5 } : { text: tpl(pick('Wait for the bus at {place} and get on (F, G)', '{place}-এ বাসের জন্য অপেক্ষা করুন, তারপর উঠুন (F, G)'), { place: pick(myStop.name[0], myStop.name[1]) }), x: myStop.x, z: myStop.z };
   }
   function lalbaghStart() {
     const A = T().AYESHA || {}, lines = [...(A.welcome ? [].concat(A.welcome) : []), ...(A.reveal || []), ...(A.clue ? [].concat(A.clue) : [])];
@@ -750,5 +750,15 @@ export function createDirector(ctx) {
   const nishiAllowed = () => { const s = st(); return !s || s.beat >= BEAT.DAY1; };
   // Saadad waits at the airport gate (a tea stall there) until Asif's car comes with Shihab: only when Asif is in the room
   const pickupWait = () => { const s = st(); return !!s && s.beat <= BEAT.JOURNEYS && myRole() === 'saadad' && asifComing() && !fl('saadadPicked'); };
-  return { skipped, pickupWait, tunnelCue, tunnelEnd: () => tunnelCue('exit'), atWheel: () => !!(st() && st().atWheel), dazedList: () => dazed, start, arrive, update, objective, onNet, setBeat, setTask, setFlag, isStory, nishiAllowed, startSpot, interact, clockHold, revivalOn, nextAzan, step: () => st() && step(), JOINT, get state() { return st(); }, get crowd() { return crowd; } };
+  // dev console (main.js 'step'): finish the current step: the Mufti's next step, else the next beat
+  function devStep() {
+    const s = st(); if (!s) return null;
+    if (s.beat === BEAT.MUFTI) {
+      const i = MUFTI_STEPS.indexOf(s.mufti || 'to_mosque');
+      if (i >= 0 && i < MUFTI_STEPS.length - 1) { const k = MUFTI_STEPS[i + 1]; setTask('m_' + k); syncFromTask('m_' + k); return { mufti: k }; }
+    }
+    if (s.beat >= BEAT.CREDITS) return null;
+    setBeat(s.beat + 1); return { beat: s.beat, name: Object.keys(BEAT).find(k => BEAT[k] === s.beat) };
+  }
+  return { devStep, skipped, pickupWait, tunnelCue, tunnelEnd: () => tunnelCue('exit'), atWheel: () => !!(st() && st().atWheel), dazedList: () => dazed, start, arrive, update, objective, onNet, setBeat, setTask, setFlag, isStory, nishiAllowed, startSpot, interact, clockHold, revivalOn, nextAzan, step: () => st() && step(), JOINT, get state() { return st(); }, get crowd() { return crowd; } };
 }

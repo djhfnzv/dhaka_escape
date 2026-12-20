@@ -30,14 +30,15 @@ export const inWater = (x, z) => {
 const ext = (px, pz, nx, nz, max = 900, st = 0.5) => { let d = 0; while (d < max && inWater(px + nx * (d + st), pz + nz * (d + st))) d += st; return d; };
 
 // the mooring (main.js launchAt) and the launch frame: W(u, v) = (x + u c + v s, z - u s + v c); the pivot is (0, VC)
-const X = 1121.6, Z = 4891.7, A = Math.atan2(-0.5121, 0.8589), C = Math.cos(A), S = Math.sin(A), VC = 17, BOW = 37;
+const WS = M.scale || 1; // the city is half size on the ground (tools/scale_world.py); the launch keeps its size
+const X = 1121.6 * WS, Z = 4891.7 * WS, A = Math.atan2(-0.5121, 0.8589), C = Math.cos(A), S = Math.sin(A), VC = 17, BOW = 37;
 const W = (u, v) => [X + u * C + v * S, Z - u * S + v * C];
 
 // 1. centreline
 let [px, pz] = W(0, VC);
 { const a = ext(px, pz, S, C), b = ext(px, pz, -S, -C); px += S * (a - b) / 2; pz += C * (a - b) / 2; }
 let dx = C, dz = -S; const cl = [[px, pz]];
-for (let L = 0; L < 5200;) {
+for (let L = 0; L < 5200 * WS;) {
   let qx = px + dx * 15, qz = pz + dz * 15; const nx = -dz, nz = dx;
   if (!inWater(qx, qz)) break;
   const off = (ext(qx, qz, nx, nz) - ext(qx, qz, -nx, -nz)) / 2; qx += nx * off * 0.35; qz += nz * off * 0.35;
@@ -65,7 +66,7 @@ const sBridge = acc[cut], sEnd = sBridge - 130;
 const dense = [];
 const P0 = W(0, VC), STRAIGHT = 50;
 for (let s = 0; s <= STRAIGHT; s += 1) dense.push([P0[0] + C * s, P0[1] - S * s]);
-let jJoin = acc.findIndex(v => v > 420);
+let jJoin = acc.findIndex(v => v > (WS < 1 ? 300 : 420));
 const H0 = dense[dense.length - 1], H1 = P[jJoin];
 const T1 = [P[jJoin + 1][0] - P[jJoin - 1][0], P[jJoin + 1][1] - P[jJoin - 1][1]]; { const l = Math.hypot(...T1); T1[0] /= l; T1[1] /= l; }
 const chord = Math.hypot(H1[0] - H0[0], H1[1] - H0[1]), k0 = chord * 1.0;

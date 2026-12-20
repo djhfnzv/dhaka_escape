@@ -11,9 +11,10 @@ const tests = [];
 const test = (name, fn) => tests.push([name, fn]);
 const M = JSON.parse(fs.readFileSync(new URL('world/base.json', G), 'utf8'));
 const NG = buildRoadGraph(M);
+const WS = M.scale || 1, W = (x, z) => [x * WS, z * WS]; // full-size metres -> the world's (half-size since tools/scale_world.py)
 const PL = { // known places (x, z)
-  karwan: [-489, -133], shahbag: [-205, 1164], mukarram: [1550, 2268], lalbagh: [-1039, 3427], ghat: M.spots.ghat,
-  uttara: [-3105, -13166], mirpur: [-3030, -6452], khilkhet: [2734, -9028], gulshan2: [1600, -4943], farmgate: [-851, -900], dhanmondi: M.spots.rahim,
+  karwan: W(-489, -133), shahbag: W(-205, 1164), mukarram: W(1550, 2268), lalbagh: W(-1039, 3427), ghat: M.spots.ghat,
+  uttara: W(-3105, -13166), mirpur: W(-3030, -6452), khilkhet: W(2734, -9028), gulshan2: W(1600, -4943), farmgate: W(-851, -900), dhanmondi: M.spots.rahim,
 };
 const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 // a made-up map: roads [width, x0, z0, ...], roadInfo [cls, flags, lanes, name, layer], roadH 0 | per-vertex heights
@@ -117,7 +118,7 @@ test('start projection never doubles back on the real map (random trips from mid
 });
 test('target inside a fenced island / building: routes on the main network, then straight to the target', () => {
   const r = findRoute(NG, ...PL.gulshan2, ...PL.farmgate); // Gulshan 2's nearest vertex is in a small island (old: no route)
-  assert.ok(r && r.len > 4000 && r.len < 1.6 * dist(PL.gulshan2, PL.farmgate));
+  assert.ok(r && r.len > 4000 * WS && r.len < 1.6 * dist(PL.gulshan2, PL.farmgate));
   assert.equal(NG.drive.comp[NG.segA[projectToRoad(NG, r.pts[1][0], r.pts[1][1]).s]], NG.drive.main);
   const far = findRoute(NG, 0, 0, 20000, 0); assert.ok(far && far.pts.at(-1)[0] === 20000, 'a target off the map still gets a route');
 });
