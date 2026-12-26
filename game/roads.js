@@ -59,15 +59,17 @@
 //   junction. Counts and the worst spots are in stats.clashes.
 
 const FT = 600, CELL = 32;
-// visual heights of the flat layers; heightAt keeps the ground at 0 (like main.js), so feet sink ~0.1 m
-const Y = { foot: 0.10, alley: 0.105, service: 0.11, minor: 0.12, major: 0.125, rail: 0.13, decal: 0.135, paint: 0.15 };
-const PAVE_TOP = 0.30, PAVE_H = 0.2, PAVE_W = 2.2, KERB_W = 0.25;
+// visual heights of the flat layers, just above the ground that heightAt and the physics use (0), so wheels and feet
+// stand on the asphalt (they sank ~0.12 m into layers drawn at 0.10-0.15); the shader's per-vertex depth bias (BI)
+// keeps them clear of the ground plane and of each other
+const Y = { foot: 0.02, alley: 0.024, service: 0.028, minor: 0.034, major: 0.038, rail: 0.044, decal: 0.05, paint: 0.058 };
+const PAVE_TOP = 0.2, PAVE_H = 0.2, PAVE_W = 2.2, KERB_W = 0.25; // the pavement is drawn at the height it is walked at
 const MED_TOP = 0.37, MED_W = 0.9, RAIL_H = 1.2;
-const DECK_Y = 0.1, DECK_T = 1.1, PARA_H = 0.9, PARA_T = 0.25;
+const DECK_Y = 0, DECK_T = 1.1, /* deck surface = heightAt (it was drawn 0.1 m above) */ PARA_H = 0.9, PARA_T = 0.25;
 const FB_W = 3, FB_T = 0.5, TRUSS_H = 1.8, STAIR = 0.62;
 const BUMP_H = 0.12, BUMP_L = 0.9;
-// atlas cells (4 columns x 5 rows of 256 px, 224 px of content each)
-const C = { major: 0, minor: 1, worn: 2, paving: 3, plain: 4, kerb: 5, bump: 6, concrete: 7, under: 8, railing: 9, truss: 10, patch: 11, bannerA: 12, dash: 13, bannerB: 14, bannerC: 15, posterA: 16, posterB: 17, zebra: 18, steel: 19 };
+// atlas cells (4 columns x 6 rows of 256 px, 224 px of content each)
+const C = { major: 0, minor: 1, worn: 2, paving: 3, plain: 4, kerb: 5, bump: 6, concrete: 7, under: 8, railing: 9, truss: 10, patch: 11, bannerA: 12, dash: 13, bannerB: 14, bannerC: 15, posterA: 16, posterB: 17, zebra: 18, steel: 19, planks: 20, wood: 21 };
 // per-vertex depth bias steps: a larger value wins where coplanar layers overlap
 const BI = { solid: 0, foot: 2, alley: 4, ballast: 5, service: 6, minor: 8, major: 10, decal: 12, steel: 13, paint: 14 };
 const UP = 0, DOWN = 1, LEFT = 2, RIGHT = 3;
@@ -171,7 +173,7 @@ class GB {
 }
 
 // ------------------------------------------------------------------ procedural texture atlas
-const AW = 1024, AH = 1280, SLOT = 256, IN = 224, PAD = 16;
+const AW = 1024, AH = 1536, SLOT = 256, IN = 224, PAD = 16;
 function drawAtlas(createCanvas) {
   const cv = createCanvas(); cv.width = AW; cv.height = AH;
   const g = cv.getContext ? cv.getContext('2d') : null; if (!g) return cv;
@@ -202,7 +204,7 @@ function drawAtlas(createCanvas) {
   });
   cell(C.paving, () => { // light, even slabs with soft joints
     const n = 4, c = IN / n;
-    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) { const v = rr(-8, 8) | 0, red = R() < 0.2; t.fillStyle = red ? `rgb(${184 + v},${140 + v},${124 + v})` : `rgb(${206 + v},${200 + v},${190 + v})`; t.fillRect(x * c, y * c, c, c); }
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) { const v = rr(-8, 8) | 0, red = R() < 0.2; t.fillStyle = red ? `rgb(${166 + v},${124 + v},${110 + v})` : `rgb(${184 + v},${178 + v},${168 + v})`; t.fillRect(x * c, y * c, c, c); }
     speckle(1800, 120, 220, 0.2); blobs(6, 'rgba(90,80,60,.12)', 5, 18);
     t.strokeStyle = '#a39d92'; t.lineWidth = 2; for (let i = 0; i <= n; i++) { t.beginPath(); t.moveTo(i * c, 0); t.lineTo(i * c, IN); t.moveTo(0, i * c); t.lineTo(IN, i * c); t.stroke(); }
   });
@@ -246,6 +248,20 @@ function drawAtlas(createCanvas) {
     fitText('২ রুম, ১ বাথ', IN / 2, 180, IN - 20, 26, '#111', 600); speckle(900, 80, 200, 0.25);
   });
   cell(C.steel, () => { t.fillStyle = '#8f969c'; t.fillRect(0, 0, IN, IN); speckle(2000, 90, 200, 0.3); blobs(6, 'rgba(120,80,50,.25)', 4, 14); });
+  // a boardwalk's deck: boards across the walkway (u runs along it; 8 boards of about 15 cm in a 1.2 m repeat), weathered
+  // teak browns, grain along each board, dark gaps between them, nail heads over the two joists
+  cell(C.planks, () => {
+    const nb = 8, bw = IN / nb;
+    for (let b = 0; b < nb; b++) {
+      const v = rr(-14, 14) | 0, x0 = b * bw; t.fillStyle = `rgb(${142 + v},${98 + v},${62 + v})`; t.fillRect(x0, 0, bw, IN);
+      for (let g = 0; g < 7; g++) { t.fillStyle = `rgba(${R() < 0.5 ? '70,45,25' : '190,150,110'},${rr(0.12, 0.28)})`; t.fillRect(x0 + rr(2, bw - 3), 0, rr(0.6, 1.6), IN); } // grain
+      t.fillStyle = 'rgba(60,40,25,.25)'; for (let k = 0; k < 2; k++) { const y = R() * IN; t.beginPath(); t.ellipse(x0 + bw / 2 + rr(-6, 6), y, rr(2, 4), rr(4, 8), 0, 0, 7); t.fill(); } // knots
+      t.fillStyle = '#2b1e14'; t.fillRect(x0 + bw - 2, 0, 2, IN); // the gap
+      t.fillStyle = 'rgba(40,35,30,.8)'; for (const y of [IN * 0.12, IN * 0.88]) for (const dx of [bw * 0.3, bw * 0.65]) t.fillRect(x0 + dx - 1, y - 1, 2.4, 2.4); // nails over the joists
+    }
+    speckle(1200, 40, 120, 0.12);
+  });
+  cell(C.wood, () => { t.fillStyle = '#6e4a2f'; t.fillRect(0, 0, IN, IN); for (let g = 0; g < 40; g++) { t.fillStyle = `rgba(${R() < 0.5 ? '40,25,15' : '150,110,75'},${rr(0.1, 0.3)})`; t.fillRect(0, R() * IN, IN, rr(0.6, 2)); } speckle(800, 30, 100, 0.15); });
   return cv;
 }
 
@@ -253,8 +269,8 @@ const FRAG = `#ifdef USE_MAP
 {
   float cid = floor(vCell + 0.5);
   vec2 cO = vec2(mod(cid, 4.0) * 256.0 + 16.0, floor(cid / 4.0) * 256.0 + 16.0);
-  vec2 aUv = (cO + fract(vMapUv) * 224.0) / vec2(1024.0, 1280.0);
-  vec2 sc = vec2(224.0 / 1024.0, 224.0 / 1280.0);
+  vec2 aUv = (cO + fract(vMapUv) * 224.0) / vec2(1024.0, 1536.0);
+  vec2 sc = vec2(224.0 / 1024.0, 224.0 / 1536.0);
   vec2 gX = dFdx(vMapUv) * sc, gY = dFdy(vMapUv) * sc;
   float mg = 12.0 / 1024.0, lX = length(gX), lY = length(gY);
   if (lX > mg) gX *= mg / lX;
@@ -262,6 +278,15 @@ const FRAG = `#ifdef USE_MAP
   vec4 sampledDiffuseColor = textureGrad(map, aUv, gX, gY);
   if (sampledDiffuseColor.a < 0.5) discard;
   diffuseColor *= sampledDiffuseColor;
+  // large patches over world x/z on the asphalt and paving cells (not signs, posters or paint): resurfaced darker
+  // stretches, dusty lighter ones, so a long road is not one repeated tile
+  if (cid < 3.5 || cid > 10.5 && cid < 11.5) {
+    vec2 q = vRW.xz * 0.045; vec2 i0 = floor(q), f0 = fract(q); f0 = f0 * f0 * (3.0 - 2.0 * f0);
+    float h00 = fract(sin(dot(i0, vec2(127.1, 311.7))) * 43758.5453), h10 = fract(sin(dot(i0 + vec2(1, 0), vec2(127.1, 311.7))) * 43758.5453);
+    float h01 = fract(sin(dot(i0 + vec2(0, 1), vec2(127.1, 311.7))) * 43758.5453), h11 = fract(sin(dot(i0 + vec2(1, 1), vec2(127.1, 311.7))) * 43758.5453);
+    float n = mix(mix(h00, h10, f0.x), mix(h01, h11, f0.x), f0.y);
+    diffuseColor.rgb *= mix(0.82, 1.14, n);
+  }
 }
 #endif`;
 function makeMaterials(THREE, canvas) {
@@ -269,15 +294,15 @@ function makeMaterials(THREE, canvas) {
   tex.colorSpace = THREE.SRGBColorSpace; tex.flipY = false; tex.anisotropy = 16; // (clamped to the GPU's maximum)
   const patch = sh => {
     sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute vec2 aSurf;\nvarying float vCell;')
-      .replace('#include <project_vertex>', '#include <project_vertex>\nvCell = aSurf.x;\ngl_Position = projectionMatrix * vec4(mvPosition.xyz * (1.0 - aSurf.y * 0.0002), 1.0);');
+      .replace('#include <common>', '#include <common>\nattribute vec2 aSurf;\nvarying float vCell;\nvarying vec3 vRW;')
+      .replace('#include <project_vertex>', '#include <project_vertex>\nvCell = aSurf.x;\nvRW = (modelMatrix * vec4(transformed, 1.0)).xyz;\ngl_Position = projectionMatrix * vec4(mvPosition.xyz * (1.0 - aSurf.y * 0.0002), 1.0);');
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying float vCell;')
+      .replace('#include <common>', '#include <common>\nvarying float vCell;\nvarying vec3 vRW;')
       .replace('#include <map_fragment>', FRAG);
   };
   const mk = off => {
     const m = new THREE.MeshLambertMaterial(Object.assign({ vertexColors: true, map: tex }, off ? { polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 } : {}));
-    m.onBeforeCompile = patch; m.customProgramCacheKey = () => 'dhakaRoadsAtlas2'; ROAD_MATS.push(m); return m;
+    m.onBeforeCompile = patch; m.customProgramCacheKey = () => 'dhakaRoadsAtlas4'; ROAD_MATS.push(m); return m;
   };
   return { flat: mk(true), solid: mk(false), atlas: tex };
 }
@@ -948,6 +973,9 @@ function* build({ THREE, scene, M, createCanvas = () => document.createElement('
   const ensure = n => { if (n <= SCAP) return; SCAP = Math.max(n, SCAP * 2, 256); SX = new Float64Array(SCAP); SZ = new Float64Array(SCAP); SH = new Float64Array(SCAP); SS = new Float64Array(SCAP); MX = new Float64Array(SCAP); MZ = new Float64Array(SCAP); NX = new Float64Array(SCAP); NZ = new Float64Array(SCAP); UX = new Float64Array(SCAP); UZ = new Float64Array(SCAP); OA = new Float64Array(SCAP); OB = new Float64Array(SCAP); };
   ensure(256);
   const segIdx = (R, s) => { let lo = 0, hi = R.n - 2; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (R.s[m] <= s) lo = m; else hi = m - 1; } return lo; };
+  // a deck lower than this has solid sides down to the ground (a ramp's retained approach, as on the Dhaka Elevated
+  // Expressway's ramps); columns start at 4.5 m
+  const RAMP_SOLID = 4.5;
   let SN = 0;
   const pushV = (R, j) => {
     const c = SN++; SX[c] = R.x[j]; SZ[c] = R.z[j]; SH[c] = R.h ? R.h[j] : 0; SS[c] = R.s[j]; MX[c] = R.mx[j]; MZ[c] = R.mz[j];
@@ -982,7 +1010,7 @@ function* build({ THREE, scene, M, createCanvas = () => document.createElement('
     }
     pushAt(R, s1); return SN;
   };
-  const yAt = (i, off, ym) => { const h = SH[i]; return ym === 0 ? h + off : ym === 1 ? (h < 2.5 ? 0 : h + off) : ym === 2 ? Math.max(0.03, h + off) : off; };
+  const yAt = (i, off, ym) => { const h = SH[i]; return ym === 0 ? h + off : ym === 1 ? (h < RAMP_SOLID ? 0 : h + off) : ym === 2 ? Math.max(0.03, h + off) : off; };
   // a band between two left-positive offsets along the current stations; o1 === o2 makes a vertical wall
   // (o1 / o2 may also be per-station arrays: a band whose width varies along the run)
   function strip(cnt, solid, o1, o2, y1, y2, ym1, ym2, face, cell, bias, col, uvm, uvs) {
@@ -1407,10 +1435,57 @@ function* build({ THREE, scene, M, createCanvas = () => document.createElement('
   }
 
   // ---------------------------------------------------------------- ground runs
+  // ---------------------------------------------------------------- Dhanmondi Lake: a wooden boardwalk and its fence
+  // (owner, 2026-12-26) The lakeside walkways are timber boardwalks like park boardwalks everywhere: boards across the
+  // walk on joists, a little off the ground, with a timber railing (posts about every 1.5 m, two rails, ~1 m) on the
+  // water side. A footway counts as lakeside when at least half of it runs within a few metres of the lake's water.
+  const LAKE = (() => {
+    const LX0 = -1380, LX1 = -890, LZ0 = -260, LZ1 = 660, box = (x, z) => x > LX0 && x < LX1 && z > LZ0 && z < LZ1;
+    const polys = (M.water || []).filter(f => { if (f.length <= 40) return false; for (let i = 0; i < f.length; i += 2) if (box(f[i], f[i + 1])) return true; return false; })
+      .map(f => { let a = Infinity, b = -Infinity, c = Infinity, d = -Infinity; for (let i = 0; i < f.length; i += 2) { a = Math.min(a, f[i]); b = Math.max(b, f[i]); c = Math.min(c, f[i + 1]); d = Math.max(d, f[i + 1]); } return { f, a, b, c, d }; });
+    const inW = (x, z) => { for (const p of polys) { if (x < p.a || x > p.b || z < p.c || z > p.d) continue; const f = p.f; let ins = false; for (let i = 0, j = f.length - 2; i < f.length; j = i, i += 2) { const xi = f[i], zi = f[i + 1], xj = f[j], zj = f[j + 1]; if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) ins = !ins; } if (ins) return true; } return false; };
+    return { box, inW, any: polys.length > 0 };
+  })();
+  function lakeSide(R) {
+    if (R._lake !== undefined) return R._lake;
+    R._lake = 0; if (!LAKE.any || R.deck || (R.fl & 16)) return 0;
+    let near = 0, tot = 0, side = 0;
+    for (let s = 0.5; s < R.len; s += 3) {
+      const p = sample(R, s); if (!LAKE.box(p.x, p.z)) continue; tot++;
+      for (const o of [R.w / 2 + 0.8, R.w / 2 + 2.5, R.w / 2 + 5]) {
+        const l = LAKE.inW(p.x + p.uz * o, p.z - p.ux * o), r = LAKE.inW(p.x - p.uz * o, p.z + p.ux * o);
+        if (l !== r) { near++; side += l ? 1 : -1; break; }
+      }
+    }
+    if (tot >= 2 && near >= tot * 0.5) R._lake = side >= 0 ? 1 : -1; // + : the water is on the left (offset +)
+    return R._lake;
+  }
+  const BW_Y = PAVE_H + 0.02, WOOD = lin(0x8a6040), WOOD_D = lin(0x5a3c26);
+  function boardwalk(R) {
+    const w = R.w, hw = w / 2 + 0.15, sg = R._lake, K = footKeep(R);
+    for (const [a, b] of K) {
+      const n = stations(R, a, b); if (n < 2) continue;
+      strip(n, 2, -hw, hw, BW_Y, BW_Y, 0, 0, UP, C.planks, BI.solid, WHITE, 1, 1.2);                 // the boards
+      strip(n, 2, hw, hw, 0, BW_Y, 0, 0, LEFT, C.wood, BI.solid, WOOD_D, 1, 2);                      // edge beams
+      strip(n, 2, -hw, -hw, 0, BW_Y, 0, 0, RIGHT, C.wood, BI.solid, WOOD_D, 1, 2);
+      const ro = sg * (hw - 0.06); // the railing, water side: two rails on posts
+      for (const [y0, y1] of [[0.62, 0.7], [1.08, 1.18]]) { strip(n, 2, ro, ro, BW_Y + y0, BW_Y + y1, 0, 0, LEFT, C.wood, BI.solid, WOOD, 1, 2); strip(n, 2, ro, ro, BW_Y + y0, BW_Y + y1, 0, 0, RIGHT, C.wood, BI.solid, WOOD, 1, 2); }
+      if (LOGIC) for (let i = 0; i < n - 1; i++) { // walk on the boards (pavement height), and the railing stops people
+        const id = PAVB.push(SX[i], SZ[i], SX[i + 1], SZ[i + 1], -hw, hw, -hw, hw); paveG.seg(id, SX[i], SZ[i], SX[i + 1], SZ[i + 1], hw + 1);
+        wallChain = R.chain; addWall(SX[i] + MX[i] * ro, SZ[i] + MZ[i] * ro, SX[i + 1] + MX[i + 1] * ro, SZ[i + 1] + MZ[i + 1] * ro, 0, 0, -MX[i] * sg, -MZ[i] * sg, 0, BW_Y + 1.18, 0.08);
+      }
+      if (GEO) for (let s = a + 0.4; s < b - 0.2; s += 1.5) { // posts
+        const p = sample(R, s), x = p.x + p.uz * ro, z = p.z - p.ux * ro;
+        box(2, x, z, p.ux, p.uz, 0.05, 0.05, 0, BW_Y + 1.24, WOOD_D, C.wood, 1.5);
+      }
+    }
+    PSTAT.boardwalkM = (PSTAT.boardwalkM || 0) + K.reduce((t, [a, b]) => t + b - a, 0);
+  }
   function groundRun(R) {
     runRnd(R);
     const { cls, w, fl } = R, sf = surfOf(cls, fl), foot = cls === 7;
     let n;
+    if (foot && lakeSide(R)) return boardwalk(R);
     if (foot) { // footways: only the stretches off the carriageways that are not sidewalks along a generated pavement
       const K = footKeep(R), inK = s => K.some(([a, b]) => s > a + 0.5 && s < b - 0.5);
       for (const [a, b] of K) { n = stations(R, a, b); strip(n, 0, -w / 2, w / 2, sf.y, sf.y, 0, 0, UP, sf.cell, sf.bias, sf.col, 0, sf.uvs); }
@@ -1424,8 +1499,10 @@ function* build({ THREE, scene, M, createCanvas = () => document.createElement('
     if (R.closed) disc(0, R.x[0], R.z[0], sf.y, w / 2, sf.cell, sf.bias, sf.col, sf.uvs);
     const trims = trimsOf(R);
     const oneway = fl & 1, divided = oneway && cls <= 3 && !(fl & 4) && !(fl & 2);
-    // raised pavements with kerbs, narrowed or stopped where another carriageway is in the way
-    if (cls <= 5 && !(fl & 32) && w >= 3) {
+    // raised pavements with kerbs, narrowed or stopped where another carriageway is in the way. Main roads only (cls <= 4):
+    // residential lanes have none, their buildings front the lane (the owner's layout; tools/trim_buildings.mjs keeps
+    // buildings off these pavements)
+    if (cls <= 4 && !(fl & 32) && w >= 3) {
       // (open at junctions, kerb-free where a footway zebra meets the pavement, none round a hairpin)
       const cuts = trims.map(t => ({ s: t.s, r: t.ow > 0 ? t.ow + 1.5 : 0 })).concat(xingS(R).map(s => ({ s, r: 1.5 })));
       for (let k = 1; k < R.n - 1; k++) if (R.ux[k - 1] * R.ux[k] + R.uz[k - 1] * R.uz[k] < -0.7) cuts.push({ s: R.s[k], r: w / 2 + PAVE_W + 0.5 }); // a way doubling back: its band would fold
@@ -1470,13 +1547,21 @@ function* build({ THREE, scene, M, createCanvas = () => document.createElement('
     const cmed = !oneway && w >= 12 && cls <= 5;
     if (divided || cmed) {
       const oc = divided ? -(w / 2 + MED_W / 2) : 0, h2 = MED_W / 2, rail = cls <= 2;
-      const K0 = keep(R.len, trims.map(t => ({ s: t.s, r: t.ow <= 0 ? 0 : t.major ? zebraD(t.ow) + 3 : t.ow + 2 })), 3);
+      const mcuts = trims.map(t => ({ s: t.s, r: t.ow <= 0 ? 0 : t.major ? zebraD(t.ow) + 3 : t.ow + 2 }));
+      // and round a sharp bend (over 60 degrees): the mitred offset there swings the median right across the road
+      for (let k = 1; k < R.n - 1; k++) if (R.ux[k - 1] * R.ux[k] + R.uz[k - 1] * R.uz[k] < 0.5) mcuts.push({ s: R.s[k], r: w / 2 + MED_W + 2 });
+      const K0 = keep(R.len, mcuts, 3);
       // a side median stops where another road's carriageway takes its place
       let K = R._mc;
       if (!K) {
         const pf = divided ? paveProfiles(R, K0, [-1], true)[0] : null; K = R._mc = [];
         for (const [a0, b0] of K0) for (const iv of pf ? cutBy(pf, a0, b0, MED_W + 0.1, 3) : [[a0, b0]]) { K.push(iv); if (pf) PSTAT.medianCutM -= iv[1] - iv[0]; }
         if (pf) for (const [a0, b0] of K0) PSTAT.medianCutM += b0 - a0;
+        // ... and wherever the median line runs inside another carriageway (overlapping parallel ways: paveProfiles' par
+        // mode ignores those, so without this the median stood in the middle of the other road's lanes)
+        const cuts = [];
+        for (const [a0, b0] of K) for (let s0 = a0; s0 <= b0; s0 += 0.75) { const p = sample(R, s0); if (cwSeg(p.x + p.uz * oc, p.z - p.ux * oc, R.chain, divided ? -0.3 : -1e9, -0.3) >= 0) cuts.push({ s: s0, r: 1.0 }); } // (a side median inside even its own road: a way narrower than its run)
+        if (cuts.length) { const K2 = []; for (const [a0, b0] of K) for (const [a1, b1] of keep(R.len, cuts, 3)) { const a = Math.max(a0, a1), b = Math.min(b0, b1); if (b - a >= 3) K2.push([a, b]); } K = R._mc = K2; PSTAT.medianInsideCut = (PSTAT.medianInsideCut || 0) + cuts.length * 0.75; }
       }
       for (const [a, b] of K) {
         n = stations(R, a, b);
@@ -1585,6 +1670,18 @@ function* build({ THREE, scene, M, createCanvas = () => document.createElement('
     const hw = R.w / 2 + 0.6, hi = hw - PARA_T, n0 = stations(R, 0, R.len);
     strip(n0, 0, -hw, hw, DECK_Y, DECK_Y, 0, 0, UP, C.major, BI.major, WHITE, 0, 9);
     strip(n0, 1, -hw, hw, DECK_Y - DECK_T, DECK_Y - DECK_T, 2, 2, DOWN, C.under, BI.solid, CONC, 0, 6);
+    // precast I-girders under the slab (Dhaka Elevated Expressway, flyovers): webs and bottom flanges, about every 2 m
+    if (GEO) {
+      const ng = Math.max(2, Math.round(hw * 2 / 2.1)), yT = DECK_Y - DECK_T, yB = yT - 0.95;
+      for (let g = 0; g < ng; g++) {
+        const o = -hw + 0.7 + (hw * 2 - 1.4) * g / (ng - 1);
+        strip(n0, 1, o - 0.12, o - 0.12, yB + 0.18, yT, 2, 2, RIGHT, C.under, BI.solid, CONC, 1, 3);
+        strip(n0, 1, o + 0.12, o + 0.12, yB + 0.18, yT, 2, 2, LEFT, C.under, BI.solid, CONC, 1, 3);
+        strip(n0, 1, o - 0.32, o - 0.32, yB, yB + 0.18, 2, 2, RIGHT, C.under, BI.solid, CONC, 1, 3);
+        strip(n0, 1, o + 0.32, o + 0.32, yB, yB + 0.18, 2, 2, LEFT, C.under, BI.solid, CONC, 1, 3);
+        strip(n0, 1, o - 0.32, o + 0.32, yB, yB, 2, 2, DOWN, C.under, BI.solid, CONC, 0, 3);
+      }
+    }
     const trims = trimsOf(R); wallChain = R.chain;
     for (const sg of [1, -1]) {
       // parapet only where the deck really ends: cut at deck junctions and wherever another deck at this height
@@ -1595,6 +1692,8 @@ function* build({ THREE, scene, M, createCanvas = () => document.createElement('
         for (let s = 0; s <= R.len; s += 1) {
           const p = sample(R, s), o = sg * (hw + 0.3);
           if (deckCover(p.x + p.uz * o, p.z - p.ux * o, p.h, 1.0, R.chain)) cuts.push({ s, r: 1.2 });
+          // (ramps keep their edge walls all the way down, also where they lie beside a ground road: without them a ramp read
+          // as a dark hump rising out of the road, owner 2026-12-26)
         }
         par[sg > 0 ? 0 : 1] = keep(R.len, cuts, 1);
       }
@@ -1618,10 +1717,18 @@ function* build({ THREE, scene, M, createCanvas = () => document.createElement('
     for (const [s, dir, k] of [[0, -1, 0], [R.len, 1, R.n - 1]]) {
       const h = R.h[k]; if (h < 0.5) continue;
       const c = clusterAt(R.x[k], R.z[k], h); if (c) continue;
-      const p = sample(R, s), lx = p.uz, lz = -p.ux, yb = h < 2.5 ? 0 : h + DECK_Y - DECK_T;
+      const p = sample(R, s), lx = p.uz, lz = -p.ux, yb = h < RAMP_SOLID ? 0 : h + DECK_Y - DECK_T;
       poly(1, [p.x - lx * hw, yb, p.z - lz * hw, p.x + lx * hw, yb, p.z + lz * hw, p.x + lx * hw, h + DECK_Y + PARA_H, p.z + lz * hw, p.x - lx * hw, h + DECK_Y + PARA_H, p.z - lz * hw], p.ux * dir, 0, p.uz * dir, CONC, C.concrete, 0, 2, 3);
     }
     if (GEO) markings(R, trims, DECK_Y + 0.03);
+    if (GEO && R.cls === 0) for (let s = 8, k = 0; s < R.len - 4; s += 30, k++) { // lamp posts on the parapet, alternate sides
+      if (R._clip && (s < R._clip[0] || s > R._clip[1])) continue;
+      const p = sample(R, s); if (p.h < 3) continue; const sg = k % 2 ? 1 : -1, lx = p.uz * sg, lz = -p.ux * sg, o = hw - PARA_T / 2;
+      const bx = p.x + lx * o, bz = p.z + lz * o, y0 = p.h + DECK_Y + PARA_H, y1 = y0 + 4.2;
+      box(1, bx, bz, p.ux, p.uz, 0.07, 0.07, y0, y1, STEEL, C.steel, 2);
+      box(1, bx - lx * 0.7, bz - lz * 0.7, lx, lz, 0.75, 0.05, y1 - 0.08, y1, STEEL, C.steel, 2);
+      box(1, bx - lx * 1.35, bz - lz * 1.35, lx, lz, 0.22, 0.1, y1 - 0.16, y1 - 0.02, WHITE, C.plain, 2);
+    }
     // pillars every ~30 m; the expressway pairs its two carriageways on one T-headed column in between
     const cls0 = R.cls === 0;
     for (let s = 15; s < R.len - 4; s += 30) {
@@ -1655,10 +1762,13 @@ function* build({ THREE, scene, M, createCanvas = () => document.createElement('
       if (sx) h = Math.min(h, sample(R, s + sx).h); // on a ramp the shifted column must stop under the deck there
       const under = h + DECK_Y - DECK_T;
       if (!twin) {
-        const head = 2.2, colTop = under - head;
-        prism(1, px, pz, 0.95, 0, colTop, 8, CONC, C.concrete);
+        // the Dhaka Elevated Expressway's single-column pier: a square column under a wide rectangular crossbeam whose lower
+        // edges are chamfered (it carries the precast girders of both carriageways)
+        const beamD = 1.5, colTop = under - beamD;
+        box(1, px, pz, ux, uz, 0.8, 0.7, 0, colTop + 0.3, CONC, C.concrete, 3, true);
+        box(1, px, pz, ux, uz, 0.85, span, colTop + 0.55, under, CONC, C.concrete, 3, false);
         const pts = [];
-        for (const [y, b, a] of [[colTop, 0.95, 0.95], [under, span, 1.1]]) for (const [sa, sb] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) pts.push(px + ux * a * sa + ex * b * sb, y, pz + uz * a * sa + ez * b * sb);
+        for (const [y, b, a] of [[colTop, span - 0.9, 0.85], [colTop + 0.55, span, 0.85]]) for (const [sa, sb] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) pts.push(px + ux * a * sa + ex * b * sb, y, pz + uz * a * sa + ez * b * sb);
         hexa(1, pts, CONC, C.concrete, 3, false);
         for (const sg of [1, -1]) { // posters pasted on the column, facing the carriageways
           const fx = px + ex * 0.92 * sg, fz = pz + ez * 0.92 * sg, cell = rnd() < 0.5 ? C.posterA : C.posterB, y0 = 1.6, y1 = 3.2, a = 0.55;
@@ -1721,7 +1831,13 @@ function* build({ THREE, scene, M, createCanvas = () => document.createElement('
         strip(n, 2, hw * sg, hw * sg, 0.05, TRUSS_H, 0, 0, LEFT, C.truss, BI.solid, WHITE, 1, 3);
         strip(n, 2, hw * sg, hw * sg, 0.05, TRUSS_H, 0, 0, RIGHT, C.truss, BI.solid, WHITE, 1, 3);
       }
-      for (let i = 0; i < n - 1; i++) for (const sg of [1, -1]) addWall(SX[i] + MX[i] * hw * sg, SZ[i] + MZ[i] * hw * sg, SX[i + 1] + MX[i + 1] * hw * sg, SZ[i + 1] + MZ[i + 1] * hw * sg, SH[i], SH[i + 1], -NX[i] * sg, -NZ[i] * sg, -FB_T, TRUSS_H, 0.1);
+      for (let i = 0; i < n - 1; i++) for (const sg of [1, -1]) {
+        const ax = SX[i] + MX[i] * hw * sg, az = SZ[i] + MZ[i] * hw * sg, bx = SX[i + 1] + MX[i + 1] * hw * sg, bz = SZ[i + 1] + MZ[i + 1] * hw * sg;
+        // a stair foot that comes down on a carriageway (the half-size city made some reach into the road): no side wall
+        // where it is lower than 2.5 m over another ground carriageway, so it does not stand across the traffic
+        if (Math.min(SH[i], SH[i + 1]) < 2.5 && cwSeg((ax + bx) / 2, (az + bz) / 2, R.chain, -1e9, -0.3) >= 0) { PSTAT.fbWallCut = (PSTAT.fbWallCut || 0) + 1; continue; }
+        addWall(ax, az, bx, bz, SH[i], SH[i + 1], -NX[i] * sg, -NZ[i] * sg, -FB_T, TRUSS_H, 0.1);
+      }
     }
   }
   function stairs(R, k, hw) {
@@ -1743,6 +1859,129 @@ function* build({ THREE, scene, M, createCanvas = () => document.createElement('
 
   // ---------------------------------------------------------------- build everything
   // junction fills: a disc of the widest road's surface wherever different chains share a vertex
+  // ---------------------------------------------------------------- rounded junction corners (the owner's layout)
+  // Where two main-road arms with pavements meet at a ground junction, the pavements used to stop square at the cut
+  // distance (stepped corners). Each such corner now gets a curved pavement (a quadratic Bezier from one pavement's end
+  // to the other's, tangent to both kerb lines, through their meeting point as control point), its kerb and outer faces,
+  // and the asphalt between the kerb curve and the two kerb lines, so the road corner is rounded as well.
+  // filletGeom(c) is worked out once per cluster; the start-up pass records the pavement bands (PAVB: heightAt, physics),
+  // the tile builds draw them (fillets()).
+  const paved = i => CLS[i] <= 4 && !(FL[i] & 32) && W[i] >= 3 && !PH[i];
+  function armWalk(i, j, d, dist) { // point at distance dist from vertex j of way i walking towards j + d, with the direction there
+    const P = PX[i], n = P.length / 2; let k = j, left = dist;
+    while (k + d >= 0 && k + d < n) {
+      const ax = P[2 * k], az = P[2 * k + 1], bx = P[2 * (k + d)], bz = P[2 * (k + d) + 1], l = Math.hypot(bx - ax, bz - az);
+      if (l > 1e-6 && left <= l) { const ux = (bx - ax) / l, uz = (bz - az) / l; return { x: ax + ux * left, z: az + uz * left, ux, uz }; }
+      left -= l; k += d;
+    }
+    return null;
+  }
+  const FIL_N = 7;
+  function filletGeom(c) {
+    if (c._fil !== undefined) return c._fil;
+    c._fil = null; if (c.h >= 0.3) return null;
+    const arms = [];
+    for (const e of c.ents) {
+      const P = PX[e.i], n = P.length / 2;
+      for (let d = -1; d <= 1; d += 2) {
+        const j2 = e.j + d; if (j2 < 0 || j2 >= n) continue;
+        const ux0 = P[2 * j2] - c.x, uz0 = P[2 * j2 + 1] - c.z, l = Math.hypot(ux0, uz0); if (l < 1e-6) continue;
+        const a = Math.atan2(uz0, ux0); if (arms.some(q => Math.abs(Math.atan2(Math.sin(q.a - a), Math.cos(q.a - a))) < 0.03)) continue;
+        arms.push({ i: e.i, j: e.j, d, a, ux: ux0 / l, uz: uz0 / l });
+      }
+    }
+    if (arms.length < 2) return null;
+    arms.sort((p, q) => p.a - q.a);
+    const out = [];
+    for (let k = 0; k < arms.length; k++) {
+      const A = arms[k], B = arms[(k + 1) % arms.length];
+      let gap = B.a - A.a; if (gap <= 0) gap += Math.PI * 2;
+      // both arms paved: the pavement curves from one to the other; one a lane without pavement: it curves round the
+      // corner and tapers to nothing along the lane's kerb
+      const pa = paved(A.i), pb = paved(B.i), lane = i => CLS[i] <= 6 && W[i] >= 3 && !PH[i];
+      if (gap > 2.8 || gap < 0.35 || !(pa || pb) || !(pa || lane(A.i)) || !(pb || lane(B.i)) || A.i === B.i && arms.length < 3) continue;
+      // a divided one-way carriageway has its pavement on its left (+) side only (groundRun's sides)
+      const side = (R, v) => { const fwd = R.d > 0 ? 1 : -1, Lx = v.uz * fwd, Lz = -v.ux * fwd; return { Lx, Lz }; };
+      const corner = (R, pv, toward) => { // kerb point, outer point and direction at the pavement end of arm R on the corner side
+        let ow = 0; for (const r of c.roads) if (chainOf[r] !== chainOf[R.i] && CLS[r] !== 7 && W[r] / 2 > ow) ow = W[r] / 2;
+        const pw = pv ? PAVE_W : 0; // (an unpaved lane: the taper ends on its kerb, just past the crossing road's pavement)
+        const p = armWalk(R.i, R.j, R.d, ow + (pv ? 1.5 : PAVE_W + 0.5)); if (!p) return null;
+        let nx = -p.uz, nz = p.ux; if (nx * toward.x + nz * toward.z < 0) { nx = -nx; nz = -nz; }
+        const div = (FL[R.i] & 1) && CLS[R.i] <= 3 && !(FL[R.i] & 4) && !(FL[R.i] & 2);
+        if (pv && div) { const L = side(R, p); if (nx * L.Lx + nz * L.Lz < 0) return null; }
+        const hw = W[R.i] / 2;
+        return { kx: p.x + nx * hw, kz: p.z + nz * hw, ox: p.x + nx * (hw + pw), oz: p.z + nz * (hw + pw), ux: p.ux, uz: p.uz };
+      };
+      const ea = corner(A, pa, { x: B.ux - A.ux * (A.ux * B.ux + A.uz * B.uz), z: B.uz - A.uz * (A.ux * B.ux + A.uz * B.uz) });
+      const eb = corner(B, pb, { x: A.ux - B.ux * (A.ux * B.ux + A.uz * B.uz), z: A.uz - B.uz * (A.ux * B.ux + A.uz * B.uz) });
+      if (!ea || !eb) continue;
+      // the kerb lines' (and the outer edges') meeting points: control points of the curves; both must lie back towards the junction
+      const meet = (px, pz, ux, uz, qx, qz, vx, vz) => { const den = ux * vz - uz * vx; if (Math.abs(den) < 1e-4) return null; const al = ((qx - px) * vz - (qz - pz) * vx) / den, be = ((qx - px) * uz - (qz - pz) * ux) / den; return { x: px + ux * al, z: pz + uz * al, al, be }; };
+      const K = meet(ea.kx, ea.kz, ea.ux, ea.uz, eb.kx, eb.kz, eb.ux, eb.uz), O = meet(ea.ox, ea.oz, ea.ux, ea.uz, eb.ox, eb.oz, eb.ux, eb.uz);
+      if (!K || !O || K.al > -0.2 || K.be > -0.2 || K.al < -14 || K.be < -14 || O.al > 0.05 || O.be > 0.05) continue;
+      const bez = (a, b, q, t) => { const u = 1 - t; return [u * u * a[0] + 2 * u * t * q[0] + t * t * b[0], u * u * a[1] + 2 * u * t * q[1] + t * t * b[1]]; };
+      const kc = [], oc = [];
+      for (let q = 0; q <= FIL_N; q++) { const t = q / FIL_N; kc.push(bez([ea.kx, ea.kz], [eb.kx, eb.kz], [K.x, K.z], t)); oc.push(bez([ea.ox, ea.oz], [eb.ox, eb.oz], [O.x, O.z], t)); }
+      // guard: no point of either curve may lie inside a carriageway of the roads at this junction (a road that bends near
+      // the junction can swing a curve onto the asphalt); such a corner keeps its square pavement ends
+      const onCw = (x, z) => {
+        if (cwSeg(x, z, -1, -0.3, -0.3) >= 0) return true; // any ground carriageway, the junction's or a neighbour's
+        for (const r of c.roads) {
+          if (CLS[r] > 6 || PH[r]) continue; const P = PX[r], hw = W[r] / 2 - 0.3;
+          for (let q = 0; q + 3 < P.length; q += 2) {
+            const ax = P[q], az = P[q + 1], dx = P[q + 2] - ax, dz = P[q + 3] - az, l2 = dx * dx + dz * dz; if (l2 < 1e-9) continue;
+            if (Math.min(Math.abs(ax - c.x) + Math.abs(az - c.z), Math.abs(ax + dx - c.x) + Math.abs(az + dz - c.z)) > 60) continue;
+            let t = ((x - ax) * dx + (z - az) * dz) / l2; t = t < 0 ? 0 : t > 1 ? 1 : t;
+            if (Math.hypot(ax + dx * t - x, az + dz * t - z) < hw) return true;
+          }
+        }
+        return false;
+      };
+      let bad = false;
+      for (let q = 0; q < FIL_N && !bad; q++) for (const f of [0.15, 0.5, 0.85]) for (const g of [0.3, 0.7, 1]) { // across each piece of the band
+        const kx = kc[q][0] + (kc[q + 1][0] - kc[q][0]) * f, kz = kc[q][1] + (kc[q + 1][1] - kc[q][1]) * f;
+        const ox = oc[q][0] + (oc[q + 1][0] - oc[q][0]) * f, oz = oc[q][1] + (oc[q + 1][1] - oc[q][1]) * f;
+        if (onCw(kx + (ox - kx) * g, kz + (oz - kz) * g)) { bad = true; break; }
+      }
+      if (bad) { PSTAT.filletRefused = (PSTAT.filletRefused || 0) + 1; continue; }
+      const wi = W[A.i] >= W[B.i] ? A.i : B.i, painted = pa && pb && CLS[A.i] <= 3 && CLS[B.i] <= 3;
+      out.push({ kc, oc, apex: [K.x, K.z], road: wi, painted });
+    }
+    return (c._fil = out.length ? out : null);
+  }
+  function filletRecords(list) { // start-up pass: pavement bands for heightAt and physics (before paveG.freeze)
+    for (const c of list) {
+      const F = filletGeom(c); if (!F) continue;
+      for (const f of F) for (let q = 0; q < FIL_N; q++) {
+        const [ax, az] = f.kc[q], [bx, bz] = f.kc[q + 1], dx = bx - ax, dz = bz - az, l = Math.hypot(dx, dz); if (l < 1e-3) continue;
+        const off = ([x, z]) => ((x - ax) * dz - (z - az) * dx) / l; // left-positive, as heightAt
+        const oa = off(f.oc[q]), ob = off(f.oc[q + 1]);
+        const id = PAVB.push(ax, az, bx, bz, Math.min(0, oa), Math.max(0, oa), Math.min(0, ob), Math.max(0, ob));
+        paveG.seg(id, ax, az, bx, bz, PAVE_W + 1);
+        PSTAT.filletM = (PSTAT.filletM || 0) + l;
+      }
+    }
+  }
+  function fillets(list) { // geometry (per tile)
+    if (!GEO) return;
+    for (const c of list) {
+      const F = filletGeom(c); if (!F) continue;
+      for (const f of F) {
+        const sf = surfOf(CLS[f.road], FL[f.road]), kcell = f.painted ? C.kerb : C.concrete, kcol = f.painted ? WHITE : KERB_COL;
+        const [px, pz] = f.apex;
+        for (let q = 0; q < FIL_N; q++) {
+          const [k0x, k0z] = f.kc[q], [k1x, k1z] = f.kc[q + 1], [o0x, o0z] = f.oc[q], [o1x, o1z] = f.oc[q + 1];
+          // asphalt between the kerb lines and the kerb curve
+          poly(0, [px, sf.y, pz, k0x, sf.y, k0z, k1x, sf.y, k1z], 0, 1, 0, sf.col, sf.cell, sf.bias, 0, sf.uvs);
+          // pavement top, kerb face (towards the road, i.e. the apex), outer face
+          poly(2, [k0x, PAVE_TOP, k0z, k1x, PAVE_TOP, k1z, o1x, PAVE_TOP, o1z, o0x, PAVE_TOP, o0z], 0, 1, 0, PAVE_COL, C.paving, BI.solid, 0, 2.4);
+          const mx = (k0x + k1x) / 2, mz = (k0z + k1z) / 2, nox = (o0x + o1x) / 2 - mx, noz = (o0z + o1z) / 2 - mz;
+          poly(2, [k0x, 0, k0z, k1x, 0, k1z, k1x, PAVE_TOP, k1z, k0x, PAVE_TOP, k0z], -nox, 0, -noz, kcol, kcell, BI.solid, 2, 2);
+          poly(2, [o0x, 0, o0z, o1x, 0, o1z, o1x, PAVE_TOP, o1z, o0x, PAVE_TOP, o0z], nox, 0, noz, PAVE_SIDE, C.concrete, BI.solid, 2, 2);
+        }
+      }
+    }
+  }
   function discs(list) {
     for (const c of list) {
       let ch0 = -1, multi = false; for (const r of c.roads) { if (ch0 < 0) ch0 = chainOf[r]; else if (chainOf[r] !== ch0) { multi = true; break; } } if (!multi) continue;
@@ -1770,10 +2009,11 @@ function* build({ THREE, scene, M, createCanvas = () => document.createElement('
   for (const R of runs) { if (R.deck) deckRun(R); else groundRun(R); if (++cnt % 400 === 0) yield; }
   yield;
   mark('runs');
+  filletRecords(clusters); // (rounded junction corners: their pavement bands)
   barG.freeze(); paveG.freeze(); bumpG.freeze(); BARB.trim(); PAVB.trim(); BUMPB.trim();
   if (lazy) { for (const R of runs) underive(R); for (const R of railRuns) underive(R); poolTmp = null; }
   const BA = BARB.a, PA = PAVB.a, BU = BUMPB.a, NBAR = BARB.n;
-  if (!lazy) { discs(clusters); crossings(clusters); footZebras(XZ.map((c, k) => k)); for (const R of railRuns) rail(R); }
+  if (!lazy) { discs(clusters); fillets(clusters); crossings(clusters); footZebras(XZ.map((c, k) => k)); for (const R of railRuns) rail(R); }
   mark('discs+crossings+rail');
   GEO = true; LOGIC = false;
 
@@ -1834,7 +2074,7 @@ function* build({ THREE, scene, M, createCanvas = () => document.createElement('
       if (R.deck) deckRun(R); else groundRun(R);
       R._clip = null; underive(R); TF = -1; yield; set();
     }
-    discs(e.clusters); crossings(e.clusters); footZebras(e.xings); for (const R of e.rails) { derive(R); rail(R); underive(R); }
+    discs(e.clusters); fillets(e.clusters); crossings(e.clusters); footZebras(e.xings); for (const R of e.rails) { derive(R); rail(R); underive(R); }
     TF = -1; const t = tileMap.get(e.key); tileMap.delete(e.key);
     return t ? finishTile(t) : null;
   }
@@ -1916,6 +2156,9 @@ function* build({ THREE, scene, M, createCanvas = () => document.createElement('
     }
     return hit;
   }
+  // cwAt: is (x, z) at least inset inside a ground carriageway of a road other than road i (roads.debug.roads index)?
+  // (physics.js: low ramp and stair-foot decks that overlap a ground road)
+  const cwAt = (x, z, i = -1, inset = 0.3) => cwSeg(x, z, i >= 0 ? chainOf[i] : -1, i >= 0 ? -1e9 : -inset, -inset) >= 0;
   // nearestRoad: road under (x, z) or within 4 m of its edge; prefers the road whose surface height matches y
   function nearestRoad(x, z, y = 0) {
     const c = segG.cell(x, z); if (c < 0) return null;
@@ -1974,7 +2217,7 @@ function* build({ THREE, scene, M, createCanvas = () => document.createElement('
   if (clashes.before) clashes.before.pillar = pillarMoved; clashes.after.pillar = pierce;
   mark('meshes+pillarcheck'); const T1 = globalThis.performance ? performance.now() : Date.now();
   return {
-    tiles, setVisibleAround, heightAt, collide, nearestRoad, junctions,
+    tiles, setVisibleAround, heightAt, collide, nearestRoad, cwAt, junctions,
     lazyStats: () => ({ built: builtCount, live: tiles.length, pending: work ? 1 : 0, buildMs: Math.round(buildMs), meshes, triangles: tris }),
     materials: mats,
     stats: { phases, clashes, buildMs: Math.round(T1 - T0), tiles: tiles.length, meshes, triangles: tris, vertices: verts, runs: runs.length, chains: chains.length, clusters: clusters.length, junctions: junctions.length, majorJunctions: junctions.filter(j => j.major).length, pillars: pillars.length, bumps: BUMPB.n, barriers: NBAR, get pedestrian() { const o = {}; for (const k in PSTAT) o[k] = Math.round(PSTAT[k]); return o; } },

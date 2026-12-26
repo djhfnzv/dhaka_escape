@@ -625,14 +625,23 @@ export async function createMetroAsync({ THREE, scene, M, roads, insideBuilding 
   const COLS = []; // { x, z, r, bot, top }
   const addCol = (x, z, r, bot, top) => COLS.push({ x, z, r, bot, top });
   const colsAlong = []; // s positions of line supports, for the span report
-  const SHIFTS = [0, 2, -2, 4, -4, 6, -6, 8, -8, 10, -10], LATS = [0, 1.2, -1.2];
+  const SHIFTS = [0, 2, -2, 4, -4, 6, -6, 8, -8, 10, -10], LATS = [0, 1.2, -1.2, 2.4, -2.4, 3.4, -3.4]; // (sideways up to 3.4 m: still under the 4.75 m deck, and off the road lanes more often)
   // first a spot off the carriageways; with relax, one on a carriageway (never on a deck or in a building)
   function findSpot(s, rad, maxShift, extra, relax) {
-    for (const strict of relax ? [true, false] : [true]) for (const sh of SHIFTS) {
+    for (const sh of SHIFTS) {
       if (Math.abs(sh) > maxShift) continue; const ss = s + sh; if (ss < 6 || ss > Ltot - 6) continue; if (extra && !extra(ss)) continue;
-      const ry = ryAt(ss); for (const lo of (strict ? LATS : [0])) { const [x, z] = xz(ss, lo); if (columnSpot(x, z, rad, ry, strict)) { if (!strict) stats.columnsOnCarriageway++; return { s: ss, o: lo, x, z }; } }
+      const ry = ryAt(ss); for (const lo of LATS) { const [x, z] = xz(ss, lo); if (columnSpot(x, z, rad, ry, true)) return { s: ss, o: lo, x, z }; }
     }
-    return null;
+    if (!relax) return null;
+    // no clean spot: the one standing least deep in a carriageway (at the road's edge rather than mid-lane)
+    const depth = (x, z) => { if (!R.cwAt) return 0; for (const d of [3, 2, 1.5, 1, 0.5, 0, -rad]) if (R.cwAt(x, z, -1, d)) return d + rad; return 0; };
+    let best = null;
+    for (const sh of SHIFTS) {
+      if (Math.abs(sh) > maxShift) continue; const ss = s + sh; if (ss < 6 || ss > Ltot - 6) continue; if (extra && !extra(ss)) continue;
+      const ry = ryAt(ss); for (const lo of LATS) { const [x, z] = xz(ss, lo); if (!columnSpot(x, z, rad, ry, false)) continue; const d = depth(x, z) + Math.abs(sh) * 0.02; if (!best || d < best.d) best = { d, s: ss, o: lo, x, z }; }
+    }
+    if (best) stats.columnsOnCarriageway++;
+    return best;
   }
   // street stairs: pick the lateral offset (and, if the default spot is not clean, the landing position and whether
   // the flight descends away from or towards the station centre) that lands the stair on a pavement

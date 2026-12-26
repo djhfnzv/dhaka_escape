@@ -13,7 +13,7 @@ const TAU = Math.PI * 2;
 export const PT = { SIGNAL: 0, BOOTH: 1, SHELTER: 2, SPEED: 3, NORICK: 4, ONEWAY: 5, BOARD: 6, BARRIER: 7, BANNER: 8, TEA: 9, CART: 10, CONE: 11, WBAR: 12, MANHOLE: 13, GRATE: 14 };
 export const PT_NAMES = ['signal pole', 'police booth', 'bus shelter', 'speed sign', 'no-rickshaw sign', 'one-way sign', 'direction board', 'barrier panel', 'banner', 'tea stall', 'fruit cart', 'cone', 'water barrier', 'manhole', 'drain grate'];
 const VIEW_R = [330, 330, 300, 240, 240, 240, 230, 200, 250, 200, 200, 200, 200, 110, 110]; // draw radius per type
-const PROMPT_R = 2.5, COOLDOWN = 300, CYCLE = 30, GREEN = 12, AMBER = 3, MAX_DRIFT = 12, DECAL_Y = 0.185;
+const PROMPT_R = 2.5, COOLDOWN = 300, CYCLE = 30, GREEN = 12, AMBER = 3, MAX_DRIFT = 12, DECAL_Y = 0.064; // just over the road paint (roads.js Y.paint)
 
 // ---------------------------------------------------------------- seeded RNG (mulberry32)
 function rng(seed) {
@@ -700,7 +700,7 @@ function drawBoard(g, X, Y, W, H, lines, nm) {
 }
 
 // ================================================================ runtime: pools, animation, collision, interaction
-export function createStreetProps({ THREE, scene, M, insideBuilding, createCanvas = () => document.createElement('canvas') }) {
+export function createStreetProps({ THREE, scene, M, insideBuilding, heightAt = () => 0, createCanvas = () => document.createElement('canvas') }) {
   const D = buildStreetPropData(M, insideBuilding), P = D.P;
 
   // ---- textures: one static atlas (signs, ads, banners, decals) and one slot atlas for direction boards
@@ -852,41 +852,45 @@ export function createStreetProps({ THREE, scene, M, insideBuilding, createCanva
       a[o + j] = vx * cp + (-kz * vy) * sp + kx * kd; a[o + j + 1] = vy * cp + (kz * vx - kx * vz) * sp; a[o + j + 2] = vz * cp + (kx * vy) * sp + kz * kd; a[o + j + 3] = 0;
     };
     col(c, 0, -s, 0); col(0, 1, 0, 4); col(s, 0, c, 8);
-    a[o + 12] = ux[k]; a[o + 13] = sp * (U.kind[k] ? 0.23 : 0.17); a[o + 14] = uz[k]; a[o + 15] = 1;
+    a[o + 12] = ux[k]; a[o + 13] = gy(ux[k], uz[k]) + sp * (U.kind[k] ? 0.23 : 0.17); a[o + 14] = uz[k]; a[o + 15] = 1; // on the ground where it now stands
     im.instanceMatrix.needsUpdate = true;
   }
 
   // ---- pool refill around the player
+  // the ground under each prop (0 on the road, 0.2 on a pavement: roads.js heightAt), worked out once per prop
+  const pBY = new Float32Array(P.n).fill(-1);
+  const gy = (x, z) => Math.max(0, Math.min(1, heightAt(x, z, 0)));
+  const by = i => (pBY[i] >= 0 ? pBY[i] : (pBY[i] = gy(P.x[i], P.z[i])));
   function emit(i, t) {
-    const x = P.x[i], z = P.z[i], th = P.th[i], c = Math.cos(th), s = Math.sin(th);
+    const x = P.x[i], z = P.z[i], th = P.th[i], c = Math.cos(th), s = Math.sin(th), y = by(i);
     switch (t) {
-      case PT.SIGNAL: if (nSig < CAP.signal) { wm(pSig, nSig, x, 0, z, c, s, 1, 1, 1); for (let r = 0; r < 3; r++) wm(pLamp[r], nSig, x, 0, z, c, s, 1, 1, 1); sigProp[nSig] = i; sigState[nSig] = -1; nSig++; } break;
-      case PT.BOOTH: if (nBooth < CAP.booth) { wm(pBooth, nBooth++, x, 0, z, c, s, 1, 1, 1); quad(x + 0.62 * s, 2.12, z + 0.62 * c, c, s, 1.16, 0.31, UV.booth); } break;
+      case PT.SIGNAL: if (nSig < CAP.signal) { wm(pSig, nSig, x, y, z, c, s, 1, 1, 1); for (let r = 0; r < 3; r++) wm(pLamp[r], nSig, x, y, z, c, s, 1, 1, 1); sigProp[nSig] = i; sigState[nSig] = -1; nSig++; } break;
+      case PT.BOOTH: if (nBooth < CAP.booth) { wm(pBooth, nBooth++, x, y, z, c, s, 1, 1, 1); quad(x + 0.62 * s, y + 2.12, z + 0.62 * c, c, s, 1.16, 0.31, UV.booth); } break;
       case PT.SHELTER: if (nShel < CAP.shelter && nQuad + 3 <= CAP.quad) {
-        wm(pShel, nShel++, x, 0, z, c, s, 1, 1, 1);
-        quad(x - 0.68 * s, 1.33, z - 0.68 * c, c, s, 3.7, 1.64, AD_UV[P.v[i]]);
+        wm(pShel, nShel++, x, y, z, c, s, 1, 1, 1);
+        quad(x - 0.68 * s, y + 1.33, z - 0.68 * c, c, s, 3.7, 1.64, AD_UV[P.v[i]]);
         const sx = x + 2.65 * c + 0.45 * s, sz = z - 2.65 * s + 0.45 * c, c2 = Math.cos(th + Math.PI / 2), s2 = Math.sin(th + Math.PI / 2);
-        quad(sx + 0.045 * c, 2.42, sz - 0.045 * s, c2, s2, 0.62, 0.46, UV.bus); quad(sx - 0.045 * c, 2.42, sz + 0.045 * s, -c2, -s2, 0.62, 0.46, UV.bus);
+        quad(sx + 0.045 * c, y + 2.42, sz - 0.045 * s, c2, s2, 0.62, 0.46, UV.bus); quad(sx - 0.045 * c, y + 2.42, sz + 0.045 * s, -c2, -s2, 0.62, 0.46, UV.bus);
       } break;
-      case PT.SPEED: if (nRod < CAP.rod && nQuad < CAP.quad) { rodV(x, z, 0, 2.45, 0.035, STEEL); quad(x + 0.05 * s, 2.15, z + 0.05 * c, c, s, 0.62, 0.62, UV.speed); } break;
-      case PT.NORICK: if (nRod < CAP.rod && nQuad < CAP.quad) { rodV(x, z, 0, 2.5, 0.035, STEEL); quad(x + 0.05 * s, 1.98, z + 0.05 * c, c, s, 0.58, 0.9, UV.norick); } break;
-      case PT.ONEWAY: if (nRod < CAP.rod && nQuad < CAP.quad) { rodV(x, z, 0, 2.6, 0.035, STEEL); quad(x + 0.05 * s, 2.35, z + 0.05 * c, c, s, 0.9, 0.3, UV.oneway); } break;
+      case PT.SPEED: if (nRod < CAP.rod && nQuad < CAP.quad) { rodV(x, z, y, 2.45, 0.035, STEEL); quad(x + 0.05 * s, y + 2.15, z + 0.05 * c, c, s, 0.62, 0.62, UV.speed); } break;
+      case PT.NORICK: if (nRod < CAP.rod && nQuad < CAP.quad) { rodV(x, z, y, 2.5, 0.035, STEEL); quad(x + 0.05 * s, y + 1.98, z + 0.05 * c, c, s, 0.58, 0.9, UV.norick); } break;
+      case PT.ONEWAY: if (nRod < CAP.rod && nQuad < CAP.quad) { rodV(x, z, y, 2.6, 0.035, STEEL); quad(x + 0.05 * s, y + 2.35, z + 0.05 * c, c, s, 0.9, 0.3, UV.oneway); } break;
       case PT.BOARD: if (nBW < BCAP) boardWant[nBW++] = i; break;
-      case PT.BARRIER: if (nBar < CAP.barrier) { wm(pBar, nBar++, x, 0, z, c, s, 1, 1, 1); quad(x + 0.018 * s, 0.55, z + 0.018 * c, c, s, 1.86, 0.6, BAR_UV[P.v[i]]); } break;
+      case PT.BARRIER: if (nBar < CAP.barrier) { wm(pBar, nBar++, x, y, z, c, s, 1, 1, 1); quad(x + 0.018 * s, y + 0.55, z + 0.018 * c, c, s, 1.86, 0.6, BAR_UV[P.v[i]]); } break;
       case PT.BANNER: if (nRod + 3 <= CAP.rod && nQuad + 2 <= CAP.quad) {
         const o = P.a[i], bw = P.b[i], ax = x + o * c, az = z - o * s, bx = x - o * c, bz = z + o * s;
-        const v = P.v[i]; if (v & 8) rodV(ax, az, 0, 6, 0.05, BAMBOO); if (v & 16) rodV(bx, bz, 0, 6, 0.05, BAMBOO); rodH(ax, az, bx, bz, 5.48, 0.012, ROPE);
+        const v = P.v[i]; if (v & 8) { const ya = gy(ax, az); rodV(ax, az, ya, 6 - ya, 0.05, BAMBOO); } if (v & 16) { const yb = gy(bx, bz); rodV(bx, bz, yb, 6 - yb, 0.05, BAMBOO); } // each pole on its own ground, tops level rodH(ax, az, bx, bz, 5.48, 0.012, ROPE);
         const uv = BAN_UV[v & 7]; quad(x + 0.01 * s, 5.0, z + 0.01 * c, c, s, bw, 0.9, uv); quad(x - 0.01 * s, 5.0, z - 0.01 * c, -c, -s, bw, 0.9, uv);
       } break;
-      case PT.TEA: if (nTea < CAP.tea) { wm(pTea, nTea++, x, 0, z, c, s, 1, 1, 1); quad(x + 0.96 * s, 1.98, z + 0.96 * c, c, s, 0.9, 0.29, UV.tea); } break;
-      case PT.CART: if (nCart < CAP.cart) wm(pCart, nCart++, x, 0, z, c, s, 1, 1, 1); break;
+      case PT.TEA: if (nTea < CAP.tea) { wm(pTea, nTea++, x, y, z, c, s, 1, 1, 1); quad(x + 0.96 * s, y + 1.98, z + 0.96 * c, c, s, 0.9, 0.29, UV.tea); } break;
+      case PT.CART: if (nCart < CAP.cart) wm(pCart, nCart++, x, y, z, c, s, 1, 1, 1); break;
       case PT.CONE: case PT.WBAR: {
         const k = P.ref[i], heavy = U.kind[k];
         if (heavy ? nWbar >= CAP.wbar : nCone >= CAP.cone) break;
         uslot[k] = heavy ? nWbar++ : nCone++; pooledU[nPooledU++] = k; writePush(k); break;
       }
       case PT.MANHOLE: case PT.GRATE: if (nDecal < CAP.decal) {
-        const m = t === PT.MANHOLE; wm(pDecal, nDecal, x, DECAL_Y, z, c, s, m ? 0.75 : 0.9, 1, m ? 0.75 : 0.4);
+        const m = t === PT.MANHOLE; wm(pDecal, nDecal, x, DECAL_Y + y, z, c, s, m ? 0.75 : 0.9, 1, m ? 0.75 : 0.4);
         const a = pDecal.geometry.attributes.aUV.array, uv = m ? UV.manhole : UV.grate; a.set(uv, nDecal * 4); nDecal++;
       } break;
     }
@@ -899,10 +903,10 @@ export function createStreetProps({ THREE, scene, M, insideBuilding, createCanva
     for (let q = 0; q < nBW; q++) {
       const i = boardWant[q], b = P.ref[i];
       if (bSlot[b] < 0) { let s = 0; while (slotBoard[s] >= 0) s++; slotBoard[s] = b; bSlot[b] = s; drawSlot(s, b); drawn = true; }
-      const x = P.x[i], z = P.z[i], th = P.th[i], c = Math.cos(th), s = Math.sin(th);
-      wm(pBoard, q, x + 0.05 * s, 2.95, z + 0.05 * c, c, s, 2.4, 1.2, 1);
+      const x = P.x[i], z = P.z[i], th = P.th[i], c = Math.cos(th), s = Math.sin(th), y = by(i);
+      wm(pBoard, q, x + 0.05 * s, y + 2.95, z + 0.05 * c, c, s, 2.4, 1.2, 1);
       for (let k = 0; k < 4; k++) aUV[q * 4 + k] = boardUV[bSlot[b] * 4 + k];
-      rodV(x + 0.9 * c, z - 0.9 * s, 0, 3.55, 0.04, STEEL); rodV(x - 0.9 * c, z + 0.9 * s, 0, 3.55, 0.04, STEEL);
+      rodV(x + 0.9 * c, z - 0.9 * s, y, 3.55, 0.04, STEEL); rodV(x - 0.9 * c, z + 0.9 * s, y, 3.55, 0.04, STEEL);
     }
     if (drawn) boardTex.needsUpdate = true;
   }

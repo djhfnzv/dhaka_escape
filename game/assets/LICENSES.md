@@ -34,10 +34,10 @@ Nature models were recoloured to natural greens and browns.
 
 | Game asset | Source model | Kit page | Licence |
 |---|---|---|---|
-| nature/palm.glb | tree_palmDetailedTall | https://kenney.nl/assets/nature-kit | CC0 |
-| nature/tree_rain.glb | tree_plateau | https://kenney.nl/assets/nature-kit | CC0 |
-| nature/tree_mango.glb | tree_oak | https://kenney.nl/assets/nature-kit | CC0 |
-| nature/tree_banyan.glb | tree_detailed | https://kenney.nl/assets/nature-kit | CC0 |
+| ~~nature/palm.glb~~ (replaced 2026-12-26 by an original model, see below) | tree_palmDetailedTall | https://kenney.nl/assets/nature-kit | CC0 |
+| ~~nature/tree_rain.glb~~ (replaced 2026-12-26 by an original model, see below) | tree_plateau | https://kenney.nl/assets/nature-kit | CC0 |
+| ~~nature/tree_mango.glb~~ (replaced 2026-12-26 by an original model, see below) | tree_oak | https://kenney.nl/assets/nature-kit | CC0 |
+| ~~nature/tree_banyan.glb~~ (replaced 2026-12-26 by an original model, see below) | tree_detailed | https://kenney.nl/assets/nature-kit | CC0 |
 | nature/bush.glb | tree_fat | https://kenney.nl/assets/nature-kit | CC0 |
 | nature/plant.glb | plant_bushDetailed | https://kenney.nl/assets/nature-kit | CC0 |
 | props/bench.glb | detail-bench | https://kenney.nl/assets/retro-urban-kit | CC0 |
@@ -116,6 +116,31 @@ licensed under Creative Commons Attribution 4.0 (https://creativecommons.org/lic
 271k to about 11k triangles, wheels, bolts and decorative leaves removed (the game draws its own wheels), textures baked
 into vertex colours, split into body (recoloured per vehicle), trim, glass and lamps, scaled to 1.8 m
 (tools/blender/convert_cng.py).
+
+## Rigged models, trees, the sedan and the dog (made for this project, 2026-12-26)
+
+Original models made for this project from code by the scripts in tools/blender/ (`_rigkit.py`, `make_trees.py`,
+`make_tree_textures.py`, `make_vehicles_rigged.py`, `make_sedan.py`, `make_animals.py`, `make_props_rigged.py`),
+textures included. No third-party assets. Details: docs/integration/rigged_models.md.
+
+- nature/tree_rain.glb, tree_mango.glb, tree_banyan.glb, palm.glb (these replace the Kenney trees listed above),
+  tree_neem.glb, tree_krishnachura.glb, palm_royal.glb
+- characters/dog.glb
+- vehicles/sedan.glb, vehicles/sedan_cabin.glb (an original compact four-door; these replace the free3d.com sedan)
+- rigged/trees/*, rigged/animals/*, rigged/props/*, and in rigged/vehicles/: sedan_rig, rickshaw_rig, bus_rig,
+  leguna_rig, motorcycle_rig, vangari_rig
+- rigged/vehicles/cng_rig.glb: from "CNG" by asrafullislamsiam, CC BY 4.0, credited under "CNG auto-rickshaw" above.
+  Changes: skeleton, new front fork, wheels, handlebar and cage doors.
+
+## People (characters/player.glb, ayesha.glb, mufti.glb, rahim.glb and their _low versions)
+
+Made by the project owner for this game (2026-12-26): the player character, Ayesha Apa, the Mufti and Rahim Chacha.
+The skeleton uses Mixamo's bone names. The source files were named nishi_character / rahim_chacha.
+
+## Buildings (buildings/buildings.glb, buildings/buildings_far.glb)
+
+The 31 Dhaka building models (detailed and far versions, textures included) were made by the project owner for this
+game (2026-12-26, models/dhaka_buildings.zip), packed into two files by tools/pack_buildings.py.
 
 ## Story sounds (sounds/story/)
 

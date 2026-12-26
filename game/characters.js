@@ -4,6 +4,7 @@
 // materials Coat CoatPatch Nose Eye, in-place clips Idle Walk Trot Run Bark Lie Sniff, facing +Z).
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
+import { retargetClips } from './retarget.js';
 
 let THREE = null, assets = null;
 const ONE_SHOT = new Set(['Swing', 'Death', 'Attack']);
@@ -15,11 +16,52 @@ export async function loadCharacterAssets(three, base = 'assets/characters/') {
   const dogP = loader.loadAsync(base + 'dog.glb').catch(e => { console.warn('dog.glb unavailable, strays use placeholder boxes', e); return null; });
   // Nishi variants (tools/blender/make_nishi_variants.py): each optional; a missing one falls back to nishi.glb, tinted
   const nvP = Promise.all(NISHI_VARIANTS.map(v => loader.loadAsync(base + 'nishi_' + v + '.glb').catch(e => { console.warn('nishi_' + v + '.glb unavailable, using nishi.glb', e); return null; })));
-  const [m, f, nishi, dog, nv] = await Promise.all([...['human_m.glb', 'human_f.glb', 'nishi.glb'].map(n => loader.loadAsync(base + n)), dogP, nvP]);
-  assets = { m, f, nishi, dog, nv: Object.fromEntries(NISHI_VARIANTS.map((v, i) => [v, nv[i]])) };
+  // the owner's people (each optional: a missing one falls back to the dressed human_m / human_f)
+  const pplP = Promise.all(Object.entries(PEOPLE).map(([k, P]) => loader.loadAsync(base + P.file).then(g => [k, g]).catch(e => { console.warn(P.file + ' unavailable, using the dressed rig', e); return [k, null]; })));
+  const [m, f, nishi, dog, nv, ppl] = await Promise.all([...['human_m.glb', 'human_f.glb', 'nishi.glb'].map(n => loader.loadAsync(base + n)), dogP, nvP, pplP]);
+  assets = { m, f, nishi, dog, nv: Object.fromEntries(NISHI_VARIANTS.map((v, i) => [v, nv[i]])), people: Object.fromEntries(ppl.filter(x => x[1])), rt: {} };
   return assets;
 }
 export const charactersReady = () => !!assets;
+export const hasPerson = kind => !!assets?.people?.[kind];
+
+// ---------------------------------------------------------------------------------------------- the owner's people
+// Made by the project owner (2026-12-26): the player character and three of the cast, each with its own textures and a
+// Mixamo-named skeleton with five clips of its own (Idle Walk Run Sneak Wave). The game's other clips (Sit, Pedal,
+// EnterCar, StirTea, Swing, Death, ...) are retargeted onto it from the game rig (retarget.js). The player is seen up
+// close, so it uses the full model; the cast use the _low ones. look.model picks one: makeCharacter({ model: 'rahim' }).
+export const PEOPLE = {
+  player: { file: 'player.glb', rig: 'm' }, rahim: { file: 'rahim_low.glb', rig: 'm' },
+  mufti: { file: 'mufti_low.glb', rig: 'm' }, ayesha: { file: 'ayesha_low.glb', rig: 'f' },
+};
+const OWN_CLIPS = ['Idle', 'Sneak', 'Wave']; // the model's own clips kept over the retargeted ones (its own Walk and Run have no recorded speed)
+function personClips(kind) {
+  if (assets.rt[kind]) return assets.rt[kind];
+  const g = assets.people[kind], src = PEOPLE[kind].rig === 'f' ? assets.f : assets.m;
+  const t0 = performance.now(), R = retargetClips(THREE, src.scene, src.animations, g.scene, undefined, { skip: OWN_CLIPS });
+  const own = g.animations.filter(c => OWN_CLIPS.includes(c.name));
+  const speeds = {}; for (const [k, v] of Object.entries(src.scene.userData?.clips || {})) if (Array.isArray(v.speed)) speeds[k] = v.speed.map(x => x * R.ratio);
+  console.log(`[people] ${kind}: ${R.clips.length} clips retargeted in ${Math.round(performance.now() - t0)} ms`);
+  return (assets.rt[kind] = { clips: [...R.clips, ...own], fix: R.fix, speeds });
+}
+function makePersonModel(kind) {
+  const g = assets.people[kind], P = personClips(kind), root = SkeletonUtils.clone(g.scene), mats = new Map();
+  let hand = null, spine = null, chest = null;
+  root.traverse(o => {
+    if (o.isBone && o.name === 'mixamorigRightHand') hand = o;
+    if (o.isBone && o.name === 'mixamorigSpine') spine = o;
+    if (o.isBone && o.name === 'mixamorigSpine2') chest = o;
+    if (!o.isMesh) return;
+    o.castShadow = true; o.receiveShadow = true; o.frustumCulled = false;
+    const list = Array.isArray(o.material) ? o.material : [o.material];
+    const cloned = list.map(m => { if (!mats.has(m.name)) mats.set(m.name, m.clone()); return mats.get(m.name); });
+    o.material = Array.isArray(o.material) ? cloned : cloned[0];
+  });
+  // a socket in the right hand that holds things as the game rig's Hand.R does (the cricket bat)
+  let handR = null;
+  if (hand) { handR = new THREE.Object3D(); handR.name = 'HandRSocket'; handR.quaternion.copy(P.fix('mixamorigRightHand')); hand.add(handR); }
+  return wrapAnimated(root, P.clips, { handR, mats, spine, chest, speeds: P.speeds, person: kind });
+}
 export const dogReady = () => !!assets?.dog;
 
 // ---------------------------------------------------------------------------------------------- outfit options
@@ -87,6 +129,7 @@ const MESH_NAMES = new Set(['LungiShort', 'Body', 'Head', 'Head_1', 'HairShort',
 // A dressed, animated person. look: { female, skin, shirt, lower, lowerType, hat, hair, cap, beard, beardColor, top,
 // sleeves, vest } (see resolveLook)
 export function makeCharacter(look) {
+  if (look?.model && assets.people?.[look.model]) return makePersonModel(look.model);
   look = resolveLook(look);
   const src = look.female ? assets.f : assets.m;
   const root = SkeletonUtils.clone(src.scene);

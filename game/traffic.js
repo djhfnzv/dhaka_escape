@@ -8,11 +8,11 @@
 //   tr.update(dt, { px, pz, camYaw (atan2 of the direction behind the camera: x = sin, z = cos), active, night })   tr.freeze()   tr.clear()   tr.count
 
 const MAX = 26, SPAWN_MIN = 80, SPAWN_MAX = 170, DESPAWN = 230;
-const MIX = [['sedan', 0.46], ['cng', 0.28], ['rick', 0.14], ['bus', 0.12]];
-const CAP = { sedan: 16, cng: 12, rick: 8, bus: 6 };
-const SPEED = { sedan: 10, cng: 7.5, rick: 3.6, bus: 7 }; // m/s cruising: Dhaka at rush hour
-const MINW = { sedan: 6, cng: 5, rick: 4, bus: 8 };
-const COLS = { sedan: [0xf2f2ef, 0xe8e4da, 0xb9bdc3, 0x17191c, 0x6b7076, 0x5c1621, 0x223f72], cng: [0x2f8a3e, 0x3a9a48, 0x2b7a36], rick: [0xe8317a, 0x19a7a0, 0xf6b93b, 0x2f6fd6, 0xd93a2b], bus: [0xb8322a, 0x2a5aa8, 0x2f8a55, 0xd9a21b, 0x7a2e8c] };
+const MIX = [['sedan', 0.42], ['cng', 0.26], ['rick', 0.14], ['bus', 0.11], ['leguna', 0.07]]; // (a type whose model is missing is skipped; no motorcycles: an empty saddle would show)
+const CAP = { sedan: 16, cng: 12, rick: 8, bus: 6, moto: 8, leguna: 4 };
+const SPEED = { sedan: 10, cng: 7.5, rick: 3.6, bus: 7, moto: 10, leguna: 7 }; // m/s cruising: Dhaka at rush hour
+const MINW = { sedan: 6, cng: 5, rick: 4, bus: 8, moto: 4, leguna: 6 };
+const COLS = { sedan: [0xf2f2ef, 0xe8e4da, 0xb9bdc3, 0x17191c, 0x6b7076, 0x5c1621, 0x223f72], cng: [0x2f8a3e, 0x3a9a48, 0x2b7a36], rick: [0xe8317a, 0x19a7a0, 0xf6b93b, 0x2f6fd6, 0xd93a2b], bus: [0xb8322a, 0x2a5aa8, 0x2f8a55, 0xd9a21b, 0x7a2e8c] , moto: [0x17191c, 0xc0392b, 0x2a5aa8, 0xb9bdc3], leguna: [0x2f6fd6, 0xd93a2b, 0x2f8f3a, 0xe0e0d8] };
 
 export function createTraffic(o) {
   const { THREE, scene, NG, M, MOD, VT } = o;
@@ -41,7 +41,7 @@ export function createTraffic(o) {
     return width(s) >= MINW[t] && (t !== 'bus' || NG.segCls[s] <= 4);
   };
   const okDir = (s, fwd) => fwd || !oneway(s);
-  const pickType = () => { let r = Math.random(); for (const [k, w] of MIX) if ((r -= w) <= 0) return k; return 'sedan'; };
+  const pickType = () => { let r = Math.random(); for (const [k, w] of MIX) if ((r -= w) <= 0) return pools[k] ? k : 'sedan'; return 'sedan'; };
   const typeCount = k => cars.reduce((n, c) => n + (c.t === k), 0);
 
   function place(c) { // where the car is: on its segment, at its distance, in its lane (left of the way it drives)

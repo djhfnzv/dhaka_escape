@@ -78,9 +78,25 @@ The processed world `game/world/` is included. It holds `manifest.json`, `base.j
 python tools/fetch_full.py          # all of Dhaka in small cells; resumable, retries busy servers
 python tools/build_world.py         # about a minute; writes game/world/ atomically
 python -I tools/scale_world.py      # the game's city is half size on the ground: x and z x 0.5, heights unchanged
+node tools/trim_buildings.mjs       # cut building outlines back off the roads and main-road footpaths (--dry to only report)
+node game/dev/audit_world.mjs       # structural audit: docs/audit/WORLD_AUDIT.md (+ the in-game `audit` overlay data)
+node tools/make_skip_list.mjs       # buildings still on a road that can't be trimmed -> game/world/skip_buildings.json
+node game/dev/audit_world.mjs       # again, with the skip list
 python tools/check_world.py         # validates every tile
 python tools/check_sizes.py         # GitHub/Vercel size limits
 ```
+
+The buildings the game shows are the owner's models in rows along the main and residential roads, not the OSM footprints:
+
+```
+python -I tools/pack_buildings.py models/dhaka_buildings.zip game/assets/buildings   # 31 models -> buildings.glb + buildings_far.glb
+node --max-old-space-size=3072 tools/roadside_buildings.mjs                          # rows along the roads -> game/world/rb/ (about 50 s)
+```
+
+`roadsidebuildings.js` draws them (one BatchedMesh per material and level of detail); the streamed `rb` tiles give
+collision and building queries. Open the game with `?buildings=osm` for the old OSM footprints, or `?buildings=none`.
+
+After a world rebuild, bump the `WV` stamp in `game/main.js` so browsers and Vercel don't serve cached tiles.
 
 The public Overpass server is shared and often busy. `fetch_full.py` splits cells that keep failing, alternates between two mirrors, and skips cells it already has, so you can stop it and run it again. The older single-area pipeline (`fetch_map.py`, `build_map.py`, `game/dhaka.json`) is kept for the dev viewers.
 

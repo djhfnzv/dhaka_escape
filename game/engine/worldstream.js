@@ -22,6 +22,7 @@ export function createWorldStream(opts) {
   const radius = opts.radius ?? 900, dropRadius = Math.max(opts.dropRadius ?? 1150, radius + 50);
   const maxWorkers = opts.maxWorkers ?? 4, uploadsPerFrame = opts.uploadsPerFrame ?? 2, maxFetches = opts.maxFetches ?? 6;
   const skipBuilding = opts.skipBuilding || null, variants = opts.variants !== false;
+  const drawMeshes = opts.meshes !== false; // false: decode, collide and answer queries, but build no geometry (another module draws the buildings)
   const readyRadius = opts.readyRadius ?? 400;
   let mats = { wall: [...opts.materials.wall], shop: opts.materials.shop, roof: opts.materials.roof, ad: opts.materials.ad };
   const TS = manifest.tileSize || 500, [HX, HZ] = manifest.half;
@@ -121,7 +122,7 @@ export function createWorldStream(opts) {
     e.state = 'working'; e.job = id; e.worker = w; w.busy = id;
     jobs.set(id, { e, kind: 'tile' });
     const buf = e.buf; e.buf = null;
-    send(w, { type: 'tile', id, buf, variants, phase: skipBuilding ? 'collide' : 'all' }, [buf]);
+    send(w, { type: 'tile', id, buf, variants, phase: skipBuilding || !drawMeshes ? 'collide' : 'all' }, [buf]);
   }
   function handleReply(w, m) {
     const j = jobs.get(m.id);
@@ -150,6 +151,7 @@ export function createWorldStream(opts) {
       addToGrid(e, m.grid, all, mask);
       push(S.mainMs, performance.now() - t0);
       if (m.groups) { jobs.delete(m.id); w.busy = 0; queueUpload(e, m.groups, m.roofTris); }
+      else if (!drawMeshes) { jobs.delete(m.id); w.busy = 0; send(w, { type: 'drop', id: m.id }); finishTile(e); }
       else { e.state = 'meshing'; send(w, { type: 'mesh', id: m.id, mask }, mask ? [mask.buffer] : []); }
       pump(); return;
     }

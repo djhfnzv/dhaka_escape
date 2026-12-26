@@ -25,7 +25,12 @@ import { createTraffic } from './traffic.js';
 import { createHeadTrack } from './headtrack.js';
 import { LINES, VOICES } from './survivor_lines.js';
 import { ROAD_MATS, createRoadsAsync } from './roads.js';
+import { createAuditOverlay } from './auditoverlay.js';
+import { createRoadBuildingSkip, createSkipList } from './buildingskip.js';
 import { createMetroAsync } from './metro.js';
+import { windify, windTime, windPower, loadRig, makeRig, rigStatic } from './rigged.js';
+import { createRigProps } from './rigprops.js';
+import { createRoadsideBuildings } from './roadsidebuildings.js';
 import { createStreetProps } from './streetprops.js';
 import { createWorldStream } from './engine/worldstream.js';
 import { createFuelStations } from './fuelstations.js';
@@ -91,12 +96,24 @@ async function loadMap(url) {
   const buf = new Uint8Array(got); let o = 0; for (const c of chunks) { buf.set(c, o); o += c.length; }
   return JSON.parse(new TextDecoder().decode(buf));
 }
-let M, MAN;
+let M, MAN, SKIPLIST = null;
+// Buildings (the owner's choice, 2026-12-26): rows of the owner's building models along the main and residential roads
+// (world/rb, tools/roadside_buildings.mjs; drawn by roadsidebuildings.js). ?buildings=osm brings back the old OSM
+// footprints (world/b), ?buildings=none leaves the map without buildings.
+const BMODE = (q => q === 'osm' || q === '1' ? 'osm' : q === 'none' || q === '0' ? 'none' : 'roadside')(new URLSearchParams(location.search).get('buildings'));
+let MANB = null; // the manifest of the streamed building tiles (world/b or world/rb)
 try {
-  // ?v: world/ is cached for an hour; a new build of the world (the half-size city) must not mix with an old cached one
-  const WV = 'v=half2', r = await fetch(WORLD + 'manifest.json?' + WV); if (!r.ok) throw new Error('world/manifest.json missing (' + r.status + ')');
+  // ?v: world/ is cached for an hour; a new build of the world (half-size city, then tools/trim_buildings.mjs) must not mix with an old cached one
+  const WV = 'v=trim1', r = await fetch(WORLD + 'manifest.json?' + WV); if (!r.ok) throw new Error('world/manifest.json missing (' + r.status + ')');
   MAN = await r.json(); if (MAN.buildings && !MAN.buildings.includes('?')) MAN.buildings += '?' + WV;
   M = await loadMap(WORLD + (MAN.base || 'base.json') + '?' + WV);
+  // the reviewed list of buildings left out (kiosks and sheds standing in a road: tools/make_skip_list.mjs); optional
+  try { const r2 = await fetch(WORLD + 'skip_buildings.json?' + WV); if (r2.ok) SKIPLIST = await r2.json(); } catch { /* none */ }
+  MANB = MAN;
+  if (BMODE === 'roadside') {
+    const r3 = await fetch(WORLD + 'rb/manifest.json?' + WV + '&t=' + Date.now()); if (!r3.ok) throw new Error('world/rb/manifest.json missing (' + r3.status + ')');
+    MANB = await r3.json(); MANB.buildings += '?g=' + encodeURIComponent(MANB.generated || WV); // a new placement must not mix with cached tiles
+  }
 } catch (e) { $('progt').textContent = t('Could not load the map: {e}', { e: e.message }); throw e; }
 const [HX, HZ] = M.half;
 // Lalbagh Fort's garden paths are mapped as service roads: inside its walls (landmarks.js) they are footpaths, not asphalt
@@ -144,20 +161,21 @@ for (let i = 0; i < M.roads.length; i++) { const r = M.roads[i], info = M.roadIn
   }
   console.log('[load] Dhanmondi Lake: raised', n, 'bridges and island paths');
 })();
-const BUILDING_COUNT = MAN.tiles.reduce((s, tl) => s + tl[2], 0); // for the ready text
+const BUILDING_COUNT = BMODE === 'none' ? 0 : MANB.tiles.reduce((s, tl) => s + tl[2], 0); // for the ready text
 // roads at ground level (no flyover decks, ramps or tunnels): where cars park, lamps stand and people spawn
 const GROUND_ROADS = M.roads.filter((r, i) => !(M.roadH && M.roadH[i]) && !((M.roadInfo && M.roadInfo[i] ? M.roadInfo[i][1] : 0) & 10));
 try { await Promise.all([document.fonts.load('700 30px "Hind Siliguri"'), document.fonts.load('800 30px "Baloo Da 2"')]); await document.fonts.ready; } catch { /* fonts optional */ }
 
 // ================================================================ renderer, sky, lights
 // MSAA multiplies the pixel work; only high quality pays for it (it can't change without a reload).
-const renderer = new THREE.WebGLRenderer({ canvas: $('c'), antialias: START_GFX === 2, powerPreference: 'high-performance' });
+const renderer = new THREE.WebGLRenderer({ canvas: $('c'), antialias: START_GFX >= 1, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
 renderer.setSize(innerWidth, innerHeight);
 renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.12;
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.0; // (with the stronger sun: pale pavements and dust no longer burn out)
 const scene = new THREE.Scene();
 scene.fog = new THREE.Fog(0xb8c4c4, 60, 650);
+const auditOv = createAuditOverlay({ THREE, scene });
 const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.25, VR + 250);
 camera.rotation.order = 'YXZ'; scene.add(camera);
 
@@ -200,6 +218,7 @@ function pbrSet(name, repeat) {
   return { map: load('color', true), normalMap: load('normal'), roughnessMap: load('rough') };
 }
 const pbrMetal = (name, repeat) => ({ ...pbrSet(name, repeat), metalnessMap: (() => { const t = texLoader.load(`assets/textures/${name}/metal.jpg`); t.wrapS = t.wrapT = THREE.RepeatWrapping; return t; })(), metalness: 1 });
+const sunDir = new THREE.Vector3(), sunR = new THREE.Vector3(), sunU = new THREE.Vector3(), UPV = new THREE.Vector3(0, 1, 0);
 const sun = new THREE.DirectionalLight(0xfff1dc, 2.4);
 sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
 Object.assign(sun.shadow.camera, { left: -90, right: 90, top: 90, bottom: -90, near: 1, far: 500 });
@@ -275,6 +294,23 @@ let world = null;
 const insideBuilding = (x, z) => world !== null && world.insideBuilding(x, z);
 const collide = (p, r) => { if (world) world.collide(p, r); };
 
+// ---- large-scale colour variation for ground materials (no extra textures): two octaves of value noise over world
+// x/z blend three tints (A, B, C) into the texture's colour, so a repeated tile no longer reads as one carpet; `s`
+// metres is the size of the big patches. Works on Lambert and Standard materials.
+function macroTint(mat, A, B, C, s, key) {
+  const a = new THREE.Color(A), b = new THREE.Color(B), c = new THREE.Color(C);
+  mat.onBeforeCompile = sh => {
+    sh.uniforms.mtA = { value: a }; sh.uniforms.mtB = { value: b }; sh.uniforms.mtC = { value: c }; sh.uniforms.mtS = { value: 1 / s };
+    sh.vertexShader = 'varying vec3 vMtW;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n\tvMtW = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+    sh.fragmentShader = 'varying vec3 vMtW;\nuniform vec3 mtA; uniform vec3 mtB; uniform vec3 mtC; uniform float mtS;\n' +
+      'float mtH(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }\n' +
+      'float mtN(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(mtH(i), mtH(i + vec2(1, 0)), f.x), mix(mtH(i + vec2(0, 1)), mtH(i + vec2(1, 1)), f.x), f.y); }\n' +
+      sh.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\n\t{ vec2 q = vMtW.xz * mtS; float n1 = mtN(q), n2 = mtN(q * 4.3 + 17.0), n = n1 * 0.7 + n2 * 0.3;\n\t  vec3 t = mix(mtA, mtB, smoothstep(0.25, 0.75, n)); t = mix(t, mtC, smoothstep(0.62, 0.9, mtN(q * 1.7 + 41.0)) * 0.85);\n\t  diffuseColor.rgb *= t; }');
+  };
+  mat.customProgramCacheKey = () => 'macroTint:' + key;
+  return mat;
+}
+
 // ================================================================ ground and flat layers (tiled)
 await stage('Laying roads and lakes…', 38);
 {
@@ -282,7 +318,7 @@ await stage('Laying roads and lakes…', 38);
   groundTex.repeat.set(W / 30, H / 30);
   const dirt = pbrSet('dirt', W / 12); // bare packed earth between buildings and roads
   for (const t of [dirt.map, dirt.normalMap, dirt.roughnessMap]) t.repeat.set(W / 12, H / 12);
-  const ground = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: 0xd8cbb0, ...dirt, roughness: 1, metalness: 0 })); ground.receiveShadow = true; scene.add(ground);
+  const ground = new THREE.Mesh(g, macroTint(new THREE.MeshStandardMaterial({ color: 0xb4a991, ...dirt, roughness: 1, metalness: 0 }), 0xe2d8c6, 0x9a938a, 0x8e9466, 34, 'ground')); ground.receiveShadow = true; scene.add(ground); // dusty earth, grey packed patches, olive weedy ones
 }
 const FT = 600, flatTiles = new Map();
 function layerAt(x, z, name) {
@@ -292,11 +328,11 @@ function layerAt(x, z, name) {
 }
 const texMat = (map, n) => new THREE.MeshLambertMaterial({ vertexColors: true, map, polygonOffset: true, polygonOffsetFactor: -n, polygonOffsetUnits: -n });
 const LMAT = {
-  green: new THREE.MeshStandardMaterial({ vertexColors: true, ...pbrSet('grass'), roughness: 1, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }), side: texMat(pavingTex, 2), road: texMat(asphaltTex, 3), foot: texMat(pavingTex, 4), paint: layerMat(5), rail: layerMat(3),
+  green: macroTint(new THREE.MeshStandardMaterial({ vertexColors: true, ...pbrSet('grass'), roughness: 1, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }), 0x9fc26a, 0x5f8a3a, 0xc9b878, 18, 'grass'), /* lush, darker, and dry yellowed patches */ side: texMat(pavingTex, 2), road: texMat(asphaltTex, 3), foot: texMat(pavingTex, 4), paint: layerMat(5), rail: layerMat(3),
   water: new THREE.MeshPhongMaterial({ vertexColors: true, shininess: 90, specular: 0x88aacc, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
 };
 const LUV = { green: 5, side: 2.4, road: 9, foot: 2.4 }; // metres per texture repeat
-const LY = { green: 0.04, water: 0.08, side: 0.1, road: 0.12, rail: 0.14, foot: 0.16, paint: 0.18 };
+const LY = { green: 0.008, water: 0.012, side: 0.1, road: 0.12, rail: 0.14, foot: 0.16, paint: 0.18 }; // green and water under the roads (roads.js Y: 0.02 and up)
 function fillPoly(f, name, hex) {
   const ring = ringOf(f), rgb = rgbOf(hex), L = layerAt(ring[0][0], ring[0][1], name);
   const tris = THREE.ShapeUtils.triangulateShape(ring.map(p => new THREE.Vector2(p[0], p[1])), []);
@@ -319,34 +355,46 @@ const groundAt = (x, z, y = 0) => Math.max(roads.heightAt (x, z, y), metro.heigh
 await stage(pick('Raising the city around you…', 'আপনার চারপাশের শহর গড়ে উঠছে…'), 45);
 const CELL = 25; // loot lookup grid cell (m)
 function windowTextures(style) {
-  const S = 256, a = document.createElement('canvas'), e = document.createElement('canvas');
-  a.width = e.width = a.height = e.height = S;
-  const g = a.getContext('2d'), h = e.getContext('2d'), c = S / 4;
-  g.fillStyle = '#fff'; g.fillRect(0, 0, S, S); h.fillStyle = '#000'; h.fillRect(0, 0, S, S);
+  // the wall atlas: 4 x 4 bays of weathered plaster; windows are glass that reflects the sky (a gradient with a sheen,
+  // not a black hole), in frames, some with curtains; r is the roughness map drawn alongside (glass glossy, plaster matte)
+  const S = 256, a = document.createElement('canvas'), e = document.createElement('canvas'), r = document.createElement('canvas');
+  a.width = e.width = r.width = a.height = e.height = r.height = S;
+  const g = a.getContext('2d'), h = e.getContext('2d'), rg = r.getContext('2d'), c = S / 4;
+  g.fillStyle = '#fff'; g.fillRect(0, 0, S, S); h.fillStyle = '#000'; h.fillRect(0, 0, S, S); rg.fillStyle = '#f0f0f0'; rg.fillRect(0, 0, S, S);
   speckle(g, S, 2500, 200, 255, 0.3); // weathered plaster
+  for (let i = 0; i < 18; i++) { const x = Math.random() * S, y = Math.random() * S; const gr = g.createLinearGradient(x, y, x, y + 40 + Math.random() * 50); gr.addColorStop(0, 'rgba(110,100,85,.16)'); gr.addColorStop(1, 'rgba(110,100,85,0)'); g.fillStyle = gr; g.fillRect(x - 2, y, 4 + Math.random() * 6, 90); } // rain streaks
+  const glass = (X, Y, w, hh) => {
+    const gr = g.createLinearGradient(X, Y, X + w * 0.3, Y + hh); const top = Math.random() < 0.5;
+    gr.addColorStop(0, top ? '#b9cfdc' : '#a7bfcf'); gr.addColorStop(0.45, '#7b97ab'); gr.addColorStop(1, '#4a6273');
+    g.fillStyle = gr; g.fillRect(X, Y, w, hh);
+    g.fillStyle = 'rgba(255,255,255,.28)'; g.beginPath(); g.moveTo(X + w * 0.15, Y); g.lineTo(X + w * 0.45, Y); g.lineTo(X + w * 0.05, Y + hh); g.lineTo(X - w * 0.25, Y + hh); g.closePath(); g.save(); g.beginPath(); g.rect(X, Y, w, hh); g.clip(); g.fill(); g.restore(); // a sheen
+    if (Math.random() < 0.45) { g.fillStyle = ['#c9a27a', '#e3d6c0', '#9b4d4d', '#5e7f9c', '#d8c06a'][Math.random() * 5 | 0]; g.globalAlpha = 0.85; g.fillRect(X, Y, w * (0.25 + Math.random() * 0.2), hh); g.fillRect(X + w * (0.7 + Math.random() * 0.1), Y, w * 0.3, hh); g.globalAlpha = 1; } // curtains
+    rg.fillStyle = '#262626'; rg.fillRect(X, Y, w, hh);
+    g.strokeStyle = '#e7e2d8'; g.lineWidth = 2.5; g.strokeRect(X, Y, w, hh); g.fillStyle = '#e7e2d8'; g.fillRect(X + w / 2 - 1, Y, 2, hh); // the frame and mullion
+  };
   for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) {
     const X = x * c, Y = y * c;
-    g.fillStyle = '#d9d4cc'; g.fillRect(X, Y + c - 6, c, 6); // floor slab line
-    if (style === 0) { // grilled windows
-      g.fillStyle = '#4a5560'; g.fillRect(X + 14, Y + 14, c - 28, c - 30);
-      for (let k = 0; k < 4; k++) { g.fillStyle = '#6d757c'; g.fillRect(X + 16 + k * 9, Y + 14, 2, c - 30); }
-      g.fillStyle = '#8b939b'; g.fillRect(X + 12, Y + c - 18, c - 24, 4);
-      if (Math.random() < 0.38) { h.fillStyle = Math.random() < 0.7 ? '#ffcc77' : '#bfe0ff'; h.fillRect(X + 14, Y + 14, c - 28, c - 30); }
-    } else { // balcony with railing and a sliding door
-      g.fillStyle = '#3c4650'; g.fillRect(X + 8, Y + 10, c - 16, c - 22);
-      g.fillStyle = '#9aa7b0'; g.fillRect(X + c / 2 - 1, Y + 10, 2, c - 22);
+    g.fillStyle = '#d4cec4'; g.fillRect(X, Y + c - 6, c, 6); g.fillStyle = 'rgba(0,0,0,.08)'; g.fillRect(X, Y + c - 7, c, 1.5); // floor slab line
+    if (style === 0) { // a grilled window with a sunshade over it
+      glass(X + 14, Y + 15, c - 28, c - 31);
+      for (let k = 0; k < 4; k++) { g.fillStyle = 'rgba(60,66,72,.85)'; g.fillRect(X + 16 + k * 9, Y + 15, 2, c - 31); }
+      g.fillStyle = 'rgba(60,66,72,.85)'; g.fillRect(X + 14, Y + 15 + (c - 31) / 2, c - 28, 2);
+      g.fillStyle = '#c8c1b5'; g.fillRect(X + 10, Y + 10, c - 20, 5); g.fillStyle = 'rgba(0,0,0,.18)'; g.fillRect(X + 12, Y + 15, c - 24, 3); // sunshade and its shadow
+      g.fillStyle = '#b9b2a6'; g.fillRect(X + 12, Y + c - 18, c - 24, 4);
+      if (Math.random() < 0.38) { h.fillStyle = Math.random() < 0.7 ? '#ffcc77' : '#bfe0ff'; h.fillRect(X + 14, Y + 15, c - 28, c - 31); }
+    } else { // a balcony with a railing and a sliding door
+      glass(X + 8, Y + 10, c - 16, c - 22);
+      g.fillStyle = 'rgba(0,0,0,.22)'; g.fillRect(X + 8, Y + 10, c - 16, 5); // the balcony slab's shadow on the glass
       g.fillStyle = '#c9c3b8'; g.fillRect(X + 4, Y + c - 24, c - 8, 4);
       for (let k = 0; k < 7; k++) { g.fillStyle = '#5b6168'; g.fillRect(X + 6 + k * 8.5, Y + c - 22, 2, 14); }
       g.fillStyle = '#c9c3b8'; g.fillRect(X + 4, Y + c - 10, c - 8, 4);
       if (Math.random() < 0.3) { g.fillStyle = ['#e8317a', '#19a7a0', '#f6b93b', '#3b6ea5'][Math.random() * 4 | 0]; g.fillRect(X + 10, Y + c - 30, c - 24, 6); } // washing on the line
+      if (Math.random() < 0.25) { g.fillStyle = '#3f7a2a'; g.beginPath(); g.ellipse(X + 14, Y + c - 26, 6, 5, 0, 0, 7); g.fill(); } // a potted plant
       if (Math.random() < 0.38) { h.fillStyle = Math.random() < 0.7 ? '#ffcc77' : '#bfe0ff'; h.fillRect(X + 8, Y + 10, c - 16, c - 34); }
     }
   }
-  const r = document.createElement('canvas'); r.width = r.height = S; const rg = r.getContext('2d'), id = g.getImageData(0, 0, S, S), od = rg.createImageData(S, S);
-  for (let i = 0; i < id.data.length; i += 4) { const lum = id.data[i] * 0.3 + id.data[i + 1] * 0.59 + id.data[i + 2] * 0.11, v = lum < 105 ? 38 : 245; od.data[i] = od.data[i + 1] = od.data[i + 2] = v; od.data[i + 3] = 255; }
-  rg.putImageData(od, 0, 0);
   const t1 = new THREE.CanvasTexture(a), t2 = new THREE.CanvasTexture(e), t3 = new THREE.CanvasTexture(r);
-  for (const t of [t1, t2, t3]) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 4; }
+  for (const t of [t1, t2, t3]) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 8; }
   t1.colorSpace = t2.colorSpace = THREE.SRGBColorSpace;
   return [t1, t2, t3];
 }
@@ -402,67 +450,8 @@ const lakeAt = (x, z, y = 0) => inWater(x, z) && !(roads.heightAt(x, z, y) > 0.3
 // the core of each carriageway (ground roads up to cls 4, every deck) hold the lowest deck height there (0 = ground).
 // Residential lanes (cls 5) are checked per building from a bucket index of their segments (a grid for all of them
 // would cost ~100 MB): in the half-size city a lane with a building across it is a dead end.
-const roadCore = (() => {
-  const C = 3, map = new Map(), K = (ix, iz) => (ix + 32768) * 65536 + (iz + 32768), RR = roads.debug.roads;
-  for (let i = 0; i < RR.PX.length; i++) {
-    const cls = RR.CLS[i], ph = RR.PH[i]; if (cls === 7 || (!ph && cls > 4)) continue;
-    const P = RR.PX[i], n = P.length / 2, core = Math.max(0.5, RR.W[i] / 2 - (ph ? 0.6 : 0.75));
-    for (let k = 0; k < n - 1; k++) {
-      const ax = P[2 * k], az = P[2 * k + 1], dx = P[2 * k + 2] - ax, dz = P[2 * k + 3] - az, l = Math.hypot(dx, dz); if (l < 1e-6) continue;
-      const nx = -dz / l, nz = dx / l;
-      for (let t = 0; t <= l; t += C * 0.7) for (let o = -core; o <= core + 1e-6; o += Math.min(core * 2 || 1, C * 0.7)) {
-        const f = t / l, h = ph ? ph[k] + (ph[k + 1] - ph[k]) * f : 0; if (ph && h < 2.5) continue; // ramp feet stay ground-free only as ground roads
-        const x = ax + dx * f + nx * o, z = az + dz * f + nz * o, key = K(Math.round(x / C), Math.round(z / C)), old = map.get(key);
-        if (old === undefined || h < old) map.set(key, h);
-      }
-    }
-  }
-  return { C, map, K };
-})();
-const laneIdx = (() => { // residential and service ground lanes: segment (road, vertex) pairs in 64 m buckets
-  const B = 64, cells = new Map(), RR = roads.debug.roads, K = (ix, iz) => (ix + 32768) * 65536 + (iz + 32768);
-  for (let i = 0; i < RR.PX.length; i++) {
-    if ((RR.CLS[i] !== 5 && RR.CLS[i] !== 6) || RR.PH[i]) continue;
-    const P = RR.PX[i];
-    for (let k = 0; k + 3 < P.length; k += 2) {
-      const ix0 = Math.floor(Math.min(P[k], P[k + 2]) / B), ix1 = Math.floor(Math.max(P[k], P[k + 2]) / B), iz0 = Math.floor(Math.min(P[k + 1], P[k + 3]) / B), iz1 = Math.floor(Math.max(P[k + 1], P[k + 3]) / B);
-      for (let ix = ix0; ix <= ix1; ix++) for (let iz = iz0; iz <= iz1; iz++) { const key = K(ix, iz); let a = cells.get(key); if (!a) cells.set(key, a = []); a.push(i, k); }
-    }
-  }
-  return { B, cells, K, P: RR.PX };
-})();
-const LANE_CORE = [0, -1, 1];
-function ringHas(ring, x, z) { const n = ring.length / 2; let inside = false; for (let a = 0, b = n - 1; a < n; b = a++) { const ax = ring[2 * a], az = ring[2 * a + 1], bx = ring[2 * b], bz = ring[2 * b + 1]; if ((az > z) !== (bz > z) && x < (bx - ax) * (z - az) / (bz - az) + ax) inside = !inside; } return inside; }
-function laneInBuilding(ring, x0, z0, x1, z1) { // >= 2 points (1.5 m apart) of a lane's core (centreline +- 1 m) inside the outline
-  const { B, cells, K, P } = laneIdx, seen = new Set(); let hits = 0;
-  for (let ix = Math.floor(x0 / B); ix <= Math.floor(x1 / B); ix++) for (let iz = Math.floor(z0 / B); iz <= Math.floor(z1 / B); iz++) {
-    const a = cells.get(K(ix, iz)); if (!a) continue;
-    for (let j = 0; j < a.length; j += 2) {
-      const id = a[j] * 100000 + a[j + 1]; if (seen.has(id)) continue; seen.add(id);
-      const Q = P[a[j]], k = a[j + 1], ax = Q[k], az = Q[k + 1], dx = Q[k + 2] - ax, dz = Q[k + 3] - az, l = Math.hypot(dx, dz);
-      if (Math.max(ax, ax + dx) < x0 - 1 || Math.min(ax, ax + dx) > x1 + 1 || Math.max(az, az + dz) < z0 - 1 || Math.min(az, az + dz) > z1 + 1 || !(l > 0)) continue;
-      const nx = -dz / l, nz = dx / l;
-      for (let t = 0; t <= l; t += 1.5) for (const o of LANE_CORE) {
-        const x = ax + dx * t / l + nx * o, z = az + dz * t / l + nz * o; if (x < x0 || x > x1 || z < z0 || z > z1) continue;
-        if (ringHas(ring, x, z) && ++hits >= 2) return true;
-      }
-    }
-  }
-  return false;
-}
-function roadInBuilding(ring, h) {
-  const { C, map, K } = roadCore, n = ring.length / 2; let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
-  for (let k = 0; k < n; k++) { const x = ring[2 * k], z = ring[2 * k + 1]; if (x < x0) x0 = x; if (x > x1) x1 = x; if (z < z0) z0 = z; if (z > z1) z1 = z; }
-  let ground = 0;
-  for (let ix = Math.round(x0 / C); ix <= Math.round(x1 / C); ix++) for (let iz = Math.round(z0 / C); iz <= Math.round(z1 / C); iz++) {
-    const H = map.get(K(ix, iz)); if (H === undefined) continue;
-    const x = ix * C, z = iz * C; let inside = false;
-    for (let a = 0, b = n - 1; a < n; b = a++) { const ax = ring[2 * a], az = ring[2 * a + 1], bx = ring[2 * b], bz = ring[2 * b + 1]; if ((az > z) !== (bz > z) && x < (bx - ax) * (z - az) / (bz - az) + ax) inside = !inside; }
-    if (!inside) continue;
-    if (H > 0) { if (h > H - 1) return true; } else if (++ground >= 1) return true; // a deck through it / a cell of road core inside (half-size city: a corner in the carriageway pinches it shut)
-  }
-  return laneInBuilding(ring, x0, z0, x1, z1);
-}
+const { roadInBuilding } = createRoadBuildingSkip(roads.debug.roads); // (buildingskip.js)
+const skipListed = createSkipList(SKIPLIST); // (world/skip_buildings.json)
 // fuel stations (fuelstations.js): canopy, pumps, shop and price board on a lot beside the road at each mapped station
 const fuel = createFuelStations({ THREE, scene, M, roads, inWater });
 const fuelSite = new Map(fuel.sites.map(st => [st.i, st])); // M.pois index -> site
@@ -482,11 +471,12 @@ function fillCan(st) {
 const tunnel = createTunnel({ THREE, scene, createCanvas: () => document.createElement('canvas') });
 const marks = createLandmarks({ THREE, scene, inWater, launchAt: { x: 560.8, z: 2445.85, a: Math.atan2(-0.5121, 0.8589) } });
 world = createWorldStream({
-  THREE, scene, baseUrl: WORLD, manifest: MAN,
+  THREE, scene, baseUrl: WORLD, manifest: MANB, meshes: BMODE === 'osm', variants: BMODE === 'osm', // roadside: roadsidebuildings.js draws them
   materials: { wall: wallMats, shop: shopMat, roof: roofMat, ad: adMat },
-  skipBuilding: (ring, h) => metro.skipRing(ring, h) || roadInBuilding(ring, h) || fuel.skipRing(ring) || marks.skipRing(ring), // metro stations, buildings the viaduct cuts through, buildings on a road: not drawn, no collision
+  skipBuilding: (ring, h, id) => BMODE === 'none' || (BMODE === 'osm' && skipListed.has(ring, id)) || metro.skipRing(ring, h) || roadInBuilding(ring, h) || fuel.skipRing(ring) || marks.skipRing(ring), // metro stations, buildings the viaduct cuts through, buildings on a road: not drawn, no collision
   radius: VIEW_MAX + 60, dropRadius: VIEW_MAX + 180, readyRadius: VIEW_MAX + 40, // the radius is fixed here, so it covers the largest view (high quality)
 });
+const roadside = BMODE === 'roadside' ? await createRoadsideBuildings({ THREE, scene, world }) : null; // the owner's building models along the roads
 let streamBusy = true; // tiles still loading near the player (keeps the frame-rate auto-tuner from judging a loading spike)
 
 // Lazy placement. Crates, trees, lamps, poles and parked vehicles are generated for the whole city at load, but buildings
@@ -553,7 +543,9 @@ let refreshTrees = () => {};
   // Trees are drawn from a pool: only trees within VR + 60 m of the player, refreshed every 0.3 s.
   // (Drawing every tree in the city each frame cost about 4 million triangles.)
   const mtx = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), v = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
-  const SPECIES = [['tree_rain', 0.3, 0.75, 1.05], ['tree_mango', 0.28, 0.8, 1.1], ['palm', 0.22, 0.85, 1.15], ['tree_banyan', 0.1, 0.7, 1.0], ['bush', 0.1, 0.8, 1.4]];
+  // [model, share (the shares add up to 1), scale lo, hi]; the rigged-models set (docs/integration/rigged_models.md)
+  const SPECIES = [['tree_rain', 0.22, 0.75, 1.05], ['tree_mango', 0.2, 0.8, 1.1], ['palm', 0.16, 0.85, 1.15], ['tree_banyan', 0.08, 0.7, 1.0],
+    ['tree_neem', 0.12, 0.8, 1.1], ['tree_krishnachura', 0.08, 0.8, 1.1], ['palm_royal', 0.06, 0.8, 1.05], ['bush', 0.08, 0.8, 1.4]];
   let models = null;
   try {
     const gl = new GLTFLoader();
@@ -571,12 +563,14 @@ let refreshTrees = () => {};
       return merged ? { geometry: merged, material: mats } : null; })));
   } catch (e) { console.warn('tree models unavailable, using simple trees', e); }
   const useModels = !!(models && models.every(Boolean)), TREE_CAP = 900;
+  if (useModels) for (const m of models) for (const mat of m.material) windify(mat); // crowns sway in the vertex shader (rigged.js)
   // per species: the instanced meshes that share one matrix per tree (a model, or trunk + crown for the fallback)
   const kinds = useModels ? models.map(m => [new THREE.InstancedMesh(m.geometry, m.material, TREE_CAP)]) : [[
     new THREE.InstancedMesh(new THREE.CylinderGeometry(0.18, 0.28, 3, 6).translate(0, 1.5, 0), new THREE.MeshLambertMaterial({ color: 0x5b4030 }), TREE_CAP),
     new THREE.InstancedMesh(new THREE.IcosahedronGeometry(2.4, 0).translate(0, 4.4, 0), new THREE.MeshLambertMaterial({ color: 0x5f8a3c, flatShading: true }), TREE_CAP)]];
   for (const ims of kinds) for (const im of ims) { im.count = 0; im.frustumCulled = false; im.castShadow = true; im.receiveShadow = true; scene.add(im); }
   // each tree: x, z, species, scale x/z, scale y, rotation, hidden
+  const tY = new Float32Array(trees.length).fill(-1); // ground height under each tree, found when first drawn
   const tk = new Uint8Array(trees.length), ts = new Float32Array(trees.length), th = new Float32Array(trees.length), tr = new Float32Array(trees.length), tHidden = new Uint8Array(trees.length);
   const treeGrid = makeGrid(100);
   trees.forEach(([x, z, k0, r], i) => {
@@ -591,7 +585,8 @@ let refreshTrees = () => {};
     gQuery(treeGrid, px, pz, TREE_R, i => {
       const k = tk[i]; if (tHidden[i] || cnt[k] >= TREE_CAP) return;
       const x = trees[i][0], z = trees[i][1]; if ((x - px) ** 2 + (z - pz) ** 2 > TREE_R * TREE_R) return;
-      q.setFromAxisAngle(up, tr[i]); mtx.compose(v.set(x, 0, z), q, s.set(ts[i], th[i], ts[i]));
+      if (tY[i] < 0) tY[i] = groundAt(x, z); // a street tree on a pavement stands on it
+      q.setFromAxisAngle(up, tr[i]); mtx.compose(v.set(x, tY[i], z), q, s.set(ts[i], th[i], ts[i]));
       for (const im of kinds[k]) im.setMatrixAt(cnt[k], mtx);
       cnt[k]++;
     });
@@ -655,7 +650,7 @@ const WIRE_SEG = 6, wireCap = POLE_CAP * 5 * WIRE_SEG * 2;
 const wireGeo = new THREE.BufferGeometry(); wireGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(wireCap * 3), 3));
 const wires = new THREE.LineSegments(wireGeo, new THREE.LineBasicMaterial({ color: 0x151515 })); wires.frustumCulled = false; scene.add(wires);
 const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _v = new THREE.Vector3(), _s = new THREE.Vector3(1, 1, 1), UP = new THREE.Vector3(0, 1, 0);
-const props = createStreetProps({ THREE, scene, M, insideBuilding }), PS = { x: 0, z: 0, y: 0, day: 1, time: 8 };
+const props = createStreetProps({ THREE, scene, M, insideBuilding, heightAt: (x, z, y) => roads.heightAt(x, z, y) }), PS = { x: 0, z: 0, y: 0, day: 1, time: 8 };
 
 // ================================================================ physics (physics.js: Rapier WASM)
 // Static colliders (building walls, road decks, parapets, pillars, medians, pavements, speed breakers, metro columns,
@@ -689,13 +684,13 @@ console.log('[load] ai (recast-navigation', ai.stats().recast + ') ready in', Ma
 function refreshFurniture(x, z) {
   let n = 0;
   const LR = VR + 40; // lamps, poles and their wires
-  gQuery(lampGrid, x, z, LR, i => { if (n >= LAMP_CAP) return; const l = lamps[i]; if (!l.ok || (l.x - x) ** 2 + (l.z - z) ** 2 > LR * LR) return; _q.setFromAxisAngle(UP, l.a); _m.compose(_v.set(l.x, 0, l.z), _q, _s); lampIM.setMatrixAt(n, _m); headIM.setMatrixAt(n, _m); lampGlowIM.setMatrixAt(n, _m); n++; });
+  gQuery(lampGrid, x, z, LR, i => { if (n >= LAMP_CAP) return; const l = lamps[i]; if (!l.ok || (l.x - x) ** 2 + (l.z - z) ** 2 > LR * LR) return; _q.setFromAxisAngle(UP, l.a); _m.compose(_v.set(l.x, l.y ??= groundAt(l.x, l.z), l.z), _q, _s); lampIM.setMatrixAt(n, _m); headIM.setMatrixAt(n, _m); lampGlowIM.setMatrixAt(n, _m); n++; });
   lampIM.count = headIM.count = lampGlowIM.count = n; lampIM.instanceMatrix.needsUpdate = headIM.instanceMatrix.needsUpdate = lampGlowIM.instanceMatrix.needsUpdate = true;
   const pc = [0, 0, 0, 0];
   let p = 0, t = 0, wv = 0; const wa = wireGeo.attributes.position.array;
   gQuery(poleGrid, x, z, LR, i => {
     if (p >= POLE_CAP) return; const o = poles[i]; if (!o.ok || (o.x - x) ** 2 + (o.z - z) ** 2 > LR * LR) return;
-    _q.setFromAxisAngle(UP, o.a); _m.compose(_v.set(o.x, 0, o.z), _q, _s); poleIM.setMatrixAt(p++, _m);
+    _q.setFromAxisAngle(UP, o.a); _m.compose(_v.set(o.x, o.y ??= groundAt(o.x, o.z), o.z), _q, _s); poleIM.setMatrixAt(p++, _m); // (y: on the pavement where there is one)
     if (i % 2 === 0) { const k = (i >> 1) % 4; if (pc[k] < 120) posterIMs[k].setMatrixAt(pc[k]++, _m); }
     if (o.tr) trIM.setMatrixAt(t++, _m);
     if (o.prev >= 0 && poles[o.prev].ok) {
@@ -703,7 +698,7 @@ function refreshFurniture(x, z) {
       for (let k = 0; k < 5; k++) {
         const off = [-0.8, -0.3, 0.3, 0.8, 0][k], hgt = k < 4 ? 8.45 : 7.6, sag = o.sag * (k === 4 ? 1.8 : 1 + k * 0.12);
         for (let s = 0; s < WIRE_SEG; s++) for (const ss of [s, s + 1]) {
-          const f = ss / WIRE_SEG, px = lerp(o.x, q.x, f) + sx * off, pz = lerp(o.z, q.z, f) + cz * off, py = hgt - sag * 4 * f * (1 - f);
+          const f = ss / WIRE_SEG, px = lerp(o.x, q.x, f) + sx * off, pz = lerp(o.z, q.z, f) + cz * off, py = lerp(o.y, q.y ??= groundAt(q.x, q.z), f) + hgt - sag * 4 * f * (1 - f);
           wa[wv++] = px; wa[wv++] = py; wa[wv++] = pz;
         }
       }
@@ -721,7 +716,12 @@ const VT = {
   cng: { hl: 1.32, hw: 0.66, max: 27.8, acc: 4.5, brake: 9, wb: 1.9, steer: 0.6, fuelUse: 0.15, flood: 0.58, protect: 0.6, cam: [5.5, 2.4], R: 280, cap: 140, name: 'CNG auto-rickshaw', r: 0.25 },
   rick: { hl: 1.22, hw: 0.62, max: 13.9, acc: 2.2, brake: 6, wb: 1.6, steer: 0.6, fuelUse: 0, flood: 0.95, protect: 1, cam: [4.8, 2.2], R: 260, cap: 240, name: 'Rickshaw', r: 0.36 },
   bus: { hl: 5.3, hw: 1.27, max: 50, acc: 2.4, brake: 7, wb: 6.6, steer: 0.5, fuelUse: 0.3, flood: 0.85, protect: 0.15, cam: [14, 4.8], R: 360, cap: 50, name: 'Bus', r: 0.5 },
+  // the owner's rigged vehicles (assets/rigged/vehicles): only when their model loads (dropped below otherwise)
+  leguna: { hl: 2.05, hw: 0.8, max: 22, acc: 3.5, brake: 8, wb: 2.6, steer: 0.55, fuelUse: 0.18, flood: 0.5, protect: 0.4, cam: [7, 2.8], R: 320, cap: 60, name: 'Leguna', r: 0.27 },
+  moto: { hl: 1.0, hw: 0.4, max: 33, acc: 5.5, brake: 10, wb: 1.4, steer: 0.55, fuelUse: 0.08, flood: 0.45, protect: 1, cam: [4.6, 2.0], R: 260, cap: 80, name: 'Motorcycle', r: 0.3 },
+  van: { hl: 1.3, hw: 0.62, max: 11, acc: 1.8, brake: 6, wb: 1.7, steer: 0.6, fuelUse: 0, flood: 0.95, protect: 1, cam: [4.8, 2.2], R: 260, cap: 60, name: 'Van-gari', r: 0.36 },
 };
+const PEDAL = new Set(['rick', 'van']), OPEN = new Set(['rick', 'van', 'moto']); // pedalled (stamina, a bell, no fuel); open to rain and the night
 // the sedan: the converted compact car (assets/vehicles/sedan.glb, tools/blender/convert_sedan.py), else the built-in one
 // the CNG: "CNG" by asrafullislamsiam (Sketchfab, CC BY 4.0) converted by tools/blender/convert_cng.py, else the built-in one
 const MOD = { sedan: (await loadSedanGLB('assets/vehicles/sedan.glb', new GLTFLoader())) || buildSedan(),
@@ -739,12 +739,31 @@ if (MOD.sedan.fromGLB) { // the physics wheels sit where the model's wheels are,
   MOD.sedan.cabin = await loadCabinGLB('assets/vehicles/sedan_cabin.glb', new GLTFLoader());
   const W = MOD.sedan.wheelPos; VEHICLES.sedan.wheels = W.map(p => [p[0], p[2]]); VEHICLES.sedan.r = W[0][1];
 }
+// the driven vehicle's body, wheels and moving parts: the owner's rigged models (assets/rigged/vehicles, rigged.js), with
+// the same wheel positions as the static models above; parked and passing vehicles stay on the instanced static ones
+const RIG = Object.fromEntries((await Promise.all([['sedan', 'sedan_rig'], ['rick', 'rickshaw_rig'], ['cng', 'cng_rig'], ['bus', 'bus_rig'], ['leguna', 'leguna_rig'], ['moto', 'motorcycle_rig'], ['van', 'vangari_rig']].map(([t, f]) =>
+  loadRig(`assets/rigged/vehicles/${f}.glb`).then(a => [t, a]).catch(e => { console.warn(f + '.glb unavailable, the driven ' + t + ' uses the static model', e); return [t, null]; })))).filter(x => x[1]));
+// the leguna, motorcycle and van-gari exist only as rigs: their parked and passing look is the rig's rest pose, made
+// static (rigged.js rigStatic); the physics wheels, size and footprint come from the model too
+for (const t of ['leguna', 'moto', 'van']) {
+  const a = RIG[t]; if (!a) { delete VT[t]; continue; }
+  const S = rigStatic(a), G = S.geo, I = a.info, B = S.bounds, P = VEHICLES[t];
+  MOD[t] = { paint: G.Paint, trim: G.Trim, glass: G.Glass || null, headLamp: G.Head || null, tailLamp: G.Tail || null,
+    trimStatic: mergeGeometries([G.Trim, G.Glass, G.Head, G.Tail, G.Load].filter(Boolean)), wheelPos: S.wheelPos, steerWheels: 1,
+    plates: null, lights: { head: I.head || [], tail: I.tail || [] }, bounds: B, fromGLB: true, seats: I.seats || null, rigOnly: true };
+  P.r = VT[t].r = S.wheelPos[0][1];
+  P.hl = VT[t].hl = +((B[1][0] - B[0][0]) / 2).toFixed(2); P.hw = VT[t].hw = +((B[1][2] - B[0][2]) / 2).toFixed(2); P.y1 = B[1][1] - 0.05;
+  if (t !== 'moto') P.wheels = S.wheelPos.map(p => [p[0], p[2]]); // (the motorcycle keeps its four balancing wheels)
+  else { const xf = S.wheelPos[0][0], xr = S.wheelPos[1][0]; P.wheels = [[xf, 0.2], [xf, -0.2], [xr, 0.2], [xr, -0.2]]; }
+}
 const SEDAN_COLS = [[0xf2f2ef, 52], [0xe8e4da, 8], [0xb9bdc3, 14], [0x17191c, 9], [0x6b7076, 7], [0x5c1621, 4], [0x223f72, 3], [0x9e1d1d, 3]];
 const pickW = L => { let r = wr() * L.reduce((s, x) => s + x[1], 0); for (const [c, w] of L) if ((r -= w) <= 0) return c; return L[0][0]; };
 const CNG_COLS = [0x2f8f3a, 0x3a9a44, 0x2b7d36, 0x2f8f3a, 0x7c8288];
 const ART = [0xe8317a, 0x19a7a0, 0xf6b93b, 0x2f6fd6, 0xd93a2b, 0x46b04a, 0x8e44ad];
 const BUS_COLS = [0xb8322a, 0x2a5aa8, 0x2f8a55, 0xd9a21b, 0x8c8f93, 0xe0e0d8, 0x7a2e8c];
-const colorFor = t => t === 'sedan' ? pickW(SEDAN_COLS) : t === 'cng' ? CNG_COLS[Math.floor(wr() * CNG_COLS.length)] : t === 'rick' ? ART[Math.floor(wr() * ART.length)] : BUS_COLS[Math.floor(wr() * BUS_COLS.length)];
+const LEGUNA_COLS = [0x2f6fd6, 0xd93a2b, 0x2f8f3a, 0xe0e0d8, 0xf6b93b], MOTO_COLS = [0x17191c, 0xc0392b, 0x2a5aa8, 0xb9bdc3, 0x9e1d1d], VAN_COLS = [0x2f6fd6, 0x46b04a, 0xd93a2b, 0x8e6b3a];
+const pickL = L => L[Math.floor(wr() * L.length)];
+const colorFor = t => t === 'leguna' ? pickL(LEGUNA_COLS) : t === 'moto' ? pickL(MOTO_COLS) : t === 'van' ? pickL(VAN_COLS) : t === 'sedan' ? pickW(SEDAN_COLS) : t === 'cng' ? CNG_COLS[Math.floor(wr() * CNG_COLS.length)] : t === 'rick' ? ART[Math.floor(wr() * ART.length)] : BUS_COLS[Math.floor(wr() * BUS_COLS.length)];
 const veh = [], vehGrid = makeGrid(20);
 // does a vehicle of type t at (x, z), heading a, overlap a building? (loaded tiles only)
 function vehInBuilding(x, z, a, t) {
@@ -764,7 +783,7 @@ function vehOK(x, z, a, t, withBuildings = false) {
   return !clash;
 }
 function addVeh(t, x, z, a, extra = {}) {
-  const v = { id: veh.length, t, x, z, a, color: colorFor(t), fuel: t === 'rick' ? 0 : Math.round(wrr(5, 70)), driven: false, moved: false, ...extra };
+  const v = { id: veh.length, t, x, z, a, color: colorFor(t), fuel: PEDAL.has(t) ? 0 : Math.round(wrr(5, 70)), driven: false, moved: false, ...extra };
   veh.push(v); gAdd(vehGrid, v.id, x, z); return v;
 }
 // a parked vehicle found inside a building once its tile loads is blocked: taken out of vehGrid, so it is neither drawn,
@@ -783,7 +802,7 @@ for (const r of GROUND_ROADS) {
         const gx = ux * dir, gz = uz * dir, nx = gz, nz = -gx, off = w * lane, ang = Math.atan2(-gz, gx);
         let s = wrr(1, 5);
         while (s < l - 2) {
-          const r2 = wr(), t = r2 < 0.5 ? 'sedan' : r2 < 0.72 ? 'cng' : r2 < 0.9 ? 'rick' : 'bus', T = VT[t];
+          const r2 = wr(), t0 = r2 < 0.46 ? 'sedan' : r2 < 0.66 ? 'cng' : r2 < 0.8 ? 'rick' : r2 < 0.86 ? 'leguna' : r2 < 0.92 ? 'moto' : 'bus', t = VT[t0] ? t0 : 'sedan', T = VT[t];
           const along = dir > 0 ? s + T.hl : l - s - T.hl;
           const x = a[0] + ux * along + nx * off, z = a[1] + uz * along + nz * off, an = ang + wrr(-0.08, 0.08);
           if (vehOK(x, z, an, t)) parkCheck(addVeh(t, x, z, an));
@@ -791,8 +810,10 @@ for (const r of GROUND_ROADS) {
         }
       }
     } else if (wr() < 0.13) {
-      const r2 = wr(), t = r2 < 0.55 ? 'sedan' : r2 < 0.85 ? 'rick' : 'cng', dir = wr() < 0.5 ? 1 : -1;
-      const gx = ux * dir, gz = uz * dir, nx = gz, nz = -gx, off = w / 2 - VT[t].hw - 0.15, f = wrr(0.2, 0.8);
+      const r2 = wr(), t0 = r2 < 0.42 ? 'sedan' : r2 < 0.64 ? 'rick' : r2 < 0.76 ? 'cng' : r2 < 0.9 ? 'moto' : 'van', t = VT[t0] ? t0 : 'sedan', dir = wr() < 0.5 ? 1 : -1;
+      // kerbside only where a car still gets past (2.8 m free) and not in a junction mouth (6 m from the segment's ends)
+      if (w - 2 * VT[t].hw - 0.15 < 2.8 || l < 14) continue;
+      const gx = ux * dir, gz = uz * dir, nx = gz, nz = -gx, off = w / 2 - VT[t].hw - 0.15, f = wrr(6 / l, 1 - 6 / l);
       const x = a[0] + ux * l * f + nx * off, z = a[1] + uz * l * f + nz * off, an = Math.atan2(-gz, gx) + wrr(-0.1, 0.1);
       if (vehOK(x, z, an, t)) parkCheck(addVeh(t, x, z, an));
     }
@@ -855,7 +876,7 @@ phys.onParkedMoved((id, q) => {
   vehDirty = true;
 });
 function refreshVehicles(x, z) {
-  const cnt = { sedan: 0, cng: 0, rick: 0, bus: 0 };
+  const cnt = Object.fromEntries(Object.keys(pools).map(k => [k, 0]));
   const VRv = VR + 80, VR2 = VRv * VRv;
   gQuery(vehGrid, x, z, VRv, i => {
     const v = veh[i], T = VT[v.t], P = pools[v.t], n = cnt[v.t];
@@ -925,7 +946,7 @@ function refreshCrates(x, z) {
   cratesDirty = false; crateAt = { x, z }; let n = 0; const R = VR + 40;
   gQuery(lootGrid, x, z, R, i => {
     const l = loot[i]; if (n >= CRATE_CAP || !lootLive(l) || l.empty > 0 || (l.x - x) ** 2 + (l.z - z) ** 2 > R * R) return;
-    _q.setFromAxisAngle(UP, i * 1.7); _m.compose(_v.set(l.x, 0, l.z), _q, _s); crates.setMatrixAt(n, _m); crates.setColorAt(n, col.setHex(KIND[l.k].c)); n++;
+    _q.setFromAxisAngle(UP, i * 1.7); _m.compose(_v.set(l.x, groundAt(l.x, l.z), l.z), _q, _s); crates.setMatrixAt(n, _m); crates.setColorAt(n, col.setHex(KIND[l.k].c)); n++;
   });
   crates.count = n; crates.instanceMatrix.needsUpdate = true; if (crates.instanceColor) crates.instanceColor.needsUpdate = true;
 }
@@ -950,7 +971,7 @@ const NPCS = {
   imran: { name: 'Imran', role: 'radio operator, Gulshan 2', nameBn: 'ইমরান', roleBn: 'রেডিও অপারেটর, গুলশান ২', look: { shirt: 0x6c3483, lower: 0x2c2c2c, skin: 0x9c6b4e } },
   ayesha: { name: 'Ayesha Apa', role: 'baker, Lalbagh (Old Dhaka)', nameBn: 'আয়েশা আপা', roleBn: 'বেকারি, লালবাগ (পুরান ঢাকা)', look: { female: true, shirt: 0xb03a5b, lower: 0xf6b93b } },
 };
-for (const id of ['rahim', 'ayesha']) NPCS[id].look = { ...NPCS[id].look, ...ELDER_LOOKS[id], skin: NPCS[id].look.skin }; // the elders' clothes (characters.js): Rahim's tupi, koti and grey beard; Ayesha's saree
+for (const id of ['rahim', 'ayesha']) NPCS[id].look = { ...NPCS[id].look, ...ELDER_LOOKS[id], skin: NPCS[id].look.skin, model: id }; // the elders: the owner's own models (characters.js PEOPLE), else the dressed rig in their clothes (Rahim's tupi, koti and grey beard; Ayesha's saree)
 const QUESTS = [
   { npc: 'rahim', need: { food: 2 }, reward: { med: 1 }, goal: 'Bring 2 food to Rahim Chacha', goalBn: 'রহিম চাচাকে ২টি খাবার এনে দিন',
     introBn: 'তুমি বেঁচে আছ! অভ্যাসে চায়ের দোকানটা খোলা রেখেছি। দুই দিন কিছু খাইনি। আমাকে ২টা খাবার এনে দাও (কমলা বাক্স), তাহলে বলব রেডিও বন্ধ হওয়ার আগে কী বলেছিল।',
@@ -1056,7 +1077,10 @@ function benchSitDown(b) {
 }
 function benchStand(msgOn = true) { if (!benchSit) return; benchSit = null; pc.teleport(player.x, player.y, player.z); if (msgOn) say(pick('You get up.', 'আপনি উঠে দাঁড়ালেন।')); }
 function placeStall(id, s, build) {
-  const spot = roadsideSpot(s[0], s[1]); if (!spot) return null;
+  // Rahim's tea stall stands right beside the road (owner, 2026-12-26), on any road from 3 m wide: the half-size city holds
+  // most lanes at 3.6 m, so the 4 m rule found no road near his spot by Dhanmondi Lake and he had no stall at all. Its
+  // front edge (1.9 m from its centre) ends 0.3 m off the carriageway.
+  const spot = id === 'rahim' ? (roadsideSpot(s[0], s[1], 3, 250, 2.2) || roadsideSpot(s[0], s[1])) : roadsideSpot(s[0], s[1]); if (!spot) return null;
   const B = build ? build() : id === 'rahim' ? buildTeaStall(THREE) : buildBakery(THREE), a = spot.a, c = Math.cos(a), si = Math.sin(a);
   const W = (lx, lz) => ({ x: spot.x + lx * c + lz * si, z: spot.z - lx * si + lz * c });
   B.group.position.set(spot.x, 0, spot.z); B.group.rotation.y = a; scene.add(B.group);
@@ -1327,17 +1351,33 @@ ai.onWail(id => {
 // them, and slip away at night. Harmless. dogs[i] = { aid, g, ch, pose, poseT, d }
 const dogs = [], DOG_COATS = [[0xb5793f], [0xd9b27c], [0x1c1a18], [0x5b3a26], [0xb5793f, 0xf2efe8], [0xd9b27c], [0xb5793f]];
 const dogBox = new THREE.BoxGeometry(0.28, 0.42, 0.85).translate(0, 0.42, 0), dogHeadBox = new THREE.BoxGeometry(0.2, 0.2, 0.26).translate(0, 0.68, 0.45);
-let dogT = 0, dogWant = 5;
+// the strays are not only dogs: cats, goats and the odd cow wander the streets too (the owner's rigged animals,
+// assets/rigged/animals, rigged.js). They use the dogs' AI; their "bark" is a hiss, a bleat or a moo, their sniffing a
+// sit or a graze. A stray's coat index says what it is (0-6 dogs, STRAY_KIND below for the others), so co-op peers
+// draw the same animal.
+const STRAY_KIND = { 100: 'cat', 101: 'goat', 102: 'cow' };
+const STRAY_POSE = { cat: { Bark: 'Hiss', Sniff: 'Sit' }, goat: { Bark: 'Bleat', Sniff: 'Graze' }, cow: { Bark: 'Moo', Sniff: 'Graze' } };
+const STRAY_SPEED = { cat: [1.3, 1.9], goat: [0.9, 1.3], cow: [0.6, 0.9] };
+const ANIMALS = Object.fromEntries((await Promise.all(['cat', 'goat', 'cow', 'crow'].map(k => loadRig(`assets/rigged/animals/${k}.glb`).then(a => [k, a]).catch(e => { console.warn(k + '.glb unavailable', e); return [k, null]; })))).filter(x => x[1]));
+function pickStray() { const r = Math.random(); return r < 0.55 ? (Math.random() * DOG_COATS.length | 0) : r < 0.75 ? 100 : r < 0.9 ? 101 : 102; }
+function makeStray(ci) { // -> { g, ch, kind }: ch has play(name, fade, speed) and update(dt), or is null (a box placeholder)
+  const kind = STRAY_KIND[ci] || 'dog';
+  if (kind !== 'dog') {
+    if (ANIMALS[kind]) { const ch = makeRig(ANIMALS[kind]); ch.play('Idle', 0); return { g: ch.root, ch, kind }; }
+    ci = 0; // the model is missing: a dog instead
+  }
+  const [coat, patch] = DOG_COATS[ci] || DOG_COATS[0], ch = dogReady() ? makeDog(coat, patch) : null;
+  if (ch) { ch.play('Idle', 0); return { g: ch.root, ch, kind: 'dog' }; }
+  const m = new THREE.MeshLambertMaterial({ color: coat }), g = new THREE.Group(); g.add(new THREE.Mesh(dogBox, m), new THREE.Mesh(dogHeadBox, m)); return { g, ch: null, kind: 'dog' };
+}
+const strayPose = (kind, pose) => STRAY_POSE[kind]?.[pose] || pose;
+let dogT = 0, dogWant = 7;
 function spawnDog(at, coatIdx) { // at / coatIdx: a co-op host taking over the last host's dogs
   const p = at || ai.randomPointNear(player.x, player.z, 120, { min: 25 });
   if (!p || Math.abs(p.x) > HX || Math.abs(p.z) > HZ || inWater(p.x, p.z)) return;
-  const ci = coatIdx ?? (Math.random() * DOG_COATS.length | 0), [coat, patch] = DOG_COATS[ci] || DOG_COATS[0];
-  const ch = dogReady() ? makeDog(coat, patch) : null;
-  let g;
-  if (ch) { g = ch.root; ch.play('Idle', 0); }
-  else { const m = new THREE.MeshLambertMaterial({ color: coat }); g = new THREE.Group(); g.add(new THREE.Mesh(dogBox, m), new THREE.Mesh(dogHeadBox, m)); }
+  const ci = coatIdx ?? pickStray(), { g, ch, kind } = makeStray(ci), spd = STRAY_SPEED[kind] || [1.2, 1.7];
   g.position.set(p.x, 0, p.z); scene.add(g);
-  dogs.push({ aid: ai.addAgent('dog', { x: p.x, y: 0, z: p.z }, { speed: rand(1.2, 1.7) }), g, ch, pose: 'Idle', poseT: rand(3, 8), leaveT: rand(2, 12), d: 0, coat: ci });
+  dogs.push({ aid: ai.addAgent('dog', { x: p.x, y: 0, z: p.z }, { speed: rand(spd[0], spd[1]) }), g, ch, kind, pose: 'Idle', poseT: rand(3, 8), leaveT: rand(2, 12), d: 0, coat: ci });
 }
 function removeDog(i) { const dg = dogs[i]; scene.remove(dg.g); ai.removeAgent(dg.aid); dogs.splice(i, 1); }
 function dogPose(dg, a, sp, dt) { // animation from the AI state
@@ -1353,7 +1393,7 @@ function dogPose(dg, a, sp, dt) { // animation from the AI state
 }
 // two quick low "wuf"s, quieter with distance
 ai.onBark(id => {
-  const dg = dogs.find(q => q.aid === id); if (!dg || !AC) return;
+  const dg = dogs.find(q => q.aid === id); if (!dg || !AC || dg.kind !== 'dog') return;
   const k = clamp(1 - dg.d / 45, 0.12, 1), lo = rand(0.9, 1.15);
   if (playSnd('dog_bark', 0.75 * k, lo)) return;
   for (const dl of [0, 0.17]) { tone(190 * lo, 105 * lo, 0.09, 'square', 0.1 * k, dl); noiseBurst(0.07, 800, 0.22 * k, dl); }
@@ -1371,7 +1411,7 @@ function updateDogs(dt, night) {
     if (fast && Math.hypot(a.x - v.x, a.z - v.z) < 6 && Math.abs((v.y || 0) - a.y) < 2) ai.scare(dg.aid, v.x, v.z, 3);
     dg.g.position.set(a.x, a.y, a.z); dg.g.rotation.y = a.yaw;
     if (dg.ch && d < 90) {
-      const sp = Math.hypot(a.vx, a.vz), pose = dg.anim = dogPose(dg, a, sp, dt);
+      const sp = Math.hypot(a.vx, a.vz), pose = dg.anim = strayPose(dg.kind, dogPose(dg, a, sp, dt));
       dg.ch.play(pose, 0.3, pose === 'Walk' ? clamp(sp / 1.4, 0.6, 1.4) : pose === 'Trot' ? clamp(sp / 3, 0.7, 1.4) : pose === 'Run' ? clamp(sp / 6, 0.7, 1.3) : 1);
       dg.ch.update(dt);
     }
@@ -1395,14 +1435,20 @@ function beamTex() { // two lamp lobes fading out ahead and to the sides (u = ah
 }
 function makeDriven(v) {
   const m = MOD[v.t], g = new THREE.Group();
-  const paint = new THREE.Mesh(m.paint, paintMat(v.t, v.color));
   g.add(new THREE.Mesh(new THREE.PlaneGeometry(VT[v.t].hl * 2 + 0.6, VT[v.t].hw * 2 + 0.7).rotateX(-Math.PI / 2).translate(0, 0.21, 0), blobMat));
-  const trim = new THREE.Mesh(m.trim, new THREE.MeshPhongMaterial({ vertexColors: true, shininess: 70, specular: 0x555555 }));
-  paint.castShadow = trim.castShadow = true; g.add(paint, trim);
+  // the rigged body (paint, trim and wheels that roll and steer); its glass, lamps and cabin are left to the parts below,
+  // which sit in the same places and light up
+  const rig = RIG[v.t] ? makeRig(RIG[v.t], { paint: v.color, hide: ['Glass', 'Head', 'Tail', ...(m.cabin ? ['Cabin'] : [])] }) : null;
+  if (rig) { g.add(rig.root); if (v.t === 'bus') rig.open('DoorF', 1).open('DoorR', 1); } // the bus rides with its doors open, as before
+  else {
+    const paint = new THREE.Mesh(m.paint, paintMat(v.t, v.color));
+    const trim = new THREE.Mesh(m.trim, new THREE.MeshPhongMaterial({ vertexColors: true, shininess: 70, specular: 0x555555 }));
+    paint.castShadow = trim.castShadow = true; g.add(paint, trim);
+  }
   if (m.plates) g.add(new THREE.Mesh(m.plates, new THREE.MeshLambertMaterial({ map: plateTexture() })));
   if (m.signs) g.add(new THREE.Mesh(m.signs, signMat()));
   const wmat = new THREE.MeshPhongMaterial({ vertexColors: true, shininess: 40 }), wheels = [];
-  m.wheelPos.forEach(([x, y, z], i) => {
+  if (!rig) m.wheelPos.forEach(([x, y, z], i) => {
     const pivot = new THREE.Group(); pivot.position.set(x, y, z);
     const w = new THREE.Mesh(m.wheel, wmat); w.castShadow = true; if (z < 0) w.rotation.y = Math.PI;
     const spin = new THREE.Group(); spin.add(w); pivot.add(spin); g.add(pivot);
@@ -1413,7 +1459,7 @@ function makeDriven(v) {
   // the headlamp beam on the road: a soft, warm pool reaching about 22 m ahead (light from a lamp just skims a flat road,
   // so the spotlights alone lit little asphalt); additive, shown with the lamps on, stronger at night
   let beam = null;
-  if (heads.length && v.t !== 'rick') {
+  if (heads.length && !PEDAL.has(v.t)) {
     const len = v.t === 'sedan' || v.t === 'bus' ? 22 : 15, wid = v.t === 'sedan' ? 6.5 : v.t === 'bus' ? 7.5 : 4.5, x0 = VT[v.t].hl - 0.1;
     beam = new THREE.Mesh(new THREE.PlaneGeometry(len, wid).rotateX(-Math.PI / 2).translate(x0 + len / 2, 0.16, 0), new THREE.MeshBasicMaterial({ map: beamTex(), color: 0xfff0d0, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4, fog: true }));
     beam.renderOrder = 1; beam.visible = false; g.add(beam);
@@ -1449,7 +1495,7 @@ function makeDriven(v) {
   }
   const alwaysIn = (v.t === 'sedan' && !!m.fromGLB) || (v.t === 'bus' && !!m.cabin); // seen through the glass from outside too
   interior.visible = alwaysIn || !game.tp;
-  return { v, g, wheels, speed: 0, steer: 0, heads, tails, headMesh, beam, lightsOn: false, stallMsg: 0, interior, alwaysIn, cabin };
+  return { v, g, wheels, rig, speed: 0, steer: 0, heads, tails, headMesh, beam, lightsOn: false, stallMsg: 0, interior, alwaysIn, cabin };
 }
 function nearestVehicle(maxD) {
   let best = null, bd = maxD;
@@ -1469,7 +1515,7 @@ function enterVehicle(v) {
   drive.dry = { x: v.x, y: v.y || 0, z: v.z, a: v.a };
   camState.pos.set(v.x - Math.cos(v.a) * 6, 3, v.z + Math.sin(v.a) * 6);
   const T = VT[v.t];
-  say(v.t === 'rick' ? t('You climb on the rickshaw. Pedalling uses stamina. H rings the bell.') : t('{name}: fuel {f}%. H for the horn, T for headlights, R uses a fuel can.', { name: vehName(v), f: Math.round(v.fuel) }));
+  say(v.t === 'rick' ? t('You climb on the rickshaw. Pedalling uses stamina. H rings the bell.') : v.t === 'van' ? t('You climb on the van-gari. Pedalling uses stamina. H rings the bell.') : t('{name}: fuel {f}%. H for the horn, T for headlights, R uses a fuel can.', { name: vehName(v), f: Math.round(v.fuel) }));
   refreshVehicles(player.x, player.z);
 }
 function exitVehicle() {
@@ -1494,7 +1540,7 @@ const _p1 = { x: 0, z: 0 }, _p2 = { x: 0, z: 0 }, DIN = { throttle: 0, brake: 0,
 let crashCD = 0;
 phys.onImpact(e => {
   if (!drive || e.veh !== drive.pv) return;
-  const sedan = drive.v.t === 'sedan' || drive.v.t === 'bus'; // a closed body takes the knocks
+  const sedan = drive.v.t === 'sedan' || drive.v.t === 'bus' || drive.v.t === 'leguna'; // a closed body takes the knocks
   if (e.kind === 'land') { if (e.dv > 9) { sfx('crash'); S.hp -= (e.dv - 9) * (sedan ? 2 : 4); hurtT = 0.6; } return; }
   if (e.kind === 'prop') return;
   if (e.dv > 4 && crashCD <= 0) { sfx('crash'); crashCD = 0.3; }
@@ -1506,9 +1552,9 @@ const vehSpeedVar = v => { const f = Math.sin((v.id + 1) * 12.9898) * 43758.5453
 function driveInput(dt) {
   const v = player.veh, T = VT[v.t], D = drive;
   const thr = Math.max(keys.KeyW ? 1 : 0, GP.throttle, TC.thr), brk = Math.max(keys.KeyS ? 1 : 0, GP.brake, TC.brk), st = clamp((keys.KeyA ? 1 : 0) - (keys.KeyD ? 1 : 0) - GP.mx - TC.steer, -1, 1);
-  let power = thr, scale = (v.t === 'rick' && perk('driver') ? 1.25 : perk('driver') ? 1.08 : 1) * (1 - Math.min(0.7, weather.flood * 1.1)) * vehSpeedVar(v);
+  let power = thr, scale = (PEDAL.has(v.t) && perk('driver') ? 1.25 : perk('driver') ? 1.08 : 1) * (1 - Math.min(0.7, weather.flood * 1.1)) * vehSpeedVar(v);
   const flooded = weather.flood > T.flood && (v.y || 0) < 1, noFuel = T.fuelUse > 0 && v.fuel <= 0;
-  if (v.t === 'rick') { if (thr) S.stam = Math.max(0, S.stam - (perk('driver') ? 3.5 : 7) * dt); if (S.stam <= 0) { power *= 0.35; scale *= 0.5; } }
+  if (PEDAL.has(v.t)) { if (thr) S.stam = Math.max(0, S.stam - (perk('driver') ? 3.5 : 7) * dt); if (S.stam <= 0) { power *= 0.35; scale *= 0.5; } }
   if (flooded || noFuel) { power = 0; if (thr && D.stallMsg <= 0) { say(t(flooded ? 'The engine is flooded. Wait for the water to drop, or take a rickshaw.' : 'Out of fuel. Use a fuel can (R) or walk.')); D.stallMsg = 6; } }
   D.stallMsg -= dt; D.power = power; D.brk = brk; D.thr = thr;
   DIN.throttle = power; DIN.brake = brk && (D.speed > 0.3 || !(flooded || noFuel)) ? 1 : 0; // stalled: brakes, but no reverse
@@ -1530,6 +1576,8 @@ function updateDriving(dt, day) {
   // visuals: the full physics pose (pitch and roll), wheels on their suspension
   D.g.position.set(q.x, q.y, q.z); D.g.quaternion.set(q.q.x, q.q.y, q.q.z, q.q.w);
   for (let i = 0; i < D.wheels.length; i++) { const w = D.wheels[i], W = q.wheels[i]; if (!W) continue; w.pivot.position.y = W.y; if (w.front) w.pivot.rotation.y = W.steer; w.spin.rotation.z = W.spin; }
+  if (D.rig) { D.rig.steer(q.wheels[0]?.steer || 0).roll(D.speed * dt); D.rig.update(dt); }
+  if (D.rig && v.t === 'moto') { const want = clamp(-(q.wheels[0]?.steer || 0) * Math.abs(D.speed) / 7, -0.45, 0.45); D.rig.root.rotation.x += (want - D.rig.root.rotation.x) * Math.min(1, dt * 6); } // leaning into the turn // the rigged body: wheels (and the rickshaw's pedals) roll, the front steers
   const night = 1 - day;
   for (const h of D.heads) h.intensity = D.lightsOn ? 55 : 0;
   if (D.beam) { D.beam.visible = D.lightsOn; D.beam.material.opacity = 0.14 + 0.5 * night; }
@@ -1544,7 +1592,7 @@ function updateDriving(dt, day) {
   // camera: driver's seat (first person) or chase (third person)
   camState.yaw *= 1 - Math.min(1, (thr ? 1.5 : 0.3) * dt);
   if (!game.tp) {
-    const [lx, ly, lz] = { sedan: MOD.sedan.fromGLB ? [-0.19, 1.2, 0.37] : [-0.15, 1.2, 0.36], cng: MOD.cng.fromGLB ? [0.17, 1.33, 0] : [0.35, 1.5, 0], rick: [0.1, 1.85, 0], bus: MOD.bus.eye || [4.4, 2.2, 0.68] }[v.t]; // the driver's eyes
+    const [lx, ly, lz] = { sedan: MOD.sedan.fromGLB ? [-0.19, 1.2, 0.37] : [-0.15, 1.2, 0.36], cng: MOD.cng.fromGLB ? [0.17, 1.33, 0] : [0.35, 1.5, 0], rick: [0.1, 1.85, 0], bus: MOD.bus.eye || [4.4, 2.2, 0.68], van: [0.1, 1.85, 0], moto: [-0.12, 1.5, 0], leguna: [0.85, 1.6, 0.34] }[v.t] || [0, 1.5, 0]; // the driver's eyes
     camera.position.copy(_v.set(lx, ly, lz).applyQuaternion(D.g.quaternion).add(D.g.position)); // the seat, tilted with the body
     camera.rotation.set(clamp(camState.pitch - 0.18, -0.6, 0.5) + q.pitch + (v.t === 'sedan' ? 0.035 : 0), v.a - Math.PI / 2 + camState.yaw, 0); // (eyes a touch up the road over a sedan's dash)
     camState.pos.copy(camera.position);
@@ -1690,7 +1738,7 @@ let horn = null;
 function hornStart() {
   if (horn || !player.veh) return; drive?.cabin?.userData.horn?.(true);
   if (!AC) return;
-  const hn = player.veh.t === 'cng' ? 'horn_beep' : player.veh.t === 'bus' ? 'horn_bus' : 'horn_car', buf = SND[hn], srcs = [];
+  const hn = player.veh.t === 'cng' || player.veh.t === 'moto' ? 'horn_beep' : player.veh.t === 'bus' ? 'horn_bus' : 'horn_car', buf = SND[hn], srcs = [];
   const g = AC.createGain(), t0 = AC.currentTime; g.gain.setValueAtTime(0, t0); g.gain.linearRampToValueAtTime(buf ? 0.5 * SND_TRIM[hn] : 0.32, t0 + 0.004); g.connect(BUS.veh);
   if (buf) { // straight from the first audible sample (the recording opens with a little silence), looped through its steady part
     const on = buf.onset || 0, s = AC.createBufferSource(); s.buffer = buf; s.loop = true;
@@ -1715,7 +1763,7 @@ function sfx(type) {
   else if (type === 'die') tone(300, 40, 0.8, 'sawtooth', 0.2);
   else if (type === 'crash') { noiseBurst(0.4, 900, 0.5); tone(90, 40, 0.3, 'square', 0.25); }
   else if (type === 'thunder') noiseBurst(2.2, 160, 2.7, rand(0.3, 1.6), 'amb');
-  else if (type === 'horn') { if (!playSnd(player.veh?.t === 'cng' ? 'horn_beep' : player.veh?.t === 'bus' ? 'horn_bus' : 'horn_car', 0.5, 1, 0, 'veh')) { tone(415, 405, 0.45, 'square', 0.07, 0, 'veh'); tone(523, 515, 0.45, 'square', 0.06, 0, 'veh'); } }
+  else if (type === 'horn') { if (!playSnd(player.veh?.t === 'cng' || player.veh?.t === 'moto' ? 'horn_beep' : player.veh?.t === 'bus' ? 'horn_bus' : 'horn_car', 0.5, 1, 0, 'veh')) { tone(415, 405, 0.45, 'square', 0.07, 0, 'veh'); tone(523, 515, 0.45, 'square', 0.06, 0, 'veh'); } }
   else if (type === 'bell') { if (!playSnd('bell_rickshaw', 0.32, 1, 0, 'veh')) { tone(2100, 2000, 0.18, 'sine', 0.12, 0, 'veh'); tone(2100, 2000, 0.25, 'sine', 0.12, 0.2, 'veh'); } }
 }
 
@@ -1802,7 +1850,7 @@ function callKey() {
 const nightCall = { t: 40, left: 0, dx: 0, dz: 1 };
 function updateNightCall(dt) {
   if (!AC || AC.state !== 'running' || !BUS || game.dead || game.downed || typeof inTunnel !== 'undefined' && inTunnel) return;
-  const night = dayNow < 0.12 && !(player.veh && player.veh.t !== 'rick') && !marks.indoors(player.x, player.y, player.z);
+  const night = dayNow < 0.12 && !(player.veh && !OPEN.has(player.veh.t)) && !marks.indoors(player.x, player.y, player.z);
   if (!night) { nightCall.left = 0; nightCall.t = Math.max(nightCall.t, 30); return; }
   if ((nightCall.t -= dt) > 0) return;
   if (VO.playing.length || $('talk').style.display === 'block' || voices.speaking()) { nightCall.t = 3; return; } // a story line or a survivor: wait
@@ -1969,7 +2017,7 @@ addEventListener('keydown', e => {
   if (e.code === 'KeyN') { scape.setMusic(!scape.music); say(t(scape.music ? 'Music on.' : 'Music off.')); }
   if (e.code === 'KeyU') { setMuted(!muted); say(muted ? pick('Sound off (U to turn it back on).', 'শব্দ বন্ধ (আবার চালু করতে U)।') : pick('Sound on.', 'শব্দ চালু।')); }
   if (e.code === 'KeyZ') { miniZ = (miniZ + 1) % 3; say(t('Minimap zoom: {z}.', { z: t(['far', 'normal', 'close'][miniZ]) })); }
-  if (e.code === 'KeyH' && player.veh) { if (player.veh.t === 'rick') sfx('bell'); else hornStart(); }
+  if (e.code === 'KeyH' && player.veh) { if (PEDAL.has(player.veh.t)) sfx('bell'); else hornStart(); }
   if (e.code === 'KeyT') {
     if (drive && drive.heads.length) { drive.lightsOn = !drive.lightsOn; say(t(drive.lightsOn ? 'Headlights on.' : 'Headlights off.')); }
     else { torch.intensity = torch.intensity ? 0 : 3.2; say(t(torch.intensity ? 'Torch on.' : 'Torch off.')); }
@@ -2038,7 +2086,7 @@ function interact() {
     for (let k = 0; k < (l.k === 's' ? 3 : 2); k++) { const it = tb[Math.floor(Math.random() * tb.length)]; if (it) { inv[it]++; got[it] = (got[it] || 0) + 1; } }
     const where = shopName(l);
     say(Object.keys(got).length ? t('{where}: found {items}.', { where, items: Object.entries(got).map(([k, v]) => (v > 1 ? digits(v) + '× ' : '') + t(NICE[k])).join(', ') }) : t('{where}: already picked clean.', { where }));
-    l.empty = DAY_SECONDS * 1.5; setCrate(i); crates.instanceMatrix.needsUpdate = true; renderInv(); sfx('pick'); if (coop()) net.loot(i);
+    l.empty = DAY_SECONDS * 1.5; setCrate(i); crates.instanceMatrix.needsUpdate = true; renderInv(); sfx('pick'); if (coop()) net.loot(i); rigProps.rattle(i);
   } else if (nearestPump(4.5) && player.y < 1.5) { fillCan(nearestPump(4.5));
   } else if ((sp = props.prompt(player.x, player.z))) {
     const r = props.interact(sp.id);
@@ -2137,9 +2185,12 @@ function updateWeather(dt, hours) {
 const SAVE_KEY = 'nishiDhakaSave1';
 // v2: the streamed world (world/) generates vehicles and crates differently, so their saved indices from v1 (dhaka.json)
 // would point at the wrong things. v3: the city is half size on the ground (tools/scale_world.py); a v2 save is moved
-// onto it (positions x 0.5; moved cars and emptied crates are dropped: their indices no longer match). Older saves are ignored.
-const SAVE_VERSION = 3;
+// onto it (positions x 0.5; moved cars and emptied crates are dropped: their indices no longer match). v4: the leguna,
+// motorcycle and van-gari join the parked vehicles, so vehicle indices shift: a v3 save keeps everything but its moved
+// vehicles and the one being driven. Older saves are ignored.
+const SAVE_VERSION = 4;
 function migrateSave(d) {
+  if (d && d.v === 3) { d.v = 4; d.veh = []; d.driving = -1; try { localStorage.setItem(SAVE_KEY, JSON.stringify(d)); } catch { /* read-only */ } return d; }
   if (!d || d.v !== 2) return d;
   const h = v => Math.round(v * 5) / 10;
   d.v = 3; d.player.x = h(d.player.x); d.player.z = h(d.player.z);
@@ -2147,7 +2198,7 @@ function migrateSave(d) {
   d.barrels = (d.barrels || []).map(([x, z]) => [h(x), h(z)]);
   d.veh = []; d.loot = []; d.driving = -1;
   try { localStorage.setItem(SAVE_KEY, JSON.stringify(d)); } catch { /* read-only: migrate again next time */ }
-  return d;
+  return migrateSave(d); // on to v4
 }
 function saveGame() {
   if (coop() || coopUsed) return;
@@ -2217,7 +2268,7 @@ let gfx = START_GFX, roadWet = 0, roadWetShown = 0, dayNow = 1;
 // Adaptive resolution: the frame loop scales the pixel ratio (resScale x the quality's basePR) to hold about 60 fps.
 let basePR = 1, resScale = 1;
 // It never drops below 0.7 of the screen's CSS pixels: lower looked blocky and jagged.
-const RES_MIN = 0.8;
+const RES_MIN = 0.9; // (lower looked blurry and pixelated)
 function applyRes() {
   const pr = Math.max(0.7, basePR * resScale);
   renderer.setPixelRatio(pr); composer.setPixelRatio(pr); renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight);
@@ -2246,11 +2297,17 @@ const crows = [];
   const wing = new THREE.BufferGeometry(); wing.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, -0.1, 0, 0, 0.14, 0.6, 0, 0.02], 3)); wing.computeVertexNormals();
   const body = new THREE.BoxGeometry(0.34, 0.1, 0.12);
   for (let i = 0; i < 16; i++) {
-    const g = new THREE.Group(), l = new THREE.Mesh(wing, mat), r = new THREE.Mesh(wing, mat); r.scale.x = -1;
-    g.add(new THREE.Mesh(body, mat), l, r); g.scale.setScalar(1.5); g.visible = false; scene.add(g);
-    crows.push({ g, l, r, cx: 0, cz: 0, rad: rand(8, 30), y: rand(14, 40), a: rand(0, 7), sp: rand(0.25, 0.5) * (Math.random() < .5 ? 1 : -1), ph: rand(0, 7), home: false });
+    // the owner's rigged crow (assets/rigged/animals/crow.glb) flapping and gliding, else two flat wings on a box
+    const rig = ANIMALS.crow ? makeRig(ANIMALS.crow, { shadows: false }) : null;
+    let g, l = null, r = null;
+    if (rig) { g = rig.root; g.scale.setScalar(1.6); rig.play(i % 3 ? 'Fly' : 'Glide', 0, rand(0.85, 1.15)); }
+    else { g = new THREE.Group(); l = new THREE.Mesh(wing, mat); r = new THREE.Mesh(wing, mat); r.scale.x = -1; g.add(new THREE.Mesh(body, mat), l, r); g.scale.setScalar(1.5); }
+    g.visible = false; scene.add(g);
+    crows.push({ g, l, r, rig, cx: 0, cz: 0, rad: rand(8, 30), y: rand(14, 40), a: rand(0, 7), sp: rand(0.25, 0.5) * (Math.random() < .5 ? 1 : -1), ph: rand(0, 7), home: false });
   }
 }
+// the owner's rigged street props near the player: shop shutters and gates, rooftop laundry and flags, booth barriers
+const rigProps = await createRigProps({ THREE, scene, world, loot, lootLive, groundAt, onBuildings: BMODE === 'osm', booths: (() => { const P = props.data.P, b = []; for (let i = 0; i < P.n; i++) if (P.type[i] === 1) b.push({ i, x: P.x[i], z: P.z[i], th: P.th[i] }); return b; })() });
 function updateCrows(dt, dayRaw) {
   for (const c of crows) {
     if (!c.home || Math.hypot(c.cx - player.x, c.cz - player.z) > 160) { c.cx = player.x + rand(-90, 90); c.cz = player.z + rand(-90, 90); c.home = true; }
@@ -2258,6 +2315,7 @@ function updateCrows(dt, dayRaw) {
     c.a += c.sp * dt; c.ph += dt * 11;
     c.g.position.set(c.cx + Math.cos(c.a) * c.rad, c.y + Math.sin(c.a * 2) * 2, c.cz + Math.sin(c.a) * c.rad);
     c.g.rotation.y = -c.a + (c.sp > 0 ? 0 : Math.PI);
+    if (c.rig) { if (Math.hypot(c.g.position.x - player.x, c.g.position.z - player.z) < 120) c.rig.update(dt); continue; }
     const f = Math.sin(c.ph) * 0.7; c.l.rotation.x = f; c.r.rotation.x = f;
   }
 }
@@ -2310,21 +2368,32 @@ function update(dt) {
   skyU.top.value.copy(tA); skyU.bot.value.copy(tB); scene.fog.color.copy(tB); sky.position.copy(camera.position);
   { // the view range ends in fog; driving, the haze starts further out (a clear view down the road, flyovers and the
     // expressway), up on a deck further still: the far edge stays where the drawn city ends
-    const ff = (VR + 30) * (1 - W.rain * 0.5), up = drive ? (drive.v.y > 4 ? 0.68 : 0.58) : 0.4;
+    const ff = (VR + 30) * (1 - W.rain * 0.5), up = drive ? (drive.v.y > 4 ? 0.7 : 0.62) : 0.55; // (clearer: the haze starts further out)
     scene.fog.far = ff; scene.fog.near = ff * lerp(0.1, up, day);
   }
-  hemi.intensity = lerp(0.35, 1.3, day) + W.flash * 6; hemi.color.setHex(dayRaw > 0.5 ? 0xdfe8ff : 0x8090c0);
-  sun.intensity = 3.1 * day * (1 - W.rain * 0.6); sun.color.setRGB(1, 0.86 + 0.12 * dayRaw * dayRaw, 0.7 + 0.25 * dayRaw * dayRaw);
+  hemi.intensity = lerp(0.35, 1.0, day) + W.flash * 6; /* (less flat fill: the sun does more of the work) */ hemi.color.setHex(dayRaw > 0.5 ? 0xdfe8ff : 0x8090c0);
+  sun.intensity = 3.5 * day * (1 - W.rain * 0.6); sun.color.setRGB(1, 0.86 + 0.12 * dayRaw * dayRaw, 0.7 + 0.25 * dayRaw * dayRaw);
   const az = (game.t - 6) / 12 * Math.PI;
-  sun.position.set(player.x + Math.cos(az) * 200, Math.max(20, el * 220), player.z + 90); sun.target.position.set(player.x, 0, player.z);
+  { // the shadow box follows the player in whole shadow-map texels (light space), so shadow edges don't crawl and shimmer as you move
+    sunDir.set(Math.cos(az) * 200, Math.max(20, el * 220), 90); const dist = sunDir.length(); sunDir.divideScalar(dist);
+    sunR.crossVectors(UPV, sunDir).normalize(); sunU.crossVectors(sunDir, sunR);
+    const tx = (sun.shadow.camera.right - sun.shadow.camera.left) / sun.shadow.mapSize.x;
+    const pr = Math.round((player.x * sunR.x + player.z * sunR.z) / tx) * tx, pu = Math.round((player.x * sunU.x + player.z * sunU.z) / tx) * tx, pd = player.x * sunDir.x + player.z * sunDir.z;
+    sun.target.position.set(0, 0, 0).addScaledVector(sunR, pr).addScaledVector(sunU, pu).addScaledVector(sunDir, pd);
+    sun.position.copy(sun.target.position).addScaledVector(sunDir, dist);
+  }
   for (const m of [...wallStd, ...wallLam]) m.emissiveIntensity = (1 - dayRaw) * 1.1;
+  roadside?.setNight((1 - dayRaw) * 1.1, day); // the roadside buildings' lit windows, shops and signs, and their sky light
   for (const m of wallStd) m.envMapIntensity = 0.08 + 0.62 * day;
   for (let i = paintMats.length - 1; i >= 0; i--) { const m = paintMats[i]; if (m.userData.gone) { paintMats.splice(i, 1); continue; } if (m.envMap !== envSky.day) { m.envMap = envSky.day; m.needsUpdate = true; } m.envMapIntensity = 0.05 + 0.95 * day; }
   headMat.emissiveIntensity = (1 - dayRaw) * 2.2; glowMat.opacity = (1 - dayRaw) * 0.55;
   skyU.sunDir.value.copy(sun.position).sub(sun.target.position).normalize();
   skyU.sunCol.value.setRGB(1.0, 0.82 + 0.15 * dayRaw, 0.55 + 0.35 * dayRaw).multiplyScalar(dayRaw * (1 - W.rain * 0.85));
   bloom.enabled = gfx === 2 && (dayRaw < 0.6 || W.flash > 0); gps.setOpacity(0.8 + 0.2 * dayRaw); bloom.strength = 0.25 + (1 - dayRaw) * 0.55;
-  updateCrows(dt, dayRaw);
+  updateCrows(dt, dayRaw); auditOv.update(player.x, player.z);
+  windTime.value += dt; windPower.value = 1 + 2 * weather.rain; // tree sway: a breeze, up to a storm in heavy rain
+  rigProps.update(dt, player.x, player.z, weather.rain);
+  roadside?.update(player.x, player.z, VR + 60, dt);
   ambience(dt, dayRaw);
   PS.x = player.x; PS.z = player.z; PS.y = player.y; PS.day = dayRaw; PS.time = game.t; props.update(dt, PS);
   { // the stalled train exists while the Mufti is being found (beat 5), until it has reached Motijheel
@@ -2423,13 +2492,13 @@ function update(dt) {
     }
     updatePlayerModel(dt, moving, sprint);
   }
-  if (player.veh && player.veh.t === 'rick') S.stam = clamp(S.stam + (keys.KeyW ? 0 : 10) * dt, 0, 100);
+  if (player.veh && PEDAL.has(player.veh.t)) S.stam = clamp(S.stam + (keys.KeyW ? 0 : 10) * dt, 0, 100);
   if (engine) { // engine and exhaust: revs from the speed and gear (as the dials), louder and brighter on the throttle
     const D = drive, motor = D && VT[D.v.t].fuelUse && D.v.fuel > 0 && W.flood <= VT[D.v.t].flood, t = AC.currentTime;
     if (BUS && BUS.veh.gain.value < MIX_TRIM.veh * VOL.sfx * 0.5) BUS.veh.gain.setTargetAtTime(MIX_TRIM.veh * VOL.sfx, t, 0.08); // back up after a pause
     if (!motor) { engine.g.gain.setTargetAtTime(0, t, 0.08); engine.ng.gain.setTargetAtTime(0, t, 0.08); }
     else {
-      const cng = D.v.t === 'cng', bus = D.v.t === 'bus', kmh = Math.abs(D.speed) * 3.6, step = cng ? 14 : bus ? 13 : 24, gear = Math.min(cng ? 3 : 4, Math.floor(kmh / step));
+      const cng = D.v.t === 'cng' || D.v.t === 'moto', bus = D.v.t === 'bus' || D.v.t === 'leguna', kmh = Math.abs(D.speed) * 3.6, step = cng ? 14 : bus ? 13 : 24, gear = Math.min(cng ? 3 : 4, Math.floor(kmh / step));
       const want = kmh < 1 ? (cng ? 1500 : bus ? 650 : 850) : (cng ? 2200 : bus ? 900 : 1100) + (kmh - gear * step) / step * (cng ? 3800 : bus ? 1500 : 3300) + (D.thr ? (bus ? 250 : 500) : 0);
       engine.rpm += (want - engine.rpm) * Math.min(1, dt * (bus ? 3 : 6)); // a heavy diesel spins up slowly
       const fire = engine.rpm / (cng ? 60 : bus ? 20 : 30), thr = D.thr ? 1 : 0; // firing note: a 4-cylinder fires twice a turn, a 2-stroke single once, the bus's diesel six three times
@@ -2449,7 +2518,7 @@ function update(dt) {
   aiMs += (performance.now() - aiT - aiMs) * 0.05;
 
   // survival
-  const sheltered = (player.veh && player.veh.t !== 'rick') || (!player.veh && (marks.indoors(player.x, player.y, player.z) || tunnel.indoors(player.x, player.y, player.z)));
+  const sheltered = (player.veh && !OPEN.has(player.veh.t)) || (!player.veh && (marks.indoors(player.x, player.y, player.z) || tunnel.indoors(player.x, player.y, player.z)));
   S.food = Math.max(0, S.food - dt * 0.1 * (sprint ? 1.6 : 1));
   S.water = Math.max(0, S.water - dt * 0.15 * (sprint ? 1.8 : 1));
   if (W.rain > 0.3 && !sheltered) S.water = Math.min(100, S.water + W.rain * 0.35 * dt);
@@ -2677,7 +2746,7 @@ let playerModel = null, walkPh = 0;
 let playerChar = null;
 function rebuildPlayerModel() {
   if (playerModel) playerModel.parent?.remove(playerModel);
-  playerChar = charOK ? makeCharacter(personOpts(game.char)) : null;
+  playerChar = charOK ? makeCharacter({ ...personOpts(game.char), model: 'player' }) : null; // the owner's player model (characters.js PEOPLE), else the dressed rig
   playerModel = playerChar ? playerChar.root : buildPerson(personOpts(game.char)); playerModel.visible = false; scene.add(playerModel);
   if (playerChar && playerChar.handR) { // the cricket bat in the right fist (third-person view)
     const bat = new THREE.Group(), wood = new THREE.MeshLambertMaterial({ color: game.bat > 1 ? 0x8f8f95 : 0xc8a06a });
@@ -2720,12 +2789,13 @@ const myLoco = { spd: 0, lx: 0, lz: 0 };
 function updatePlayerModel(dt, moving, sprint) {
   myMove.moving = !!moving; myMove.sprint = !!sprint; // for the co-op pose
   const m = playerModel, v = player.veh; if (!m) return;
-  if (v && drive && (v.t === 'rick' || v.t === 'cng' || (v.t === 'sedan' && MOD.sedan.fromGLB) || (v.t === 'bus' && MOD.bus.fromGLB))) { // on the saddle, behind the CNG handlebar, at the wheel
-    if (m.parent !== drive.g) drive.g.add(m);
+  if (v && drive && (v.t === 'rick' || v.t === 'cng' || MOD[v.t].rigOnly || (v.t === 'sedan' && MOD.sedan.fromGLB) || (v.t === 'bus' && MOD.bus.fromGLB))) { // on the saddle, behind the CNG handlebar, at the wheel
+    const seatOn = v.t === 'moto' && drive.rig ? drive.rig.root : drive.g; // the rider leans with the motorcycle
+    if (m.parent !== seatOn) seatOn.add(m);
     m.visible = game.tp;
     if (playerChar) { // pedal the rickshaw or sit at the CNG's handlebar
       const o = SEATS[v.t][0]; m.position.set(o[0], o[1], o[2]); m.rotation.set(0, Math.PI / 2, 0);
-      if (v.t === 'rick') playerChar.play('Pedal', 0.25, clamp(Math.abs(drive.speed) / 4, 0.05, 1.6)); else playerChar.play('Sit', 0.25);
+      if (PEDAL.has(v.t)) playerChar.play('Pedal', 0.25, clamp(Math.abs(drive.speed) / 4, 0.05, 1.6)); else playerChar.play('Sit', 0.25);
       if (playerChar.bat) playerChar.bat.visible = false; playerChar.update(dt);
     } else {
       m.position.set(v.t === 'rick' ? 0.12 : 0.4, v.t === 'rick' ? 0.12 : 0.02, 0); m.rotation.set(0, Math.PI / 2, 0);
@@ -2774,7 +2844,7 @@ function renderCreator() {
   { const P = CAST[cur.role] || CAST.asif, B = BACKGROUNDS[mapBg(cur.bg)]; $('cperk').textContent = pick(P.name[0], P.name[1]) + ' · ' + pick(B[0], B[1]) + ': ' + pick(B[2], B[3]); }
   $('cName').readOnly = true; // the preset's name (STORY_HANDOFF.md: one character per player)
   if (prevModel) prevScene.remove(prevModel);
-  prevChar = charOK ? makeCharacter(personOpts(cur)) : null; if (prevChar) prevChar.play('Idle', 0);
+  prevChar = charOK ? makeCharacter({ ...personOpts(cur), model: 'player' }) : null; if (prevChar) prevChar.play('Idle', 0);
   prevModel = prevChar ? prevChar.root : buildPerson(personOpts(cur)); prevScene.add(prevModel);
 }
 function setCh(key, v) {
@@ -2896,7 +2966,7 @@ function storyUnseat(n, at) {
 }
 // the Mufti (WP3): white panjabi and tupi, a white beard; an NPC with a survivor agent, drawn like the story's people
 function makeMufti(x, y, z) {
-  const made = makePerson({ ...MUFTI_LOOK, skin: 0xb57a52 }, pick('Mufti Abdul Hakim', 'মুফতি আব্দুল হাকিম'), pick('Baitul Mukarram', 'বায়তুল মোকাররম'));
+  const made = makePerson({ ...MUFTI_LOOK, skin: 0xb57a52, model: 'mufti' }, pick('Mufti Abdul Hakim', 'মুফতি আব্দুল হাকিম'), pick('Baitul Mukarram', 'বায়তুল মোকাররম'));
   const g = made.root; g.userData.bang.visible = g.userData.ask.visible = false; scene.add(g); g.position.set(x, y, z);
   const aid = y < 1 ? ai.addAgent('survivor', { x, y: 0, z }, { camp: { x, z }, home: { x, z } }) : null;
   return { id: 'mufti', g, ch: made.ch, aid, x, y, z, seated: false };
@@ -3602,8 +3672,7 @@ function coopRenderDogs(now, dt) {
   for (const [id, e] of net.ai.dogs) {
     let r = rDogs.get(id);
     if (!r) {
-      const [coat, patch] = DOG_COATS[e.coat] || DOG_COATS[0], ch = dogReady() ? makeDog(coat, patch) : null;
-      let g; if (ch) { g = ch.root; ch.play('Idle', 0); } else { const m = new THREE.MeshLambertMaterial({ color: coat }); g = new THREE.Group(); g.add(new THREE.Mesh(dogBox, m), new THREE.Mesh(dogHeadBox, m)); }
+      const { g, ch } = makeStray(e.coat);
       scene.add(g); r = { id, g, ch, s: {}, anim: 'Idle', px: 0, pz: 0, sp: 0 }; rDogs.set(id, r);
     }
     const s = e.buf.sample(now, r.s); if (!s) continue;
@@ -3659,6 +3728,7 @@ function remoteVeh(R, sv, dt) {
   const { v, m } = R.veh;
   m.g.position.set(sv.x, sv.y || 0, sv.z); m.g.quaternion.setFromEuler(_eu.set(sv.roll || 0, sv.a, sv.pitch || 0, 'YZX'));
   for (const w of m.wheels) { w.spin.rotation.z -= (sv.speed || 0) * dt / 0.32 * w.flip; }
+  if (m.rig) { m.rig.roll((sv.speed || 0) * dt); m.rig.update(dt); }
   for (const tl of m.tails) tl.material.color.setHex(sv.lights ? 0x9a0a0a : 0x400000);
   if (m.headMesh) m.headMesh.material.color.setHex(sv.lights ? 0xfff4d6 : 0x8e969c);
   if (v) { v.x = sv.x; v.y = sv.y || 0; v.z = sv.z; v.a = sv.a; }
@@ -3833,7 +3903,7 @@ function coopFrame(dt) {
   const now = performance.now();
   { // my pose (net.sendPose keeps it to 15 Hz)
     const v = player.veh, P = coopPose;
-    P.anim = game.downed || game.dead ? 'Death' : v ? (v.t === 'rick' ? 'Pedal' : 'Sit') : swingT > 0.15 ? 'Swing' : myMove.moving ? (player.y < 1 && (lakeAt(player.x, player.z, player.y) || weather.flood > 0.3) ? 'Walk' : 'Run') : 'Idle';
+    P.anim = game.downed || game.dead ? 'Death' : v ? (PEDAL.has(v.t) ? 'Pedal' : 'Sit') : swingT > 0.15 ? 'Swing' : myMove.moving ? (player.y < 1 && (lakeAt(player.x, player.z, player.y) || weather.flood > 0.3) ? 'Walk' : 'Run') : 'Idle';
     P.x = player.x; P.y = player.y; P.z = player.z; P.yaw = player.yaw; P.pitch = player.pitch; P.veh = null; P.ride = null;
     if (ride && !game.downed && !game.dead) { P.anim = 'Sit'; P.ride = ride.id + ':' + ride.seat; }
     else if (benchSit && !game.downed && !game.dead) { P.anim = 'Sit'; P.yaw = benchSit.face - Math.PI; }
@@ -3877,6 +3947,7 @@ const SEATS = {
   cng: MOD.cng.fromGLB ? [[0.23, 0.22, 0], [-0.52, 0.24, 0.38], [-0.52, 0.24, 0], [-0.52, 0.24, -0.38]] // the model's driver seat and rear bench (cushions at 0.73 and 0.75 m)
     : [[0.4, 0.4, 0], [-0.72, 0.4, 0.38], [-0.72, 0.4, 0], [-0.72, 0.4, -0.38]],
   rick: [[0.15, 0.03, 0], [-0.8, 0.47, 0.27], [-0.8, 0.47, -0.27]],
+  ...Object.fromEntries(['leguna', 'moto', 'van'].filter(t => MOD[t]?.seats).map(t => [t, MOD[t].seats])), // the rigs' own seats (driver first)
   bus: MOD.bus.seats || [[4.45, 0.94, 0.68], [3.55, 0.89, -0.93], [3.55, 0.89, -0.47], [3.55, 0.89, 0.47], [3.55, 0.89, 0.93], [2.83, 0.89, -0.93], [2.83, 0.89, -0.47], [2.83, 0.89, 0.47], [2.83, 0.89, 0.93]], // the driver and 8 teammates in the front rows (make_bus.py)
 };
 let ride = null; // a passenger: { id: the driver's player id, seat, t: vehicle type, lost: seconds without their vehicle }
@@ -3896,7 +3967,7 @@ function vchoiceOpen(v) {
   el.className = 'ui-card ui-vchoice'; el.id = 'vchoice';
   const nm = v.quest ? t('peacock rickshaw') : vehName(v);
   const b = (txt, key, fn, ok = true) => { const x = document.createElement('button'); x.type = 'button'; const k = document.createElement('kbd'); k.textContent = key; x.append(k, txt); x.disabled = !ok; x.onclick = () => { fn(); }; return x; };
-  el.append(b(v.t === 'rick' ? pick('Ride it (pedal)', 'চালান (প্যাডেল)') : tpl(pick('Drive the {v}', '{v} চালান'), { v: lang === 'bn' ? nm : nm.toLowerCase() }), 'F', () => { vchoiceClose(); enterVehicle(v); }, drivable),
+  el.append(b(PEDAL.has(v.t) ? pick('Ride it (pedal)', 'চালান (প্যাডেল)') : tpl(pick('Drive the {v}', '{v} চালান'), { v: lang === 'bn' ? nm : nm.toLowerCase() }), 'F', () => { vchoiceClose(); enterVehicle(v); }, drivable),
     b(pick('Get on as a passenger', 'যাত্রী হয়ে উঠুন'), 'G', () => { vchoiceClose(); getOn(v); }, (SEATS[v.t] || []).length > 1));
   if (!drivable) { const n = document.createElement('small'); n.textContent = pick('Only Asif drives this while he is here.', 'আসিফ থাকলে এটা শুধু সে-ই চালায়।'); el.append(n); }
   document.body.append(el); vchoice = { v, el };
@@ -3974,7 +4045,7 @@ function nearestRideable(maxD) { // the teammate-driven vehicle the player stand
   }
   return best;
 }
-const vehWord = k => pick({ sedan: 'car', cng: 'CNG', rick: 'rickshaw', bus: 'bus' }[k], { sedan: 'গাড়ি', cng: 'সিএনজি', rick: 'রিকশা', bus: 'বাস' }[k]);
+const vehWord = k => pick({ sedan: 'car', cng: 'CNG', rick: 'rickshaw', bus: 'bus', leguna: 'leguna', moto: 'motorcycle', van: 'van-gari' }[k], { sedan: 'গাড়ি', cng: 'সিএনজি', rick: 'রিকশা', bus: 'বাস', leguna: 'লেগুনা', moto: 'মোটরসাইকেল', van: 'ভ্যানগাড়ি' }[k]);
 function boardRide(R) {
   const sv = R.s.veh, L = SEATS[sv.t];
   if (Math.abs(sv.speed || 0) > 2.5) return say(tpl(pick('Wait for {n} to stop.', '{n} থামা পর্যন্ত অপেক্ষা করুন।'), { n: R.name }));
@@ -4160,6 +4231,7 @@ const HELP = [
   ['step', 'dev: finish the current story step (the Mufti\'s next step, else the next part)', 'ডেভ: গল্পের এখনকার ধাপ শেষ করুন (মুফতির পরের ধাপ, নয়তো পরের পর্ব)'],
   ['goto obj', 'travel to the current objective', 'এখনকার লক্ষ্যে যান'],
   ['controls', 'the controls card (also F1)', 'নিয়ন্ত্রণের কার্ড (F1-ও)'],
+  ['audit [CAT|P0..] | next | off', 'dev: world audit markers (red building, orange railing/prop, yellow cut-off, blue dead end, purple overlap); next jumps to one', 'ডেভ: ম্যাপ অডিটের চিহ্ন; next দিলে পরেরটায় যান'],
   ['coords', 'show or hide your x / z on screen', 'স্ক্রিনে আপনার x / z দেখান বা লুকান'],
   ['heal', 'full health, food, water and stamina', 'স্বাস্থ্য, খাবার, পানি আর দম পূর্ণ'],
   ['add <item> [n]', 'add items to your bag', 'ব্যাগে জিনিস যোগ করুন'],
@@ -4247,6 +4319,22 @@ function conRun(line) {
       if (solo()) { weather.target = lv; weather.left = lv ? 3 : 0; if (!lv) { weather.rain = 0; weather.flood = 0; } conPrint(pick('Weather: ', 'আবহাওয়া: ') + k, '#7CFC9A'); }
       break;
     }
+    case 'audit': { // dev: game/dev/audit_world.mjs findings as pillars (auditoverlay.js)
+      const a0 = (args[0] || '').toLowerCase();
+      if (a0 === 'off') { auditOv.hide(); conPrint('Audit markers off.'); break; }
+      if (a0 === 'next') {
+        auditOv.next(player.x, player.z).then(d => {
+          if (!d) return conPrint('No more audit defects of that kind.');
+          conPrint(`${d.id} · ${d.sev} · ${d.why}`, '#f6b93b'); travelTo(d.x, d.z, d.id);
+        }).catch(e => conPrint(String(e.message || e), '#ff8a8a'));
+        break;
+      }
+      auditOv.show(args, player.x, player.z).then(s => {
+        conPrint(`Audit (${s.generated.slice(0, 10)}) within 600 m: ${JSON.stringify(s.near)} · whole map: ${JSON.stringify(s.all)}`);
+        conPrint('red BLD · orange BAR/PRP · yellow ISL · blue DED · purple OVL/KRB · cyan WID · tall P0, short P2 · audit next · audit off', '#9fb3ff');
+      }).catch(e => conPrint(String(e.message || e), '#ff8a8a'));
+      break;
+    }
     case 'clear': case 'cls': conLog.textContent = ''; break;
     case 'exit': case 'close': closeConsole(); break;
     default: conPrint(tpl(pick('Unknown command "{c}". Type help.', '"{c}" নামে কোনো কমান্ড নেই। help লিখুন।'), { c: cmd0 }), '#ff8a8a');
@@ -4318,7 +4406,7 @@ function frame() {
         fastWins = 0; calm = 10;
         if (fxaa.enabled && gfx < 2) { fxaa.enabled = false; fxaaWait = 60; } // smooth edges go first, resolution second
         else if (resScale > RES_MIN) { resScale = Math.max(RES_MIN, resScale - (fps < 45 ? 0.12 : 0.06)); applyRes(); slowWins = 0; }
-        else if (fps < 45 && ++slowWins >= 4 && !tuned && gfx > 0) { tuned = true; slowWins = 0; setQuality(gfx - 1, false); say(t('Graphics lowered to {q} for smoother play (G to change).', { q: t(['low', 'medium', 'high'][gfx]) })); }
+        else if (fps < 36 && ++slowWins >= 6 && !tuned && gfx > 0) { /* (only when it is really slow: Low looks much worse) */ tuned = true; slowWins = 0; setQuality(gfx - 1, false); say(t('Graphics lowered to {q} for smoother play (G to change).', { q: t(['low', 'medium', 'high'][gfx]) })); }
       } else {
         slowWins = 0; if (calm > 0) calm--;
         if (fxaaWait > 0) fxaaWait--;
@@ -4498,7 +4586,7 @@ for (const b of document.querySelectorAll('.langBtn')) b.onclick = () => { setLa
 refreshLang();
 $('prog').firstChild.style.width = '100%';
 $('go').disabled = false;
-window.__game = { navRoute, NAVG, placePlayer, groundAt, insideBuilding, vo: VO, voPlay, traffic, stalls, addaStage, director, marks, tunnel, get storyTrain() { return storyTrain; }, head, voices, scape, barks, botsMap: bots, get AC() { return AC; }, mix: { get BUS() { return BUS; }, get engine() { return engine; }, get drive() { return drive; }, pause, VOL, MIX_TRIM, SND_TRIM, SND, mixLevels, sfx, playSnd, tone, noiseBurst, hornStart: () => hornStart(), hornStop: () => hornStop() }, get dayNow() { return dayNow; }, player, S, inv, get game() { return game; }, get gfx() { return gfx; }, setQuality, get resScale() { return resScale; }, camera, renderer, scene, composer, bloom, sun, planTiles: (x, z) => world.update(x, z), world, prepareArea, weather, veh, enemies, dogs, ai, get aiMs() { return aiMs; }, spawnNishi: (variant, x = player.x + 30, z = player.z) => spawnNishi(variant || 'nishi', x, z), loot, npcObjs, setTime: t => { game.t = t; }, get cityMap() { return cityMap; }, roads, props, metro, moveVehicle(v, x, z, y, a) {
+window.__game = { roadside, navRoute, NAVG, placePlayer, groundAt, insideBuilding, vo: VO, voPlay, traffic, stalls, addaStage, director, marks, tunnel, get storyTrain() { return storyTrain; }, head, voices, scape, barks, botsMap: bots, get AC() { return AC; }, mix: { get BUS() { return BUS; }, get engine() { return engine; }, get drive() { return drive; }, pause, VOL, MIX_TRIM, SND_TRIM, SND, mixLevels, sfx, playSnd, tone, noiseBurst, hornStart: () => hornStart(), hornStop: () => hornStop() }, get dayNow() { return dayNow; }, player, S, inv, get game() { return game; }, get gfx() { return gfx; }, setQuality, get resScale() { return resScale; }, camera, renderer, scene, composer, bloom, sun, planTiles: (x, z) => world.update(x, z), world, prepareArea, weather, veh, enemies, dogs, ai, get aiMs() { return aiMs; }, spawnNishi: (variant, x = player.x + 30, z = player.z) => spawnNishi(variant || 'nishi', x, z), loot, npcObjs, setTime: t => { game.t = t; }, get cityMap() { return cityMap; }, roads, props, rigProps, metro, moveVehicle(v, x, z, y, a) {
   if (v.driven && drive && drive.v === v) { Object.assign(v, { x, z, y: y || 0, a }); drive.pv.teleport(x, y || 0, z, a); drive.dry = { x, y: y || 0, z, a }; player.x = x; player.z = z; player.y = y || 0; return; }
   gDel(vehGrid, v.id, v.x, v.z); Object.assign(v, { x, z, y, a, pitch: 0, roll: 0 }); gAdd(vehGrid, v.id, x, z);
   if (physParked.has(v.id)) phys.addParked(v.id, v.t, x, y || 0, z, a); // addParked replaces the old body

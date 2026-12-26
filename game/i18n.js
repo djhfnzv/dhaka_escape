@@ -40,7 +40,7 @@ const BN = {
   // inventory, kinds, vehicles
   'Food': 'খাবার', 'Water': 'পানি', 'Medkit': 'মেডকিট', 'Fuel can': 'জ্বালানির ক্যান', 'Scrap': 'স্ক্র্যাপ', 'Nail bat': 'পেরেক-ব্যাট', 'Cricket bat': 'ক্রিকেট ব্যাট',
   'food stall': 'খাবারের দোকান', 'water point': 'পানির কল', 'pharmacy': 'ফার্মেসি', 'hardware shop': 'হার্ডওয়্যারের দোকান', 'shop': 'দোকান', 'fuel station': 'পেট্রোল পাম্প',
-  'White sedan': 'সাদা সেডান', 'Sedan': 'সেডান', 'CNG auto-rickshaw': 'সিএনজি অটোরিকশা', 'Rickshaw': 'রিকশা', 'Bus': 'বাস', 'peacock rickshaw': 'ময়ূর রিকশা',
+  'White sedan': 'সাদা সেডান', 'Sedan': 'সেডান', 'CNG auto-rickshaw': 'সিএনজি অটোরিকশা', 'Rickshaw': 'রিকশা', 'Bus': 'বাস', 'Leguna': 'লেগুনা', 'Motorcycle': 'মোটরসাইকেল', 'Van-gari': 'ভ্যানগাড়ি', 'You climb on the van-gari. Pedalling uses stamina. H rings the bell.': 'ভ্যানগাড়িতে উঠলেন। প্যাডেল চালাতে দম লাগে। H চাপলে বেল বাজবে।', 'peacock rickshaw': 'ময়ূর রিকশা',
   'food (muri, bread, bananas)': 'খাবার (মুড়ি, পাউরুটি, কলা)', 'a water bottle': 'এক বোতল পানি', 'a medkit': 'একটি মেডকিট', 'scrap': 'স্ক্র্যাপ', 'a fuel can': 'একটি জ্বালানির ক্যান',
   '{n} food': '{n}টি খাবার', '{n} water': '{n} বোতল পানি', '{n} medkit': '{n}টি মেডকিট', '{n} medkits': '{n}টি মেডকিট', '{n} scrap': '{n}টি স্ক্র্যাপ', '{n} fuel can': '{n}টি জ্বালানির ক্যান', '{n} fuel cans': '{n}টি জ্বালানির ক্যান',
   // fire, bat, torch

@@ -13,3 +13,8 @@ docs/previews/
 .env
 .env.*
 .vercel/
+
+# the owner's raw model drops (zips, Blender sources): the game uses the packed copies in game/assets/
+models/
+# dry-run reports (re-creatable: node tools/trim_buildings.mjs --dry)
+docs/audit/trim_report.dry.json

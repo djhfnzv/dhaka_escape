@@ -121,6 +121,23 @@ export const VEHICLES = {
     vmax: 180 / 3.6, engine: 30000, brake: 80000, coast: 0.4, maxSteer: 0.5, steerFall: 0.05,
     k: 30, comp: 2.6, relax: 3.4, rest: 0.35, travel: 0.26, slip: 2.0, side: 1.0, hbSlip: 0.9, hbBrake: 30000, yaw: 0.8,
     rollX: 1.6, up: 14, upD: 4, upAir: 5, upAirD: 2.5, down: 0.002 },
+  // the owner's rigged vehicles (assets/rigged/vehicles; main.js sets wheels, r, hl, hw and y1 from the model at load)
+  leguna: { mass: 1000, hl: 2.05, hw: 0.8, y0: 0.32, y1: 2.0, com: 0.5, r: 0.27,
+    wheels: [[1.3, 0.62], [1.3, -0.62], [-1.3, 0.62], [-1.3, -0.62]], steer: 0b0011, drive: 0b1100, hand: 0b1100,
+    vmax: 80 / 3.6, engine: 3800, brake: 7000, coast: 0.5, maxSteer: 0.55, steerFall: 0.1,
+    k: 30, comp: 2.6, relax: 3.4, rest: 0.3, travel: 0.26, slip: 1.5, side: 1.0, hbSlip: 0.75, hbBrake: 6000, yaw: 0.6,
+    rollX: 1.8, up: 16, upD: 4, upAir: 5, upAirD: 2.5, down: 0.003 },
+  // a motorcycle balances: two outrigger wheels each end (not drawn) and a strong self-righting spring keep it up
+  moto: { mass: 180, hl: 1.0, hw: 0.4, y0: 0.32, y1: 1.2, com: 0.4, r: 0.3,
+    wheels: [[0.68, 0.2], [0.68, -0.2], [-0.68, 0.2], [-0.68, -0.2]], steer: 0b0011, drive: 0b1100, hand: 0b1100,
+    vmax: 120 / 3.6, engine: 1400, brake: 2400, coast: 0.45, maxSteer: 0.55, steerFall: 0.12,
+    k: 40, comp: 2.8, relax: 3.6, rest: 0.3, travel: 0.2, slip: 1.6, side: 1.0, hbSlip: 0.7, hbBrake: 1800, yaw: 0.3,
+    rollX: 4, up: 40, upD: 8, upAir: 10, upAirD: 4, down: 0.004 },
+  van: { mass: 140, hl: 1.3, hw: 0.62, y0: 0.34, y1: 1.2, com: 0.4, r: 0.36,
+    wheels: [[0.85, 0], [-0.85, 0.6], [-0.85, -0.6]], steer: 0b001, drive: 0b110, hand: 0b110,
+    vmax: 40 / 3.6, engine: 300, brake: 1000, coast: 0.6, maxSteer: 0.62, steerFall: 0.08,
+    k: 36, comp: 2.6, relax: 3.4, rest: 0.3, travel: 0.24, slip: 1.3, side: 1.0, hbSlip: 0.7, hbBrake: 800, yaw: 0.3,
+    rollX: 2.2, up: 22, upD: 5, upAir: 6, upAirD: 3, down: 0 },
 };
 const PROPS = { cone: { mass: 3.5 }, wbar: { mass: 28 } };
 const PARK_DV = 1.6;          // m/s of the hitter's velocity change that wakes a fixed parked vehicle
@@ -203,7 +220,7 @@ export async function createPhysics({ THREE = null, roads = null, gravity = -14,
     else if (M && M.roads) { PX = M.roads.map(r => r.slice(1)); PH = M.roadH || []; W = M.roads.map(r => r[0]); CLS = M.roads.map((r, i) => (M.roadInfo && M.roadInfo[i] ? M.roadInfo[i][0] : 5)); }
     else { PX = []; PH = []; W = []; CLS = []; }
     // deck segments: stride 12 = ax az bx bz ha hb  mlax mlaz mlbx mlbz (mitred half-width offsets)  th fb
-    const ds = [];
+    const ds = []; let lowDeckCut = 0;
     for (let i = 0; i < PX.length; i++) {
       const Hh = PH[i]; if (!Hh || !Hh.length) continue;
       const P = PX[i], n = P.length / 2; if (n < 2) continue;
@@ -229,12 +246,20 @@ export async function createPhysics({ THREE = null, roads = null, gravity = -14,
         // long segments (the expressway has spans of 700 m between vertices) in pieces of at most SPLIT m, each filed in
         // the cell of its own middle: filed whole, a span was solid only while the cell of its midpoint was streamed in,
         // and a car arriving from one end drove onto a deck that was drawn but not there
-        const m = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az) / SPLIT));
+        // (where it comes down below 2.5 m, in short pieces: 1 m on a footbridge, 2 m on a ramp, so the low-deck rule below
+        // judges each stretch by its own height and not by the high end of a long sloping segment)
+        const segL = Math.hypot(bx - ax, bz - az), m = Math.max(1, Math.ceil(segL / SPLIT), Math.min(ha, hb) < 2.5 ? Math.ceil(segL / (fb ? 1 : 2)) : 1);
         for (let q = 0; q < m; q++) {
           const t0 = q / m, t1 = (q + 1) / m, L = (a, b, t) => a + (b - a) * t;
           const x0 = L(ax, bx, t0), z0 = L(az, bz, t0), x1 = L(ax, bx, t1), z1 = L(az, bz, t1);
+          // low decks over another ground road (the half-size city made some ramps and stair feet overlap the road beside
+          // them): a footbridge's foot under 2.2 m standing on a carriageway gets no slab (traffic passes, people walk at
+          // ground level there); a vehicle ramp under 2.5 m keeps no side margin, so its slab stays off the next road
+          const hmax = Math.max(L(ha, hb, t0), L(ha, hb, t1)), cwAt = roads && roads.cwAt;
+          if (cwAt && fb && hmax < 2.2 && cwAt((x0 + x1) / 2, (z0 + z1) / 2, i, 0.3)) { lowDeckCut++; continue; }
+          const sh = cwAt && !fb && hmax < 2.5 ? (W[i] / 2) / hw : 1;
           put((x0 + x1) / 2, (z0 + z1) / 2, T_DECK << 24 | ds.length / 12);
-          ds.push(x0, z0, x1, z1, L(ha, hb, t0), L(ha, hb, t1), L(mx[k], mx[k + 1], t0), L(mz[k], mz[k + 1], t0), L(mx[k], mx[k + 1], t1), L(mz[k], mz[k + 1], t1), th, fb ? 1 : 0);
+          ds.push(x0, z0, x1, z1, L(ha, hb, t0), L(ha, hb, t1), L(mx[k], mx[k + 1], t0) * sh, L(mz[k], mz[k + 1], t0) * sh, L(mx[k], mx[k + 1], t1) * sh, L(mz[k], mz[k + 1], t1) * sh, th, fb ? 1 : 0);
         }
       }
     }
