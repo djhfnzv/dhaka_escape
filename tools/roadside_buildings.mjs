@@ -52,8 +52,9 @@ const SEG = []; // { ax, az, bx, bz, r }
 const elevated = i => Array.isArray(M.roadH[i]) && M.roadH[i].some(h => h > 0.3);
 M.roads.forEach((rd, i) => {
   const [cls, fl] = M.roadInfo[i], hw = rd[0] / 2;
+  const paved = cls <= 5 && !(fl & 32) && rd[0] >= 3; // footpaths on main and residential streets (roads.js)
   const r = elevated(i) ? hw + 2.5 // no building under a flyover, a ramp or a footbridge
-    : cls === 7 ? hw + 0.4 : cls <= 4 ? hw + PAVE + 0.3 : hw + 0.9;
+    : cls === 7 ? hw + 0.4 : paved ? hw + PAVE + 0.3 : hw + 0.9;
   for (let k = 1; k + 3 < rd.length; k += 2) SEG.push({ ax: rd[k], az: rd[k + 1], bx: rd[k + 2], bz: rd[k + 3], r });
 });
 for (const rl of M.rail || []) for (let k = 0; k + 3 < rl.length; k += 2) SEG.push({ ax: rl[k], az: rl[k + 1], bx: rl[k + 2], bz: rl[k + 3], r: 4 });
@@ -72,7 +73,25 @@ POLY.forEach((p, i) => { for (let a = Math.floor(p.x0 / PC); a <= Math.floor(p.x
 const inPoly = (x, z, f) => { let ins = false; for (let i = 0, j = f.length - 2; i < f.length; j = i, i += 2) { const xi = f[i], zi = f[i + 1], xj = f[j], zj = f[j + 1]; if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) ins = !ins; } return ins; };
 function inArea(x, z) { for (const i of pgrid.get(K(Math.floor(x / PC), Math.floor(z / PC))) || []) { const p = POLY[i]; if (x >= p.x0 && x <= p.x1 && z >= p.z0 && z <= p.z1 && inPoly(x, z, p.f)) return true; } return false; }
 const KEEP = [...Object.values(M.spots || {}).map(([x, z]) => [x, z, 30]), [400, -5475, 40], [1225, -4440, 30], [-1775, -3075, 30], [1220, -1000, 30]]; // story places (story_director STARTS)
-const keepClear = (x, z) => KEEP.some(([kx, kz, r]) => (x - kx) ** 2 + (z - kz) ** 2 < r * r);
+// monuments (game/assets/monuments/monuments.json): a few metres clear all round, and open squares in front where the
+// real place has one ([u0, u1, v0, v1] in the monument's frame, +v its front; local (u, v) -> x + u cos a + v sin a,
+// z - u sin a + v cos a)
+const MON = (() => { try { return JSON.parse(fs.readFileSync(join(ROOT, 'game', 'assets', 'monuments', 'monuments.json'), 'utf8')); } catch { return []; } })();
+const SQUARES = { shaheed_minar: [-34, 34, -16, 85] }; // the Shaheed Minar's plaza, out to the road
+// the airport's big pieces (r > 100: the airfield, the terminals) clear only their own ground (pads, 4 m round), not their whole circle
+const inPad = (P, u, v, m) => { let c = false; for (let i = 0, j = P.length - 1; i < P.length; j = i++) { const [a, b] = P[j], [p, q] = P[i]; if ((q > v) !== (b > v) && u < (a - p) * (v - q) / (b - q) + p) c = !c; const dx = p - a, dy = q - b, t = Math.max(0, Math.min(1, ((u - a) * dx + (v - b) * dy) / (dx * dx + dy * dy))); if (Math.hypot(u - a - t * dx, v - b - t * dy) < m) return true; } return c; };
+const nearMonument = (x, z) => MON.some(m => {
+  const dx = x - m.x, dz = z - m.z, d2 = dx * dx + dz * dz; if (d2 > (m.r + 8) ** 2) return false;
+  if (m.r <= 100) return true;
+  const c = Math.cos(m.a), s = Math.sin(m.a), u = dx * c - dz * s, v = dx * s + dz * c;
+  return (m.pads || []).some(p => p.p ? inPad(p.p, u, v, 4) : Math.sqrt(d2) < p.r + 4);
+}) || MON.some(m => {
+  if (m.open && m.open.some(([a, b, r]) => (x - a) ** 2 + (z - b) ** 2 < r * r)) return true; // forecourts open to the road
+  const S = SQUARES[m.id]; if (!S) return false;
+  const dx = x - m.x, dz = z - m.z, c = Math.cos(m.a), s = Math.sin(m.a), u = dx * c - dz * s, v = dx * s + dz * c;
+  return u > S[0] && u < S[1] && v > S[2] && v < S[3];
+});
+const keepClear = (x, z) => KEEP.some(([kx, kz, r]) => (x - kx) ** 2 + (z - kz) ** 2 < r * r) || nearMonument(x, z);
 
 // ---- placed buildings (oriented rectangles) and the overlap test
 const placed = [], bgrid = new Map(), BC = 16;
@@ -126,7 +145,7 @@ for (const i of order) {
   const P = simplify(rd.slice(1), 1.2);
   if (AREA && !P.some((v, k) => k % 2 === 0 && v >= AREA[0] && v <= AREA[2] && P[k + 1] >= AREA[1] && P[k + 1] <= AREA[3])) continue;
   tally.roads++;
-  const front = hw + (cls <= 4 ? PAVE + 0.35 : 1.25); // the facade line: behind the footpath (a residential street has none)
+  const front = hw + PAVE + 0.35; // the facade line: behind the footpath (every main and residential street has one)
   for (const side of [1, -1]) {
     const R = rng((SEED * 1000003) ^ (i * 2 + (side > 0 ? 0 : 1)) * 2654435761);
     for (let k = 0; k + 3 < P.length; k += 2) {

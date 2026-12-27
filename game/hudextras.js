@@ -39,7 +39,7 @@ body.cine-lb :is(#mates,#coords){opacity:0}
 @media (max-width:640px){#helpCard ul{grid-template-columns:1fr}}
 `;
 const KEYS = [
-  ['W A S D', 'Walk · mouse to look', 'হাঁটুন · মাউসে দেখুন'], ['Shift / Space', 'Run / jump', 'দৌড় / লাফ'],
+  ['W A S D', 'Walk · arrow keys to look', 'হাঁটুন · অ্যারো কি দিয়ে দেখুন'], ['Shift / Space', 'Run / jump', 'দৌড় / লাফ'],
   ['Click', 'Swing the bat', 'ব্যাট চালান'], ['E', 'Talk, search, use, have tea', 'কথা, খোঁজা, ব্যবহার, চা'],
   ['F', 'Get in or out of a vehicle', 'গাড়িতে ওঠা-নামা'], ['1 2 3', 'Eat, drink, medkit', 'খাওয়া, পানি, মেডকিট'],
   ['M', 'City map (★ = your task)', 'শহরের ম্যাপ (★ = আপনার কাজ)'], ['T / H', 'Torch or headlights / horn', 'টর্চ বা হেডলাইট / হর্ন'],

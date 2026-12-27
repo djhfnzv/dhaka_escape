@@ -35,6 +35,9 @@ import { createStreetProps } from './streetprops.js';
 import { createWorldStream } from './engine/worldstream.js';
 import { createFuelStations } from './fuelstations.js';
 import { createLandmarks, inLalbaghFort } from './landmarks.js';
+import { clearAirportBridges, createMonuments } from './monuments.js';
+import { randomLook } from './people.js';
+import { createSeatIK } from './seatik.js';
 import { createTunnel } from './tunnel.js';
 import { ROLES, CAST, BACKGROUNDS, BIO, mayDrive, mapBg } from './story.js';
 import { createDirector, BEAT, MUFTI_STEPS } from './story_director.js';
@@ -116,6 +119,7 @@ try {
   }
 } catch (e) { $('progt').textContent = t('Could not load the map: {e}', { e: e.message }); throw e; }
 const [HX, HZ] = M.half;
+clearAirportBridges(M); // Terminal 3's boarding bridges come with its model (monuments.js)
 // Lalbagh Fort's garden paths are mapped as service roads: inside its walls (landmarks.js) they are footpaths, not asphalt
 for (let i = 0; i < M.roads.length; i++) { const r = M.roads[i], info = M.roadInfo[i]; if (info[0] < 5 || info[0] > 6 || M.roadH[i]) continue; let all = true; for (let k = 1; k < r.length; k += 2) if (!inLalbaghFort(r[k], r[k + 1], 2)) { all = false; break; } if (all) { info[0] = 7; r[0] = 2.4; } }
 // Dhanmondi Lake's bridges are raised decks: the map has them at water level (two-vertex ways, so the build gave them
@@ -470,10 +474,15 @@ function fillCan(st) {
 // the tunnel under Lalbagh Fort (tunnel.js, WP7): a closed interior on empty land south of the river, reached by a fade
 const tunnel = createTunnel({ THREE, scene, createCanvas: () => document.createElement('canvas') });
 const marks = createLandmarks({ THREE, scene, inWater, launchAt: { x: 560.8, z: 2445.85, a: Math.atan2(-0.5121, 0.8589) } });
+// monuments.js: Dhaka's monuments and roundabouts (the owner's GLB models, assets/monuments/; docs/integration/monuments.md)
+const monuments = await createMonuments({ THREE, scene, loader: new GLTFLoader() });
+// a building on a monument's ground is left out: the OSM outline it replaces (by its middle), or a roadside building
+// touching it (any corner, with a metre to spare)
+const onMonument = ring => { if (monuments.skipRing(ring)) return true; for (let k = 0; k < ring.length; k += 2) if (monuments.blocks(ring[k], ring[k + 1], 1)) return true; return false; };
 world = createWorldStream({
   THREE, scene, baseUrl: WORLD, manifest: MANB, meshes: BMODE === 'osm', variants: BMODE === 'osm', // roadside: roadsidebuildings.js draws them
   materials: { wall: wallMats, shop: shopMat, roof: roofMat, ad: adMat },
-  skipBuilding: (ring, h, id) => BMODE === 'none' || (BMODE === 'osm' && skipListed.has(ring, id)) || metro.skipRing(ring, h) || roadInBuilding(ring, h) || fuel.skipRing(ring) || marks.skipRing(ring), // metro stations, buildings the viaduct cuts through, buildings on a road: not drawn, no collision
+  skipBuilding: (ring, h, id) => BMODE === 'none' || (BMODE === 'osm' && skipListed.has(ring, id)) || metro.skipRing(ring, h) || roadInBuilding(ring, h) || fuel.skipRing(ring) || marks.skipRing(ring) || onMonument(ring), // metro stations, buildings the viaduct cuts through, buildings on a road: not drawn, no collision
   radius: VIEW_MAX + 60, dropRadius: VIEW_MAX + 180, readyRadius: VIEW_MAX + 40, // the radius is fixed here, so it covers the largest view (high quality)
 });
 const roadside = BMODE === 'roadside' ? await createRoadsideBuildings({ THREE, scene, world }) : null; // the owner's building models along the roads
@@ -516,7 +525,7 @@ async function prepareArea(x, z) {
 }
 
 // ================================================================ collision helpers: water, free spots, road points
-function freeSpot(x, z, r) { const p = { x, z }; for (let i = 0; i < 4; i++) collide(p, r); return insideBuilding(p.x, p.z) ? null : p; }
+function freeSpot(x, z, r) { const p = { x, z }; for (let i = 0; i < 4; i++) collide(p, r); return insideBuilding(p.x, p.z) || monuments.solid(p.x, p.z, r) ? null : p; }
 function nearestRoadPoint(x, z, minW = 4, maxD = 400) {
   let best = null, bd = maxD * maxD;
   for (const r of GROUND_ROADS) if (r[0] >= minW) for (let i = 1; i < r.length; i += 2) {
@@ -577,7 +586,7 @@ let refreshTrees = () => {};
     if (useModels) { let rr = r, k = 0; while (k < SPECIES.length - 1 && rr > SPECIES[k][1]) { rr -= SPECIES[k][1]; k++; } const [, , lo, hi] = SPECIES[k]; tk[i] = k; ts[i] = lo + (hi - lo) * ((r * 7919) % 1); th[i] = ts[i] * (0.9 + ((r * 104729) % 1) * 0.2); tr[i] = r * 40; }
     else { tk[i] = 0; ts[i] = th[i] = k0; tr[i] = r * 6; }
     gAdd(treeGrid, i, x, z);
-    afterBuildings(x, z, () => { if (insideBuilding(x, z)) tHidden[i] = 1; }); // a tree standing inside a building is dropped once its tile loads
+    afterBuildings(x, z, () => { if (insideBuilding(x, z) || monuments.blocks(x, z, 1.5)) tHidden[i] = 1; }); // a tree standing inside a building is dropped once its tile loads
   });
   const cnt = new Int32Array(kinds.length);
   refreshTrees = (px, pz) => {
@@ -607,8 +616,8 @@ for (const r of GROUND_ROADS) {
       if (Math.abs(x) > HX || Math.abs(z) > HZ || inWater(x, z)) { last = -1; continue; }
       const ang = Math.atan2(-uz, ux);
       // ok: undefined until the buildings around are loaded, then false if it stands inside one (not drawn, no wire to it)
-      if (main) { const l = { x, z, a: ang + (side > 0 ? -Math.PI / 2 : Math.PI / 2), ok: undefined }; lamps.push(l); afterBuildings(x, z, () => { l.ok = !insideBuilding(x, z); }); }
-      else { const o = { x, z, a: ang, prev: last, tr: wr() < 0.15, sag: wrr(0.6, 1.6), ok: undefined }; poles.push(o); last = poles.length - 1; afterBuildings(x, z, () => { o.ok = !insideBuilding(x, z); }); }
+      if (main) { const l = { x, z, a: ang + (side > 0 ? -Math.PI / 2 : Math.PI / 2), ok: undefined }; lamps.push(l); afterBuildings(x, z, () => { l.ok = !insideBuilding(x, z) && !monuments.blocks(x, z); }); }
+      else { const o = { x, z, a: ang, prev: last, tr: wr() < 0.15, sag: wrr(0.6, 1.6), ok: undefined }; poles.push(o); last = poles.length - 1; afterBuildings(x, z, () => { o.ok = !insideBuilding(x, z) && !monuments.blocks(x, z); }); }
     }
     acc -= l;
   }
@@ -650,7 +659,7 @@ const WIRE_SEG = 6, wireCap = POLE_CAP * 5 * WIRE_SEG * 2;
 const wireGeo = new THREE.BufferGeometry(); wireGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(wireCap * 3), 3));
 const wires = new THREE.LineSegments(wireGeo, new THREE.LineBasicMaterial({ color: 0x151515 })); wires.frustumCulled = false; scene.add(wires);
 const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _v = new THREE.Vector3(), _s = new THREE.Vector3(1, 1, 1), UP = new THREE.Vector3(0, 1, 0);
-const props = createStreetProps({ THREE, scene, M, insideBuilding, heightAt: (x, z, y) => roads.heightAt(x, z, y) }), PS = { x: 0, z: 0, y: 0, day: 1, time: 8 };
+const props = createStreetProps({ THREE, scene, M, insideBuilding: (x, z) => insideBuilding(x, z) || monuments.blocks(x, z), heightAt: (x, z, y) => roads.heightAt(x, z, y) }), PS = { x: 0, z: 0, y: 0, day: 1, time: 8 };
 
 // ================================================================ physics (physics.js: Rapier WASM)
 // Static colliders (building walls, road decks, parapets, pillars, medians, pavements, speed breakers, metro columns,
@@ -672,13 +681,14 @@ for (const tl of world.loadedTiles()) phys.addBuildingTile(physKey(tl), tl.build
 // stray dogs. Fires and camps (safeList, Nishi section) are no-go circles for the Nishi.
 await stage(pick('Teaching the Nishi the streets…', 'নিশিরা রাস্তা চিনে নিচ্ছে…'), 66);
 const aiT0 = performance.now();
-const ai = await createAI({ THREE, roads, metro, attackDy: 2.5, talkRange: 7, buildBudgetMs: 2, isWater: (x, z) => inWater(x, z) })
+const ai = await createAI({ THREE, roads, metro, attackDy: 2.5, ground: (x, z) => monuments.heightAt(x, z, 99), talkRange: 7, buildBudgetMs: 2, isWater: (x, z) => inWater(x, z) })
   .catch(e => { $('progt').textContent = t('Could not load the map: {e}', { e: 'navigation (recast-navigation WASM from jsDelivr): ' + e.message }); throw e; });
 world.onTileLoaded(tl => ai.addBuildingTile(physKey(tl), tl.buildings)); // the stream has already dropped metro.skipRing buildings
 world.onTileUnloaded(tl => ai.removeBuildingTile(physKey(tl)));
 for (const tl of world.loadedTiles()) ai.addBuildingTile(physKey(tl), tl.buildings);
 fuel.addColliders(phys, ai); // station shops, pump islands, pillars and price boards
 tunnel.addColliders(phys, ai); // the tunnel's vault walls, stairs, landings and grille
+monuments.addColliders(phys, ai); // the monuments' boxes, and their walls and basins for the Nishi
 marks.addColliders(phys, ai); // the mosque's walls, floors, galleries and stairs; the launch's decks, rails and stairs
 console.log('[load] ai (recast-navigation', ai.stats().recast + ') ready in', Math.round(performance.now() - aiT0), 'ms,', ai.stats().statics);
 function refreshFurniture(x, z) {
@@ -758,6 +768,7 @@ for (const t of ['leguna', 'moto', 'van']) {
 }
 const SEDAN_COLS = [[0xf2f2ef, 52], [0xe8e4da, 8], [0xb9bdc3, 14], [0x17191c, 9], [0x6b7076, 7], [0x5c1621, 4], [0x223f72, 3], [0x9e1d1d, 3]];
 const pickW = L => { let r = wr() * L.reduce((s, x) => s + x[1], 0); for (const [c, w] of L) if ((r -= w) <= 0) return c; return L[0][0]; };
+const pickW_ = (L, rnd) => { let r = rnd() * L.reduce((s, x) => s + x[1], 0); for (const [c, w] of L) if ((r -= w) <= 0) return c; return L[0][0]; };
 const CNG_COLS = [0x2f8f3a, 0x3a9a44, 0x2b7d36, 0x2f8f3a, 0x7c8288];
 const ART = [0xe8317a, 0x19a7a0, 0xf6b93b, 0x2f6fd6, 0xd93a2b, 0x46b04a, 0x8e44ad];
 const BUS_COLS = [0xb8322a, 0x2a5aa8, 0x2f8a55, 0xd9a21b, 0x8c8f93, 0xe0e0d8, 0x7a2e8c];
@@ -1125,6 +1136,46 @@ const atTeaCounter = () => { if (!airTea || player.veh) return false; const c = 
     airTea = { st, g: made.root, ch: made.ch, lastSnack: -1e9 };
   }
 }
+// the car park in front of Terminals 1 and 2: its aisles are mapped (four lanes across, u 13..64 in the terminal's frame),
+// the bays between them are not. White bay lines on the model's paving, and cars and motorcycles left in about three bays of four.
+// Placed after the story's own vehicles and from its own seed (not wr()), so saved vehicle ids and the rest of the
+// seeded city stay as they were.
+{
+  const T12 = monuments.list.find(m => m.id === 'airport_t12');
+  if (T12) {
+    let sd = 7121; const rnd = () => ((sd = (sd * 1103515245 + 12345) >>> 0) / 4294967296);
+    const pickR = L => L[Math.floor(rnd() * L.length)];
+    const tea = airTea ? airTea.st.W(0, 0) : { x: 400, z: -5475 };
+    const STRIPS = [[61.4, 67.6], [71.6, 77.2], [80.8, 85.6]], U0 = 15, U1 = 62, BAY = 2.6;
+    const headV = Math.atan2(-Math.cos(T12.a), Math.sin(T12.a)); // along the terminal's +v (local +v in world: (sin a, cos a))
+    // the terminal's model paves the bays (LotPave): only their white lines are drawn here, over it
+    const lines = canvasTex(64, (g, S) => { g.clearRect(0, 0, S, S); g.fillStyle = '#ecece6'; g.fillRect(0, 0, 3, S * 0.92); });
+    const padMat = new THREE.MeshLambertMaterial({ map: lines, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
+    let nCar = 0, nMoto = 0;
+    for (const [v0, v1] of STRIPS) {
+      const vm = (v0 + v1) / 2, c = monuments.W(T12, (U0 + U1) / 2, vm), n = Math.round((U1 - U0) / BAY);
+      const pad = new THREE.Mesh(new THREE.PlaneGeometry(n * BAY, v1 - v0).rotateX(-Math.PI / 2), padMat);
+      const uv = pad.geometry.attributes.uv; for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * n, uv.getY(i));
+      pad.position.set(c.x, 0.03, c.z); pad.rotation.y = T12.a; pad.receiveShadow = true; pad.renderOrder = 2; scene.add(pad);
+      const nose = rnd() < 0.5 ? 0 : Math.PI; // a row parks nose in, mostly the same way
+      for (let k = 0; k < n; k++) {
+        const u = U0 + (k + 0.5) * BAY * (U1 - U0) / (n * BAY), p = monuments.W(T12, u, vm);
+        if (Math.hypot(p.x - tea.x, p.z - tea.z) < 5.5 || rnd() > 0.74) continue; // the tea stall; empty bays
+        const r = rnd(), a0 = headV + (rnd() < 0.85 ? nose : Math.PI - nose);
+        const put = (t, q, a, color) => {
+          if (!VT[t] || !vehOK(q.x, q.z, a, t)) return;
+          const v = { id: veh.length, t, x: q.x, z: q.z, a, color, fuel: Math.round(5 + rnd() * 60), driven: false, moved: false, lot: true };
+          veh.push(v); gAdd(vehGrid, v.id, q.x, q.z); parkCheck(v); t === 'moto' ? nMoto++ : nCar++;
+        };
+        if (r < 0.22) { // two or three motorcycles side by side in one bay
+          const m = rnd() < 0.5 ? 2 : 3;
+          for (let j = 0; j < m; j++) put('moto', monuments.W(T12, u - BAY / 2 + BAY * (j + 0.5) / m, vm + (rnd() - 0.5) * 0.6), a0 + (rnd() - 0.5) * 0.25, pickR(MOTO_COLS));
+        } else put('sedan', monuments.W(T12, u + (rnd() - 0.5) * 0.25, vm), a0 + (rnd() - 0.5) * 0.06, pickW_(SEDAN_COLS, rnd));
+      }
+    }
+    console.log('[load] airport car park:', nCar, 'cars,', nMoto, 'motorcycles');
+  }
+}
 { const s = M.spots.ghat; await world.ready(s[0], s[1]); const p = nearestRoadPoint(s[0], s[1], 2, 300); GHAT = { x: p.x, z: p.z }; }
 console.log('[load] story areas (6 survivors + Sadarghat) placed in', Math.round(performance.now() - storyT0), 'ms');
 const beam = new THREE.Mesh(new THREE.CylinderGeometry(1.2, 1.2, 260, 12, 1, true).translate(0, 130, 0), new THREE.MeshBasicMaterial({ color: 0xf6b93b, transparent: true, opacity: 0.28, depthWrite: false, fog: false, side: THREE.DoubleSide }));
@@ -1273,6 +1324,7 @@ const NISHI_KIND = {
   nishi: { hp: 3, dmg: 11, killed: 'The Nishi breaks into smoke.', run: 'You run the Nishi down. It bursts into smoke.' },
   chaya: { hp: 1, dmg: 7, killed: 'The Chaya flickers out.', run: 'You run the Chaya down. It scatters like smoke.', hint: 'A Chaya: a fast shadow. Fragile, but it comes from the side.' },
   petni: { hp: 3, dmg: 9, killed: 'The Petni shrieks and dissolves.', run: 'You run the Petni down. Her wail cuts off.', hint: 'A Petni is wailing. Her cry calls the other Nishi. Find her first.' },
+  skondhokata: { hp: 5, dmg: 18, killed: 'The Skondhokata drops his lantern and is gone.', run: 'You run the Skondhokata down. His lantern rolls away, still lit.', hint: 'A Skondhokata: a headless man with a lantern. He cannot see you; keep out of his lantern light.' },
   daanob: { hp: 7, dmg: 26, killed: 'The Daanob crumbles into ash.', run: 'You ram the Daanob. It bursts into ash.', hint: 'A Daanob. It is slow, but its blow is heavy. Step back when it raises its arms.' },
 };
 const nishiHinted = new Set(); // per session: each kind is introduced once (nothing about Nishi is saved)
@@ -1281,10 +1333,12 @@ const nishiHinted = new Set(); // per session: each kind is introduced once (not
 function pickNishiVariant() {
   const depth = Math.max(0, Math.sin(Math.PI * (((game.t - 19 + 24) % 24) / 10))), dd = game.day - 1; // 0 at dusk and dawn, 1 at midnight
   let petniNear = 0; for (const e of enemies) if (e.v === 'petni' && e.hp > 0 && Math.hypot(e.x - player.x, e.z - player.z) < 150) petniNear++;
+  let skNear = 0; for (const e of enemies) if (e.v === 'skondhokata' && e.hp > 0 && Math.hypot(e.x - player.x, e.z - player.z) < 150) skNear++;
   const w = { nishi: 1, chaya: Math.min(0.9, 0.06 + 0.14 * dd + 0.2 * depth), daanob: dd ? Math.min(0.6, 0.08 * dd + 0.15 * depth) : 0.04 * depth,
+    skondhokata: dd && !skNear ? 0.04 + 0.03 * Math.min(dd, 3) + 0.04 * depth : 0, // the headless lantern man: from night 2, one at a time
     petni: petniNear < (game.day >= 3 ? 2 : 1) ? 0.03 + 0.03 * Math.min(game.day, 4) + 0.05 * depth : 0 };
-  let r = Math.random() * (w.nishi + w.chaya + w.daanob + w.petni);
-  for (const k of ['chaya', 'daanob', 'petni']) { if ((r -= w[k]) < 0) return k; }
+  let r = Math.random() * (w.nishi + w.chaya + w.daanob + w.petni + w.skondhokata);
+  for (const k of ['chaya', 'daanob', 'petni', 'skondhokata']) { if ((r -= w[k]) < 0) return k; }
   return 'nishi';
 }
 // A Nishi appears 35-75 m away on walkable ground, out of sight behind buildings when possible, never within 16 m of a
@@ -1322,6 +1376,7 @@ function nishiSound(e, what) {
     if (v === 'daanob') { tone(70, 52, 0.75, 'sawtooth', 0.07 * k); noiseBurst(0.7, 180, 0.09 * k); } // a low growl: the wind-up
     else if (v === 'chaya') { tone(1200, 1900, 0.08, 'sine', 0.025 * k); noiseBurst(0.06, 3000, 0.03 * k); }
     else if (v === 'petni') tone(700, 420, 0.25, 'triangle', 0.035 * k);
+    else if (v === 'skondhokata') { tone(330, 290, 0.3, 'square', 0.02 * k); noiseBurst(0.2, 600, 0.06 * k); } // the lantern rattles; a grunt from no mouth
     else noiseBurst(0.16, 1500, 0.05 * k); // a hiss
   } else if (what === 'slam') { noiseBurst(0.3, 260, 0.25 * k); tone(55, 32, 0.35, 'square', 0.12 * k); }
   else if (what === 'wail') { tone(480, 760, 0.7, 'sine', 0.045 * k); tone(760, 380, 1.1, 'triangle', 0.035 * k, 0.6); tone(500, 520, 1.6, 'sine', 0.02 * k, 0.2); }
@@ -1592,9 +1647,10 @@ function updateDriving(dt, day) {
   // camera: driver's seat (first person) or chase (third person)
   camState.yaw *= 1 - Math.min(1, (thr ? 1.5 : 0.3) * dt);
   if (!game.tp) {
-    const [lx, ly, lz] = { sedan: MOD.sedan.fromGLB ? [-0.19, 1.2, 0.37] : [-0.15, 1.2, 0.36], cng: MOD.cng.fromGLB ? [0.17, 1.33, 0] : [0.35, 1.5, 0], rick: [0.1, 1.85, 0], bus: MOD.bus.eye || [4.4, 2.2, 0.68], van: [0.1, 1.85, 0], moto: [-0.12, 1.5, 0], leguna: [0.85, 1.6, 0.34] }[v.t] || [0, 1.5, 0]; // the driver's eyes
+    const [lx, ly, lz] = { sedan: MOD.sedan.fromGLB ? [-0.1, 1.19, 0.37] : [-0.15, 1.2, 0.36], cng: MOD.cng.fromGLB ? [0.27, 1.43, 0] : [0.35, 1.5, 0], rick: [0.3, 1.72, 0], bus: MOD.bus.eye || [4.4, 2.2, 0.68], van: [0.3, 1.72, 0], moto: [-0.18, 1.54, 0], leguna: [0.99, 1.51, 0.34] }[v.t] || [0, 1.5, 0]; // the driver's eyes
     camera.position.copy(_v.set(lx, ly, lz).applyQuaternion(D.g.quaternion).add(D.g.position)); // the seat, tilted with the body
-    camera.rotation.set(clamp(camState.pitch - 0.18, -0.6, 0.5) + q.pitch + (v.t === 'sedan' ? 0.035 : 0), v.a - Math.PI / 2 + camState.yaw, 0); // (eyes a touch up the road over a sedan's dash)
+    const down = { sedan: 0.145, bus: 0.32, moto: 0.4, rick: 0.42, van: 0.42, cng: 0.22, leguna: 0.24 }[v.t] ?? 0.18; // looking down to the wheel, the dials or the handlebar
+    camera.rotation.set(clamp(camState.pitch - down, -0.7, 0.5) + q.pitch, v.a - Math.PI / 2 + camState.yaw, 0);
     camState.pos.copy(camera.position);
     return;
   }
@@ -1914,6 +1970,7 @@ function placeName() {
   return best ? pick(best[3], best[4]) : pick('Dhaka', 'ঢাকা');
 }
 function objective() {
+  if (game.dev) return null; // dev mode: no missions
   { const so = director.objective(); if (so !== undefined) return so; } // the story's beat owns the objective (null: none)
   if (game.won) return null;
   if (game.q >= QUESTS.length) { const g = marks.launchGate || GHAT; return { text: pick('Board the launch at Sadarghat between 5 and 7 AM', 'ভোর ৫টা থেকে ৭টার মধ্যে সদরঘাটে লঞ্চে উঠুন'), x: g.x, z: g.z }; }
@@ -1932,7 +1989,7 @@ const miniCtx = $('mini').getContext('2d'); let miniZ = 1;
 function hexCss(h) { return '#' + h.toString(16).padStart(6, '0'); }
 
 // ================================================================ input
-const keys = {}; let locked = false, dragLook = false, lockWorked = false;
+const keys = {}; let locked = false, lockWorked = false;
 // controllers (gamepad.js): buttons arrive as the same key events, sticks and triggers as analogue values in pad.state
 const pad = createGamepad({
   onConnect: () => say(t('Controller connected. Left stick walk, right stick look, RT attack or throttle, B use, X vehicle, Start pause.')),
@@ -1981,6 +2038,10 @@ function pollPad(dt) {
   padCtx.screen = padScreen(); padCtx.inVehicle = !!player.veh;
   pad.poll(padCtx);
   touch.update({ screen: padCtx.screen, inVehicle: !!player.veh, riding: !!ride, coop: coop() });
+  if (padCtx.screen === 'game' && (player.veh || ride || seatIn) && !conOpen) { // the arrow keys look around from a vehicle or a seat (on foot: the movement code)
+    const ax = (keys.ArrowLeft ? 1 : 0) - (keys.ArrowRight ? 1 : 0), ay = (keys.ArrowUp ? 1 : 0) - (keys.ArrowDown ? 1 : 0);
+    if (ax || ay) { camState.yaw += ax * 2 * dt; camState.pitch = clamp(camState.pitch + ay * 1.1 * dt, -0.3, 0.8); }
+  }
   if (!GP.active || padCtx.screen !== 'game') return;
   if (player.veh || ride || seatIn) { camState.yaw -= GP.lookX * 2.4 * dt; camState.pitch = clamp(camState.pitch - GP.lookY * 1.2 * dt, -0.3, 0.8); }
   else { player.yaw -= GP.lookX * 2.8 * dt; player.pitch = clamp(player.pitch - GP.lookY * 2 * dt, -1.4, 1.4); }
@@ -2025,17 +2086,12 @@ addEventListener('keydown', e => {
   if (e.code === 'KeyV') { if (game.bat > 1) say(t('Your bat is already studded with nails.')); else if (inv.scrap < (perk('mechanic') ? 3 : 5)) say(t('Upgrading the bat needs {c} scrap.', { c: perk('mechanic') ? 3 : 5 })); else { inv.scrap -= perk('mechanic') ? 3 : 5; game.bat = 2; batMesh.children[1].material.color.setHex(0x8f8f95); renderInv(); say(t('Nail bat ready: hits twice as hard.')); sfx('pick'); } }
 });
 addEventListener('keyup', e => { keys[e.code] = false; if (e.code === 'KeyH') hornStop(); if (e.code === 'KeyB') vchat?.setPTT(false); });
-addEventListener('mousemove', e => {
-  if (!(locked || dragLook) || game.paused || cityMap.isOpen()) return;
-  if (player.veh || ride || seatIn) { camState.yaw -= e.movementX * 0.003; camState.pitch = clamp(camState.pitch - e.movementY * 0.002, -0.3, 0.8); return; }
-  player.yaw -= e.movementX * 0.0022; player.pitch = clamp(player.pitch - e.movementY * 0.0022, -1.4, 1.4);
-});
+// no mouse or trackpad look (the owner's choice): the arrow keys look around, on foot and in a vehicle. A click still
+// swings the bat and locks the pointer (hidden, so it does not wander over the HUD); Esc frees it and pauses.
 $('c').addEventListener('mousedown', e => {
   if (game.paused || game.dead || conOpen) return;
-  if (e.button === 2) { dragLook = true; return; }
   if (e.button === 0) { if (!locked) tryLock(); if (!player.veh && !ride && !seatIn) swing(); }
 });
-addEventListener('mouseup', e => { if (e.button === 2) dragLook = false; });
 addEventListener('contextmenu', e => e.preventDefault());
 document.addEventListener('pointerlockchange', () => {
   locked = document.pointerLockElement === $('c');
@@ -2164,7 +2220,7 @@ function updateWeather(dt, hours) {
   W.rain = lerp(W.rain, W.target, 1 - Math.exp(-0.4 * dt));
   W.flood = clamp(W.flood + (W.rain > 0.45 ? 0.16 * W.rain : -0.09) * hours, 0, 0.85);
   // drops
-  rainLines.visible = W.rain > 0.02 && !marks.indoors(camera.position.x, camera.position.y - 1.6, camera.position.z) && !tunnel.indoors(camera.position.x, camera.position.y - 1.6, camera.position.z); rainMat.opacity = W.rain * 0.45;
+  rainLines.visible = W.rain > 0.02 && !marks.indoors(camera.position.x, camera.position.y - 1.6, camera.position.z) && !tunnel.indoors(camera.position.x, camera.position.y - 1.6, camera.position.z) && !monuments.indoors(camera.position.x, camera.position.y - 1.6, camera.position.z); rainMat.opacity = W.rain * 0.45;
   if (rainLines.visible) {
     const a = rainGeo.attributes.position.array, cx = camera.position.x, cy = camera.position.y - 6, cz = camera.position.z;
     for (let i = 0; i < DROPS; i++) {
@@ -2201,7 +2257,7 @@ function migrateSave(d) {
   return migrateSave(d); // on to v4
 }
 function saveGame() {
-  if (coop() || coopUsed) return;
+  if (coop() || coopUsed || game.dev) return; // (dev mode never touches the saved game)
   if (game.dead || game.won || $('start').style.display !== 'none') return;
   try {
     const data = {
@@ -2233,7 +2289,7 @@ function resetWorld() {
   loot.forEach((l, i) => { l.empty = 0; setCrate(i); }); crates.instanceMatrix.needsUpdate = true;
   batMesh.visible = true; batMesh.children[1].material.color.setHex(0xc8a06a);
 }
-function newGame(char) {
+function newGame(char, opts = {}) { // opts.story: false starts no story (dev mode)
   const wasStory = !!(game && game.story); // (the start screen's background game is not a story run)
   metro.cancelRide();
   resetWorld();
@@ -2241,7 +2297,7 @@ function newGame(char) {
   Object.assign(inv, { food: 3, water: 3, med: 2, scrap: 2, fuel: 0 }); // every friend sets out with 3 food, 3 water, 2 medkits
   Object.assign(player, { yaw: Math.atan2(-(npcObjs.rahim.x - spawn.x), -(npcObjs.rahim.z - spawn.z)), pitch: 0 }); placePlayer(spawn.x, 0, spawn.z);
   game = { t: 8, day: 1, kills: 0, dead: false, paused: game.paused, bat: 1, q: 0, qa: false, ayeshaT: 0, pins: [], won: false, char: char || game.char || randomChar(), tp: game.tp };
-  if (game.char && game.char.role && (char || wasStory)) director.start(game.char.role); // the five-friends story: day 0, the prologue start
+  if (game.char && game.char.role && (char || wasStory) && opts.story !== false) director.start(game.char.role); // the five-friends story: day 0, the prologue start
   rebuildPlayerModel();
   Object.assign(weather, { rain: 0, target: 0, left: 0, flood: 0, did1: false, flash: 0 });
   renderInv();
@@ -2426,7 +2482,7 @@ function update(dt) {
   if (night) {
     if (!nightWarned) { nightWarned = true; say(t('Night falls. The Nishi are walking. Stay near fire, or keep moving.')); }
     spawnT -= dt;
-    if (spawnT <= 0 && (!coop() || net.isHost) && director.nishiAllowed() && !inTunnel && enemies.filter(e => e.hp > 0).length < Math.min(14, 3 + game.day * 2)) { spawnNishi(); spawnT = rand(3, 8) / Math.min(3, game.day); }
+    if (spawnT <= 0 && !game.dev && (!coop() || net.isHost) && director.nishiAllowed() && !inTunnel && enemies.filter(e => e.hp > 0).length < Math.min(14, 3 + game.day * 2)) { spawnNishi(); spawnT = rand(3, 8) / Math.min(3, game.day); }
     if (game.story && game.day >= 2 && game.day <= 4 && (trainHaltT -= dt) <= 0) { // WP5: a train stops between stations at night
       trainHaltT = rand(300, 700); const tr = metro.haltTrain(rand(25, 50), player.x, player.z);
       if (tr && metro.riding() && metro.riderPose()?.halted) say(pick('The train shudders to a stop between stations. The lights hum. Something taps on the roof.', 'ট্রেনটা দুই স্টেশনের মাঝে ঝাঁকুনি দিয়ে থেমে গেল। বাতি গুনগুন করছে। ছাদে কিছু একটা টোকা দিচ্ছে।'));
@@ -2518,7 +2574,8 @@ function update(dt) {
   aiMs += (performance.now() - aiT - aiMs) * 0.05;
 
   // survival
-  const sheltered = (player.veh && !OPEN.has(player.veh.t)) || (!player.veh && (marks.indoors(player.x, player.y, player.z) || tunnel.indoors(player.x, player.y, player.z)));
+  const sheltered = (player.veh && !OPEN.has(player.veh.t)) || (!player.veh && (marks.indoors(player.x, player.y, player.z) || tunnel.indoors(player.x, player.y, player.z) || monuments.indoors(player.x, player.y, player.z)));
+  if (game.dev) Object.assign(S, { hp: 100, food: 100, water: 100 }); // dev mode: nothing wears you down
   S.food = Math.max(0, S.food - dt * 0.1 * (sprint ? 1.6 : 1));
   S.water = Math.max(0, S.water - dt * 0.15 * (sprint ? 1.8 : 1));
   if (W.rain > 0.3 && !sheltered) S.water = Math.min(100, S.water + W.rain * 0.35 * dt);
@@ -2586,10 +2643,15 @@ function update(dt) {
     e.g.scale.setScalar(Math.max(0.01, a.fade));
     if (e.ch) {
       if (a.anim === 'Float' && e.ch.current() === 'Wail') e.ch.play('Float', 0.4); // the wail is over
+      if (e.ch.walker) { // the owner's ghosts walk: stand, stalk or run by their speed (between blows and wails)
+        const cur = e.ch.current(), busy = cur === 'Attack' || (cur === 'Wail' && a.anim === 'Wail') || a.anim === 'Attack';
+        if (!busy && e.hp > 0) { const sp = Math.hypot(a.vx || 0, a.vz || 0), run = sp > 2.6;
+          e.ch.play(sp < 0.3 ? (e.v === 'skondhokata' ? 'Search' : 'Idle') : run ? 'Chase' : 'Stalk', 0.3, sp < 0.3 ? 1 : clamp(sp / (run ? 3.6 : 1.4), 0.6, 1.5)); }
+      }
       if (e.v === 'chaya') e.ch.setOpacity((0.45 + 0.2 * Math.sin(e.ph * 3.1) * Math.sin(e.ph * 7.3) + (Math.random() < 0.04 ? -0.3 : 0)) * a.fade); // a flickering shadow
       if (d < 120) e.ch.update(dt);
     }
-    e.ph += dt * (e.v === 'daanob' ? 1.6 : 3); e.g.position.set(e.x, e.y + Math.sin(e.ph) * (e.v === 'daanob' ? 0.04 : 0.12) + 0.1 + (e.y < 1 ? W.flood * 0.5 : 0), e.z); e.g.rotation.y = a.yaw;
+    e.ph += dt * (e.v === 'daanob' ? 1.6 : 3); e.g.position.set(e.x, e.y + (e.ch?.walker ? 0 : Math.sin(e.ph) * (e.v === 'daanob' ? 0.04 : 0.12) + 0.1) + (e.y < 1 ? W.flood * 0.5 : 0), e.z); // (the walking ghosts keep their feet down) e.g.rotation.y = a.yaw;
     // vehicles: one hit breaks a Nishi; a Daanob takes damage by speed (1 s between hits) and needs a fast ram
     e.hitT -= dt;
     if (e.hp > 0 && e.hitT <= 0 && v && D && Math.abs(D.speed) > 4 && d < VT[v.t].hl + 0.6 && Math.abs(e.y - (v.y || 0)) < 2) {
@@ -2623,8 +2685,8 @@ function update(dt) {
   if (game.q >= QUESTS.length) {
     const g = marks.launchGate || GHAT, onBoard = marks.launchGate ? marks.aboard(player.x, player.y, player.z) : Math.hypot(GHAT.x - player.x, GHAT.z - player.z) < 30;
     const Lc = marks.launch;
-    if (Lc && Lc.voyage && Lc.voyage.departed) { if (!game.story && Lc.state().s > 600) return win(); } // classic mode: the ending once she is well out on the river
-    else if (onBoard && game.t >= 5 && game.t < 7 && !game.story) { if (!Lc || !Lc.depart) return win(); Lc.depart(); say(pick('MV Bhorer Alo casts off. Hold on.', 'এমভি ভোরের আলো ঘাট ছাড়ল। শক্ত করে ধরুন।')); }
+    if (Lc && Lc.voyage && Lc.voyage.departed) { if (!game.story && !game.dev && Lc.state().s > 600) return win(); } // classic mode: the ending once she is well out on the river
+    else if (onBoard && game.t >= 5 && game.t < 7 && !game.story && !game.dev) { if (!Lc || !Lc.depart) return win(); Lc.depart(); say(pick('MV Bhorer Alo casts off. Hold on.', 'এমভি ভোরের আলো ঘাট ছাড়ল। শক্ত করে ধরুন।')); }
     if (onBoard || Math.hypot(g.x - player.x, g.z - player.z) < 40) {
       ghatMsg -= dt;
       if (ghatMsg <= 0) { ghatMsg = 20; say(onBoard ? tpl(pick('You are aboard. The launch leaves at dawn, 5 to 7 AM. It is {t}. Hold on until then.', 'আপনি লঞ্চে উঠেছেন। লঞ্চ ছাড়বে ভোর ৫টা থেকে ৭টার মধ্যে। এখন {t}। ততক্ষণ টিকে থাকুন।'), { t: clockText() }) : tpl(pick('The launch leaves at dawn, 5 to 7 AM. It is {t}. Walk up the gangway and wait aboard.', 'লঞ্চ ছাড়বে ভোর ৫টা থেকে ৭টার মধ্যে। এখন {t}। সিঁড়ি দিয়ে লঞ্চে উঠে অপেক্ষা করুন।'), { t: clockText() })); }
@@ -2634,8 +2696,9 @@ function update(dt) {
   // uploads at most 2 meshes a frame on its own)
   roads.setVisibleAround(player.x, player.z, VR + 100);
   if (cratesDirty) refreshCrates(crateAt.x, crateAt.z); // a crate emptied or refilled
+  monuments.tick(dt, !!game.story && game.story.beat < BEAT.DAY1 && !blackout); // the fountains run on the normal day, until the white light
   slowT -= dt;
-  if (slowT <= 0) { slowT = 0.3; updateRoute(false); world.update(player.x, player.z); streamBusy = world.stats().pending > 0; refreshVehicles(player.x, player.z); syncParked(player.x, player.z); syncAiVehicles(player.x, player.z); refreshFurniture(player.x, player.z); fuel.update(player.x, player.z, VR + 60, blackout ? 0 : 1 - dayNow); marks.update(player.x, player.z, VR + 60, blackout ? 0 : 1 - dayNow); /* the white light: every lamp and sign dies */ refreshTrees(player.x, player.z); refreshCrates(player.x, player.z); for (const t of flatTiles.values()) for (const m of t.meshes) { const g = m.geometry; if (!g.boundingSphere) g.computeBoundingSphere(); const bs = g.boundingSphere; m.visible = Math.hypot(bs.center.x - player.x, bs.center.z - player.z) - bs.radius < VR + 100; } metro.setVisibleAround(player.x, player.z, VR + 150); updateBarks(); updateNightCall(0.3); }
+  if (slowT <= 0) { slowT = 0.3; updateRoute(false); world.update(player.x, player.z); streamBusy = world.stats().pending > 0; refreshVehicles(player.x, player.z); syncParked(player.x, player.z); syncAiVehicles(player.x, player.z); refreshFurniture(player.x, player.z); fuel.update(player.x, player.z, VR + 60, blackout ? 0 : 1 - dayNow); marks.update(player.x, player.z, VR + 60, blackout ? 0 : 1 - dayNow); monuments.update(player.x, player.z, VR + 60, blackout ? 0 : 1 - dayNow, dayNow); /* the white light: every lamp and sign dies */ refreshTrees(player.x, player.z); refreshCrates(player.x, player.z); for (const t of flatTiles.values()) for (const m of t.meshes) { const g = m.geometry; if (!g.boundingSphere) g.computeBoundingSphere(); const bs = g.boundingSphere; m.visible = Math.hypot(bs.center.x - player.x, bs.center.z - player.z) - bs.radius < VR + 100; } metro.setVisibleAround(player.x, player.z, VR + 150); updateBarks(); updateNightCall(0.3); }
 
   if (S.hp <= 0 && !game.dead) die();
 }
@@ -2786,6 +2849,7 @@ function locomote(ch, L, x, z, yaw, dt, wade, still) {
   return { clip, ts, off: L.off };
 }
 const myLoco = { spd: 0, lx: 0, lz: 0 };
+const seatIK = createSeatIK(THREE);
 function updatePlayerModel(dt, moving, sprint) {
   myMove.moving = !!moving; myMove.sprint = !!sprint; // for the co-op pose
   const m = playerModel, v = player.veh; if (!m) return;
@@ -2797,11 +2861,14 @@ function updatePlayerModel(dt, moving, sprint) {
       const o = SEATS[v.t][0]; m.position.set(o[0], o[1], o[2]); m.rotation.set(0, Math.PI / 2, 0);
       if (PEDAL.has(v.t)) playerChar.play('Pedal', 0.25, clamp(Math.abs(drive.speed) / 4, 0.05, 1.6)); else playerChar.play('Sit', 0.25);
       if (playerChar.bat) playerChar.bat.visible = false; playerChar.update(dt);
+      if (playerChar.seatFor !== drive) { seatIK.attach(playerChar, drive, v.t); playerChar.seatFor = drive; }
+      seatIK.apply(playerChar); // hands on the wheel or the handlebar, a car driver's feet on the pedals (seatik.js)
     } else {
       m.position.set(v.t === 'rick' ? 0.12 : 0.4, v.t === 'rick' ? 0.12 : 0.02, 0); m.rotation.set(0, Math.PI / 2, 0);
       walkPh += Math.abs(drive.speed) * dt * 1.6; animatePerson(m, walkPh, v.t === 'rick' ? Math.min(1, Math.abs(drive.speed)) : 0);
     }
   } else {
+    if (playerChar?.seatFor) { seatIK.detach(playerChar); playerChar.seatFor = null; }
     if (m.parent !== scene) scene.add(m);
     m.visible = game.tp && !v;
     m.position.set(player.x, player.y, player.z); m.rotation.set(0, player.yaw + Math.PI, 0);
@@ -3116,7 +3183,7 @@ const director = createDirector({
     const v = addVeh(t, p.x, p.z, Math.atan2(-(p.z - z), p.x - x) || 0, { color, fuel: 80, checked: true }); refreshVehicles(player.x, player.z); return v;
   },
   addPerson(x, z) { // a passer-by (day 0): a random look, a survivor agent that strolls
-    const f = Math.random() < 0.45, look = { female: f, skin: any(CH.skin), shirt: any(CH.shirt), lower: any(CH.lowerC), lowerType: any(f ? CH.lowerF : CH.lowerM)[0], hat: any(f ? CH.hatF : CH.hatM)[0] };
+    const f = Math.random() < 0.45, look = { female: f, skin: any(CH.skin), shirt: any(CH.shirt), lower: any(CH.lowerC), lowerType: any(f ? CH.lowerF : CH.lowerM)[0], hat: any(f ? CH.hatF : CH.hatM)[0], custom: randomLook(f ? 'woman' : 'man') }; // the owner's townspeople (people.js); the rest is the fallback rig's
     const made = makePerson(look, '', ''), root = made.root; root.userData.tag && (root.userData.tag.visible = false); if (root.userData.bang) root.userData.bang.visible = root.userData.ask.visible = false;
     scene.add(root); const aid = ai.addAgent('survivor', { x, y: 0, z }, { camp: { x, z }, home: { x, z } });
     return { aid, root, ch: made.ch, leaving: false, t: 0 };
@@ -3658,7 +3725,7 @@ function coopRenderNishi(now, dt) {
     r.g.scale.setScalar(Math.max(0.01, e.fade));
     if (r.ch) { if (r.v === 'chaya') r.ch.setOpacity((0.45 + 0.2 * Math.sin(r.ph * 3.1) * Math.sin(r.ph * 7.3) + (Math.random() < 0.04 ? -0.3 : 0)) * e.fade); if (dist < 120) r.ch.update(dt); }
     r.ph += dt * (r.v === 'daanob' ? 1.6 : 3);
-    r.g.position.set(r.x, r.y + Math.sin(r.ph) * (r.v === 'daanob' ? 0.04 : 0.12) + 0.1 + (r.y < 1 ? weather.flood * 0.5 : 0), r.z); r.g.rotation.y = s.yaw;
+    r.g.position.set(r.x, r.y + (r.ch?.walker ? 0 : Math.sin(r.ph) * (r.v === 'daanob' ? 0.04 : 0.12) + 0.1) + (r.y < 1 ? weather.flood * 0.5 : 0), r.z); r.g.rotation.y = s.yaw;
     r.hitT -= dt; // running one down
     if (r.hpPred > 0 && r.hitT <= 0 && v && D && Math.abs(D.speed) > 4 && dist < VT[v.t].hl + 0.6 && Math.abs(r.y - (v.y || 0)) < 2) {
       sfx('crash'); r.hitT = 1; const dmg = r.v === 'daanob' ? Math.floor(Math.abs(D.speed) / 2) : r.hpPred;
@@ -3778,7 +3845,11 @@ function remoteUpdate(R, now, dt) {
       R.ch.twist = 0; L.lx = s.x; L.lz = s.z;
       if (anim !== 'Swing' && anim !== 'Death' && R.ch.current() !== 'Swing') R.ch.play(anim, 0.2, anim === 'Run' ? clamp(R.spd / 5.2, 0.6, 1.5) : anim === 'Pedal' ? clamp(Math.abs(sv ? sv.speed : 0) / 4, 0.05, 1.6) : 1);
     }
-    if (d < 150) R.ch.update(dt);
+    if (d < 150) {
+      R.ch.update(dt);
+      if (R.veh) { if (R.ch.seatFor !== R.veh.m) { seatIK.attach(R.ch, R.veh.m, sv.t); R.ch.seatFor = R.veh.m; } seatIK.apply(R.ch); } // a teammate at the wheel: hands and feet as the local driver's (seatik.js)
+      else if (R.ch.seatFor) { seatIK.detach(R.ch); R.ch.seatFor = null; }
+    }
   } else { R.ph += dt * 7; animatePerson(R.root, R.ph, anim === 'Run' || anim === 'Walk' ? 0.8 : 0); }
   const sub = anim === 'Death' ? pick('down: help!', 'পড়ে গেছে: সাহায্য!') : pick('teammate', 'সঙ্গী');
   if (sub !== R.sub) { R.sub = sub; drawLabel(R.tag, R.name, sub); }
@@ -3942,7 +4013,7 @@ function coopFrame(dt) {
 // that seat of the driver's vehicle. Seats go first come; two players taking the same seat in the same instant both sit
 // there until one gets out (rare and harmless). Offsets: vehicle space, +x forward, +z the driver's side, feet height.
 const SEATS = {
-  sedan: MOD.sedan.fromGLB ? [[-0.2, -0.04, 0.37], [-0.2, -0.04, -0.37], [-1.02, -0.04, 0.45], [-1.02, -0.04, 0], [-1.02, -0.04, -0.45]] // driver, front passenger, three on the back seat
+  sedan: MOD.sedan.fromGLB ? [[-0.12, -0.04, 0.37], [-0.2, -0.04, -0.37], [-1.02, -0.04, 0.45], [-1.02, -0.04, 0], [-1.02, -0.04, -0.45]] // driver, front passenger, three on the back seat
     : [[-0.15, 0.35, 0.36], [-0.15, 0.35, -0.36], [-1.05, 0.35, 0.36], [-1.05, 0.35, -0.36]],
   cng: MOD.cng.fromGLB ? [[0.23, 0.22, 0], [-0.52, 0.24, 0.38], [-0.52, 0.24, 0], [-0.52, 0.24, -0.38]] // the model's driver seat and rear bench (cushions at 0.73 and 0.75 m)
     : [[0.4, 0.4, 0], [-0.72, 0.4, 0.38], [-0.72, 0.4, 0], [-0.72, 0.4, -0.38]],
@@ -4190,7 +4261,7 @@ function resolvePlace(q) {
   if (['obj', 'objective', 'task'].includes(k)) { const o = objective(); return o && Number.isFinite(o.x) ? { x: o.x, z: o.z, name: pick('the objective', 'লক্ষ্য') } : { err: pick('The current objective has no place.', 'এখনকার লক্ষ্যের কোনো জায়গা নেই।') }; }
   if (['waypoint', 'pin', 'wp'].includes(k)) { const p = activePin(); return p ? { x: p.x, z: p.z, name: pick('waypoint', 'ওয়েপয়েন্ট') + ' ' + p.n } : { err: pick('No waypoint set. Mark one on the map (M).', 'কোনো ওয়েপয়েন্ট নেই। ম্যাপে (M) একটি চিহ্ন দিন।') }; }
   for (const [id, nm] of Object.entries(STORY)) if (k === id || k === normName(nm)) { const s = M.spots[id]; if (s) return { x: s[0], z: s[1], name: nm }; }
-  for (const L of marks.places) if (L.keys.some(c => normName(c) === k)) return { x: L.x, z: L.z, name: pick(L.name[0], L.name[1]) };
+  for (const L of [...marks.places, ...monuments.places]) if (L.keys.some(c => normName(c) === k)) return { x: L.x, z: L.z, name: pick(L.name[0], L.name[1]) };
   for (const R of remotes.values()) if (R.has && normName(R.name).startsWith(k)) return { x: R.s.x + 1.5, z: R.s.z + 1.5, name: R.name, mate: true };
   const hit = searchPlaces(placeIndex(), q, player.x, player.z, 1)[0];
   return hit ? { x: hit.e.x, z: hit.e.z, name: pick(hit.e.en || hit.e.bn, hit.e.bn || hit.e.en) } : { err: tpl(pick('No place called "{q}". Try find {q}.', '"{q}" নামে কোনো জায়গা নেই। find {q} লিখে দেখুন।'), { q }) };
@@ -4220,6 +4291,7 @@ async function travelTo(x, z, name) {
 }
 const ITEM_ALIAS = { food: 'food', khabar: 'food', 'খাবার': 'food', water: 'water', pani: 'water', 'পানি': 'water', med: 'med', medkit: 'med', medkits: 'med', 'মেডকিট': 'med', fuel: 'fuel', can: 'fuel', 'জ্বালানি': 'fuel', scrap: 'scrap', 'স্ক্র্যাপ': 'scrap' };
 const HELP = [
+  ['spawn <vehicle> [drive]', 'dev mode: put a vehicle in front of you (sedan, cng, rickshaw, bus, leguna, motorcycle, van); drive: get in at once', 'ডেভ মোড: সামনে একটা গাড়ি আনুন (sedan, cng, rickshaw, bus, leguna, motorcycle, van); drive: সাথে সাথে উঠে পড়ুন'],
   ['goto <place>', 'travel to a place, road, shop or metro station: goto gulshan 1, goto farmgate, goto sadarghat', 'কোনো জায়গা, রাস্তা, দোকান বা মেট্রো স্টেশনে যান: goto gulshan 1, goto farmgate'],
   ['goto <x> <z> | home | car | waypoint | <teammate>', 'coordinates, the tea stall, your car, the map waypoint, a teammate', 'স্থানাঙ্ক, চায়ের দোকান, আপনার গাড়ি, ম্যাপের ওয়েপয়েন্ট, কোনো সঙ্গী'],
   ['find <name>', 'list matching places; then goto <number>', 'মিলে যাওয়া জায়গার তালিকা; তারপর goto <নম্বর>'],
@@ -4268,6 +4340,22 @@ function conRun(line) {
       if (!coop()) return conPrint(pick('Not in a co-op room.', 'কো-অপ রুমে নেই।'));
       for (const R of remotes.values()) conPrint(`${R.name}${R.has ? ' · ' + fmtKm(Math.hypot(R.s.x - player.x, R.s.z - player.z)) : ''}${R.veh ? ' · ' + vehWord(R.s.veh.t) : ''}`);
       if (!remotes.size) conPrint(pick('Nobody else is here yet.', 'এখনো আর কেউ নেই।'));
+      break;
+    }
+    case 'spawn': case 'vehicle': case 'veh': case 'car': { // dev mode: any vehicle, a few metres ahead, facing where you look
+      if (!game.dev) return conPrint(pick('spawn works in dev mode (the start screen: Dev mode).', 'spawn শুধু ডেভ মোডে চলে (শুরুর পর্দা: ডেভ মোড)।'), '#ff8a8a');
+      const KIND = { sedan: 'sedan', car: 'sedan', cng: 'cng', auto: 'cng', rick: 'rick', rickshaw: 'rick', bus: 'bus', leguna: 'leguna', moto: 'moto', motorcycle: 'moto', bike: 'moto',
+        van: 'van', vangari: 'van', 'van-gari': 'van', 'রিকশা': 'rick', 'বাস': 'bus', 'সিএনজি': 'cng', 'লেগুনা': 'leguna', 'মোটরসাইকেল': 'moto', 'ভ্যানগাড়ি': 'van', 'গাড়ি': 'sedan' };
+      const want = args.filter(a => a.toLowerCase() !== 'drive'), go = args.some(a => a.toLowerCase() === 'drive');
+      const t = KIND[(want[0] || 'sedan').toLowerCase()];
+      if (!t || !VT[t]) return conPrint(pick('Vehicles: ', 'গাড়ি: ') + Object.keys(KIND).filter(k => /^[a-z-]+$/.test(k) && VT[KIND[k]]).join(', '), '#ff8a8a');
+      if (player.veh) return conPrint(pick('Get out of your vehicle first (F).', 'আগে গাড়ি থেকে নামুন (F)।'), '#ff8a8a');
+      const fx = -Math.sin(player.yaw), fz = -Math.cos(player.yaw), d = VT[t].hl + 2.5; // ahead of the camera
+      const p = freeSpot(player.x + fx * d, player.z + fz * d, VT[t].hw + 0.3) || { x: player.x + fx * d, z: player.z + fz * d };
+      const v = addVeh(t, p.x, p.z, Math.atan2(-fz, fx), { moved: true, fuel: PEDAL.has(t) ? 0 : 100 }); v.y = groundAt(p.x, p.z);
+      vehDirty = true; refreshVehicles(player.x, player.z);
+      if (go) { closeConsole(); enterVehicle(v); }
+      conPrint(tpl(pick('{v} is here{d}.', '{v} চলে এসেছে{d}।'), { v: vehName(v), d: go ? pick(', you are at the wheel', ', আপনি চালকের আসনে') : pick(' (F to get in)', ' (উঠতে F)') }), '#7CFC9A');
       break;
     }
     case 'give': {
@@ -4531,6 +4619,18 @@ $('cont').onclick = () => enterArea(async () => {
   begin(); say(t('Welcome back. Your progress was restored.'));
 });
 $('go').onclick = () => openCreator();
+// Dev mode: the whole city to explore with no story and no missions, no Nishi, no hunger, thirst or harm; never saved
+// (the saved game stays as it was). The console (` key) has goto, time, weather, give and the rest.
+async function startDev() {
+  leaveVehicles();
+  newGame({ ...cur }, { story: false });
+  Object.assign(game, { dev: true, q: QUESTS.length, t: 10 });
+  Object.assign(inv, { food: 9, water: 9, med: 9, scrap: 20, fuel: 5 });
+  await prepareArea(player.x, player.z); refreshLang();
+  $('pause').style.display = 'none'; $('dead').style.display = 'none';
+  begin(); say(pick('Dev mode: no missions, no Nishi, nothing hurts you. Press ` for the console (goto, time, weather).', 'ডেভ মোড: কোনো মিশন নেই, নিশি নেই, কিছুতেই আঘাত লাগবে না। কনসোলের জন্য ` চাপুন (goto, time, weather)।'));
+}
+$('dev').onclick = () => enterArea(async () => { $('dev').textContent = pick('Loading the area…', 'এলাকাটি লোড হচ্ছে…'); await startDev(); });
 $('cStart').onclick = () => netUI.mode !== 'single' ? coopEnter() : enterArea(async () => { creatorOpen = false; cur.name = ($('cName').value || '').trim().slice(0, 18) || cur.name; clearSave(); newGame({ ...cur }); await prepareArea(player.x, player.z); $('create').style.display = 'none'; await castRoll(castRollList()); await hx.controlsOnce(); begin(); director.arrive(); say(t('Dhaka is silent. Find Rahim Chacha: follow the gold light.')); say(t('Crates mark real shops. Press E beside one. F gets into vehicles.')); if (starter) say(t('Your white sedan is parked nearby (75% fuel). Cars show as white boxes on the minimap. Walk up to one and press F.')); });
 $('resume').onclick = () => { pause(false); audioInit(); tryLock(); };
 $('muteBtn').onclick = () => setMuted(!muted); setMuted(muted);
@@ -4553,6 +4653,7 @@ function confirmTap(btn, en, bn, fn) {
   clearTimeout(btn._t); btn._t = setTimeout(back, 3000);
 }
 function restartGame() {
+  if (game.dev) { enterArea(startDev); return; } // dev mode starts over as dev mode, and the saved game stays
   if (coop()) { leaveVehicles(); $('pause').style.display = 'none'; coopRespawn(true); return; } // co-op: only you start over, at the tea stall
   enterArea(async () => {
     leaveVehicles(); clearSave(); newGame(); await prepareArea(player.x, player.z); director.arrive();
@@ -4585,8 +4686,8 @@ function refreshLang() {
 for (const b of document.querySelectorAll('.langBtn')) b.onclick = () => { setLang(lang === 'bn' ? 'en' : 'bn'); refreshLang(); };
 refreshLang();
 $('prog').firstChild.style.width = '100%';
-$('go').disabled = false;
-window.__game = { roadside, navRoute, NAVG, placePlayer, groundAt, insideBuilding, vo: VO, voPlay, traffic, stalls, addaStage, director, marks, tunnel, get storyTrain() { return storyTrain; }, head, voices, scape, barks, botsMap: bots, get AC() { return AC; }, mix: { get BUS() { return BUS; }, get engine() { return engine; }, get drive() { return drive; }, pause, VOL, MIX_TRIM, SND_TRIM, SND, mixLevels, sfx, playSnd, tone, noiseBurst, hornStart: () => hornStart(), hornStop: () => hornStop() }, get dayNow() { return dayNow; }, player, S, inv, get game() { return game; }, get gfx() { return gfx; }, setQuality, get resScale() { return resScale; }, camera, renderer, scene, composer, bloom, sun, planTiles: (x, z) => world.update(x, z), world, prepareArea, weather, veh, enemies, dogs, ai, get aiMs() { return aiMs; }, spawnNishi: (variant, x = player.x + 30, z = player.z) => spawnNishi(variant || 'nishi', x, z), loot, npcObjs, setTime: t => { game.t = t; }, get cityMap() { return cityMap; }, roads, props, rigProps, metro, moveVehicle(v, x, z, y, a) {
+$('go').disabled = false; $('dev').disabled = false;
+window.__game = { roadside, navRoute, NAVG, placePlayer, groundAt, insideBuilding, vo: VO, voPlay, traffic, stalls, addaStage, director, marks, monuments, tunnel, get storyTrain() { return storyTrain; }, head, voices, scape, barks, botsMap: bots, get AC() { return AC; }, mix: { get BUS() { return BUS; }, get engine() { return engine; }, get drive() { return drive; }, pause, VOL, MIX_TRIM, SND_TRIM, SND, mixLevels, sfx, playSnd, tone, noiseBurst, hornStart: () => hornStart(), hornStop: () => hornStop() }, get dayNow() { return dayNow; }, player, S, inv, get game() { return game; }, get gfx() { return gfx; }, setQuality, get resScale() { return resScale; }, camera, renderer, scene, composer, bloom, sun, planTiles: (x, z) => world.update(x, z), world, prepareArea, weather, veh, enemies, dogs, ai, get aiMs() { return aiMs; }, spawnNishi: (variant, x = player.x + 30, z = player.z) => spawnNishi(variant || 'nishi', x, z), loot, npcObjs, setTime: t => { game.t = t; }, get cityMap() { return cityMap; }, roads, props, rigProps, metro, moveVehicle(v, x, z, y, a) {
   if (v.driven && drive && drive.v === v) { Object.assign(v, { x, z, y: y || 0, a }); drive.pv.teleport(x, y || 0, z, a); drive.dry = { x, y: y || 0, z, a }; player.x = x; player.z = z; player.y = y || 0; return; }
   gDel(vehGrid, v.id, v.x, v.z); Object.assign(v, { x, z, y, a, pitch: 0, roll: 0 }); gAdd(vehGrid, v.id, x, z);
   if (physParked.has(v.id)) phys.addParked(v.id, v.t, x, y || 0, z, a); // addParked replaces the old body

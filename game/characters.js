@@ -5,6 +5,7 @@
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { retargetClips } from './retarget.js';
+import { dressPerson, lookFromOld, isPart } from './people.js';
 
 let THREE = null, assets = null;
 const ONE_SHOT = new Set(['Swing', 'Death', 'Attack']);
@@ -18,8 +19,10 @@ export async function loadCharacterAssets(three, base = 'assets/characters/') {
   const nvP = Promise.all(NISHI_VARIANTS.map(v => loader.loadAsync(base + 'nishi_' + v + '.glb').catch(e => { console.warn('nishi_' + v + '.glb unavailable, using nishi.glb', e); return null; })));
   // the owner's people (each optional: a missing one falls back to the dressed human_m / human_f)
   const pplP = Promise.all(Object.entries(PEOPLE).map(([k, P]) => loader.loadAsync(base + P.file).then(g => [k, g]).catch(e => { console.warn(P.file + ' unavailable, using the dressed rig', e); return [k, null]; })));
-  const [m, f, nishi, dog, nv, ppl] = await Promise.all([...['human_m.glb', 'human_f.glb', 'nishi.glb'].map(n => loader.loadAsync(base + n)), dogP, nvP, pplP]);
-  assets = { m, f, nishi, dog, nv: Object.fromEntries(NISHI_VARIANTS.map((v, i) => [v, nv[i]])), people: Object.fromEntries(ppl.filter(x => x[1])), rt: {} };
+  // the owner's ghosts (each optional: a missing one falls back to the shrouded Nishi models)
+  const ghP = Promise.all(Object.entries(GHOSTS).map(([k, f]) => loader.loadAsync(base + 'ghosts/' + f).then(g => [k, g]).catch(e => { console.warn(f + ' unavailable', e); return [k, null]; })));
+  const [m, f, nishi, dog, nv, ppl, gh] = await Promise.all([...['human_m.glb', 'human_f.glb', 'nishi.glb'].map(n => loader.loadAsync(base + n)), dogP, nvP, pplP, ghP]);
+  assets = { m, f, nishi, dog, nv: Object.fromEntries(NISHI_VARIANTS.map((v, i) => [v, nv[i]])), people: Object.fromEntries(ppl.filter(x => x[1])), ghosts: Object.fromEntries(gh.filter(x => x[1])), rt: {} };
   return assets;
 }
 export const charactersReady = () => !!assets;
@@ -33,6 +36,8 @@ export const hasPerson = kind => !!assets?.people?.[kind];
 export const PEOPLE = {
   player: { file: 'player.glb', rig: 'm' }, rahim: { file: 'rahim_low.glb', rig: 'm' },
   mufti: { file: 'mufti_low.glb', rig: 'm' }, ayesha: { file: 'ayesha_low.glb', rig: 'f' },
+  // the owner's customisable townspeople (people.js): everyone else is one of these two, dressed by look
+  man: { file: 'man_low.glb', rig: 'm' }, woman: { file: 'woman_low.glb', rig: 'f' },
 };
 const OWN_CLIPS = ['Idle', 'Sneak', 'Wave']; // the model's own clips kept over the retargeted ones (its own Walk and Run have no recorded speed)
 function personClips(kind) {
@@ -61,6 +66,16 @@ function makePersonModel(kind) {
   let handR = null;
   if (hand) { handR = new THREE.Object3D(); handR.name = 'HandRSocket'; handR.quaternion.copy(P.fix('mixamorigRightHand')); hand.add(handR); }
   return wrapAnimated(root, P.clips, { handR, mats, spine, chest, speeds: P.speeds, person: kind });
+}
+// a townsperson (people.js): look.custom is one of its looks (randomLook), else the older look is turned into one
+// (lookFromOld, the same person on every client). ch.look is the look worn; ch.setLook(change) changes it later.
+function makeTownsperson(L) {
+  const ch = makePersonModel(L.sex), parts = {};
+  ch.root.traverse(o => { if (o.isMesh && isPart(o.name)) parts[o.name] = o; });
+  ch.custom = { root: ch.root, mats: ch.mats, parts };
+  ch.look = dressPerson(THREE, ch.custom, L);
+  ch.setLook = c => (ch.look = dressPerson(THREE, ch.custom, c));
+  return ch;
 }
 export const dogReady = () => !!assets?.dog;
 
@@ -130,7 +145,9 @@ const MESH_NAMES = new Set(['LungiShort', 'Body', 'Head', 'Head_1', 'HairShort',
 // sleeves, vest } (see resolveLook)
 export function makeCharacter(look) {
   if (look?.model && assets.people?.[look.model]) return makePersonModel(look.model);
+  if (look?.custom && assets.people?.[look.custom.sex]) return makeTownsperson(look.custom);
   look = resolveLook(look);
+  if (!look.model && assets.people?.[look.female ? 'woman' : 'man']) return makeTownsperson(lookFromOld(look));
   const src = look.female ? assets.f : assets.m;
   const root = SkeletonUtils.clone(src.scene);
   const show = visibleSet(look), mats = new Map();
@@ -402,7 +419,34 @@ export function buildVest(top, bones, { gap = 0.014, segs = 16, ringStep = 0.045
 
 // Nishi variants: nishi (balanced), chaya (shadow: thin, fast, fragile), petni (pale wailing spirit), daanob (brute).
 // Clips: Float, Attack, Death (+ Wail for petni). Daanob's Attack has a 0.8 s wind-up before the slam.
-export const NISHI_VARIANTS = ['nishi', 'chaya', 'petni', 'daanob'];
+export const NISHI_VARIANTS = ['nishi', 'chaya', 'petni', 'daanob']; // the shrouded models (nishi_<variant>.glb)
+// The owner's ghosts (assets/characters/ghosts/, 2026-12-26): walking figures on a Mixamo skeleton with their own clips
+// (Idle Stalk Chase Grab, and Scream or, for the headless Skondhokata, Search). Chhaya is the Chaya, Shakchunni the
+// Petni (her Scream is the wail), and the Skondhokata is a kind of his own. The game's Nishi clips map onto theirs:
+// Float -> Stalk, Attack -> Grab, Wail -> Scream; main.js picks Idle / Stalk / Chase by speed (api.walker).
+export const GHOSTS = { chaya: 'chhaya.glb', petni: 'shakchunni.glb', skondhokata: 'skondhokata.glb' };
+const GHOST_ALIAS = { Float: 'Stalk', Attack: 'Grab', Wail: 'Scream' };
+function makeGhost(variant, rnd) {
+  const src = assets.ghosts[variant], model = SkeletonUtils.clone(src.scene), mats = new Map();
+  const shadow = variant === 'chaya'; // a flickering, see-through shadow
+  model.traverse(o => {
+    if (!o.isMesh) return;
+    o.castShadow = !shadow; o.frustumCulled = false;
+    if (!mats.has(o.material.name)) mats.set(o.material.name, o.material.clone());
+    o.material = mats.get(o.material.name);
+  });
+  for (const [, m] of mats) if (shadow) { m.transparent = true; m.opacity = 0.62; m.depthWrite = false; }
+  const clips = [...src.animations];
+  for (const [alias, name] of Object.entries(GHOST_ALIAS)) { const c = src.animations.find(a => a.name === name); if (c && !clips.some(a => a.name === alias)) { const k = c.clone(); k.name = alias; clips.push(k); } }
+  const size = 0.95 + rnd() * 0.1;
+  model.scale.setScalar(size);
+  const root = new THREE.Group(); root.add(model);
+  const api = wrapAnimated(model, clips, { variant, size, mats, walker: true });
+  api.root = root;
+  api.hasClip = name => !!api.actions[name];
+  api.setOpacity = o => { for (const [, m] of mats) if (m.transparent) m.opacity = o; };
+  return api;
+}
 const EYES = {
   nishi: [0xff7a1a, 0xff4a10, 0xffb020, 0xff2a1a], chaya: [0x8fb8ff, 0xb090ff, 0xe8f0ff, 0x60e0ff],
   petni: [0xc8ffd8, 0xf0fff0, 0x9fffe0, 0xfff0c0], daanob: [0xff3a12, 0xff6a00, 0xffd030, 0xff1010],
@@ -412,6 +456,7 @@ const FALLBACK_TINT = { chaya: 0x050507, petni: 0xcfc9bb, daanob: 0x3a1d14 }; //
 // Every instance differs a little: size 0.9-1.1, shroud and skin tint, eye colour. makeNishi() still gives the plain
 // Nishi (nishi_nishi.glb, which adds a Death clip, or the original nishi.glb).
 export function makeNishi(variant = 'nishi', { rnd = Math.random } = {}) {
+  if (assets.ghosts?.[variant]) return makeGhost(variant, rnd);
   if (!EYES[variant]) variant = 'nishi';
   const src = assets.nv?.[variant] || assets.nv?.nishi || assets.nishi, fallback = src !== assets.nv?.[variant];
   const model = SkeletonUtils.clone(src.scene), mats = new Map();

@@ -142,6 +142,19 @@ The skeleton uses Mixamo's bone names. The source files were named nishi_charact
 The 31 Dhaka building models (detailed and far versions, textures included) were made by the project owner for this
 game (2026-12-26, models/dhaka_buildings.zip), packed into two files by tools/pack_buildings.py.
 
+## Monuments (monuments/*.glb, monuments/monuments.json)
+
+The 27 Dhaka monuments and roundabouts (full and _lod versions) were made by the project owner for this game
+(2026-12-26, models/dhaka_monuments_complete.zip); no downloaded assets. Their lettering is drawn with Baloo Da 2 and
+Hind Siliguri (SIL Open Font License). Sources and design notes: docs/integration/monuments.md.
+The airport (Terminals 1 and 2, Terminal 3, control tower, domestic terminal, hangar, airfield, aircraft of invented
+airlines and apron vehicles) was added by the owner on the same day (dhaka_game_models_with_airport.zip), made the same way.
+
+## Ghosts (characters/ghosts/chhaya.glb, shakchunni.glb, skondhokata.glb)
+
+The Chhaya, the Shakchunni and the Skondhokata (the low-detail versions; the full ones stay in models/) were made by
+the project owner for this game (2026-12-26).
+
 ## Story sounds (sounds/story/)
 
 Collected for the five-friends storyline; sources and full details in data/asset_downloads/story_audio/CREDITS.md.
@@ -171,3 +184,8 @@ nameless call) are whispers in the Shapla voice, eleven_v4, the same way.
 commercial use. Before a public release, regenerate them on a paid ElevenLabs plan (same voices and lines; the tools
 in the voice-over notes rebuild manifest.json), or replace them with recorded actors. Rahim Chacha's two last lines
 (BETRAYAL "lastLine" and "walk") are meant to be a real actor's recording; the clips here are stand-ins.
+
+## Townspeople (characters/man_low.glb, characters/woman_low.glb)
+
+The customisable man and woman (outfits, hair, beards, hijab, tupi, colours; game/people.js, from the owner's customize.js)
+were made by the project owner for this game (2026-12-26, models/man*.glb, woman*.glb); no downloaded assets.

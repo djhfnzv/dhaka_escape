@@ -99,6 +99,9 @@ const BN = {
   'You ram the Daanob. It bursts into ash.': 'আপনি দানবটাকে ধাক্কা দিলেন। সেটা ছাই হয়ে ফেটে গেল।',
   'A Chaya: a fast shadow. Fragile, but it comes from the side.': 'ছায়া: দ্রুতগামী এক অন্ধকার। দুর্বল, কিন্তু পাশ থেকে আসে।',
   'A Petni is wailing. Her cry calls the other Nishi. Find her first.': 'একটা পেত্নী বিলাপ করছে। তার কান্না অন্য নিশিদের ডেকে আনে। আগে তাকে খুঁজে বের করুন।',
+  'A Skondhokata: a headless man with a lantern. He cannot see you; keep out of his lantern light.': 'স্কন্ধকাটা: লণ্ঠন হাতে মাথাকাটা এক লোক। সে আপনাকে দেখতে পায় না; তার লণ্ঠনের আলো থেকে দূরে থাকুন।',
+  'The Skondhokata drops his lantern and is gone.': 'স্কন্ধকাটা লণ্ঠন ফেলে মিলিয়ে গেল।',
+  'You run the Skondhokata down. His lantern rolls away, still lit.': 'স্কন্ধকাটাকে চাপা দিলেন। তার লণ্ঠন জ্বলতে জ্বলতে গড়িয়ে গেল।',
   'A Daanob. It is slow, but its blow is heavy. Step back when it raises its arms.': 'দানব। ধীর, কিন্তু আঘাত ভারী। হাত তুললেই পিছিয়ে যান।',
   "You dodged the Daanob's blow.": 'আপনি দানবের আঘাত এড়িয়ে গেলেন।',
   // survivors

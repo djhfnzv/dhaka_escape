@@ -208,6 +208,9 @@ export const NISHI_TYPES = {
   petni:  { speed: [2.5, 3.0], radius: 0.42, reach: 1.4, cooldown: 1.3, windup: 0, knock: 1, flankRing: 8, maxTurn: 1.2, holdBack: 13,
             wail: { range: 55, first: [2, 4], every: [10, 14], dur: 2.2, enrage: 6 } },
   daanob: { speed: [1.9, 2.4], radius: 0.58, reach: 1.9, cooldown: 1.6, windup: 0.8, knock: 0.2, flankRing: 6, maxTurn: 1.0, holdBack: 0 },
+  // the headless Skondhokata: has no eyes, so he finds you only inside his lantern's light (aggro) and ignores the
+  // group's alarm (blind); once on you he hurries (huntMul) and loses you further off (lose)
+  skondhokata: { speed: [1.5, 1.9], radius: 0.45, reach: 1.6, cooldown: 1.4, windup: 0.4, knock: 0.6, flankRing: 6, maxTurn: 1.4, holdBack: 0, aggro: 11, lose: 32, blind: true, huntMul: 1.75 },
 };
 const KINDS = {
   nishi:    { radius: 0.45, height: 2.0, accel: 10, speed: 3.1, sep: 2.0, flags: 31, filter: 1 },
@@ -221,7 +224,7 @@ export async function createAI({ THREE = null, roads = null, metro = null, recas
   const C = {
     cs: 0.3, ch: 0.1, tileCells: 96, agentRadius: 0.45, agentHeight: 1.8, climb: 0.35,
     navRadius: 300, dropMargin: 80, buildBudgetMs: 4, maxAgents: 64, partition: 'layers',
-    aggro: 55, lose: 95, attackRange: 1.4, attackDy: 1.5, attackCooldown: 1.1, attackAnim: 0.6,
+    aggro: 55, lose: 95, attackRange: 1.4, attackDy: 1.5, attackCooldown: 1.1, ground: null, attackAnim: 0.6,
     safeMargin: 1.5, flankRing: 10, talkRange: 6, campRadius: 8, dogFleeRange: 14, barkRange: 9,
     useRoads: true, detailSample: 12, random: Math.random, now: () => performance.now(),
     ...options,
@@ -517,6 +520,7 @@ export async function createAI({ THREE = null, roads = null, metro = null, recas
     let g = y; // navmesh y (ground), plus speed breakers / raised pavements / the first stair step
     if (roads?.heightAt) { const h = roads.heightAt(x, z, y); if (h > g && h < y + 1) g = h; }
     if (metro?.heightAt) { const h = metro.heightAt(x, z, y); if (h > g && h < y + 1) g = h; }
+    if (C.ground && y < 1) { const h = C.ground(x, z); if (h > g) g = h; } // monuments.js: steps and terraces above the flat navmesh
     return g;
   };
 
@@ -710,8 +714,9 @@ export async function createAI({ THREE = null, roads = null, metro = null, recas
     if (a.filter !== 1) setParams(a, a.speed * rage, 1);
     const g = a.group;
     const hunting = a.state === 'hunt' || a.state === 'lurk';
-    if (d < C.aggro || (g && g.alert && d < C.lose) || (hunting && d < C.lose) || rage > 1) {
-      if (g) g.alert = true;
+    const aggro = T.aggro ?? C.aggro, lose = T.lose ?? C.lose; // (per kind: the Skondhokata only sees by his lantern)
+    if (d < aggro || (!T.blind && g && g.alert && d < lose) || (hunting && d < lose) || rage > 1) {
+      if (g && !T.blind) g.alert = true;
       if (playerSafe >= 0) {
         a.state = 'lurk';
         const lp = lurkPoint(spots[playerSafe], a.x, a.z, C.safeMargin);
@@ -721,7 +726,7 @@ export async function createAI({ THREE = null, roads = null, metro = null, recas
         return;
       }
       a.state = 'hunt';
-      setParams(a, a.speed * rage, 1);
+      setParams(a, a.speed * rage * (T.huntMul || 1), 1);
       // Petni: wail now and then (rouses and enrages the Nishi around her), and hang back while others do the work
       if (T.wail && time >= a.wailCd && time >= wailAnyT && d < 40) {
         a.wailCd = time + rand(T.wail.every[0], T.wail.every[1]); wailAnyT = time + 4;

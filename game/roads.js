@@ -63,7 +63,7 @@ const FT = 600, CELL = 32;
 // stand on the asphalt (they sank ~0.12 m into layers drawn at 0.10-0.15); the shader's per-vertex depth bias (BI)
 // keeps them clear of the ground plane and of each other
 const Y = { foot: 0.02, alley: 0.024, service: 0.028, minor: 0.034, major: 0.038, rail: 0.044, decal: 0.05, paint: 0.058 };
-const PAVE_TOP = 0.2, PAVE_H = 0.2, PAVE_W = 2.2, KERB_W = 0.25; // the pavement is drawn at the height it is walked at
+const PAVE_TOP = 0.2, PAVE_H = 0.2, PAVE_W = 2.2, KERB_W = 0.25, FIL_R = 1.8; // the pavement is drawn at the height it is walked at
 const MED_TOP = 0.37, MED_W = 0.9, RAIL_H = 1.2;
 const DECK_Y = 0, DECK_T = 1.1, /* deck surface = heightAt (it was drawn 0.1 m above) */ PARA_H = 0.9, PARA_T = 0.25;
 const FB_W = 3, FB_T = 0.5, TRUSS_H = 1.8, STAIR = 0.62;
@@ -193,8 +193,9 @@ function drawAtlas(createCanvas) {
   };
   // asphalt is dark and calm (big soft mottles, fine low-contrast aggregate: little to shimmer at a distance), clearly
   // darker than the pavements, footways and the dirt ground; service lanes and alleys are worn but still asphalt-dark
-  cell(C.major, () => { t.fillStyle = '#3c3d41'; t.fillRect(0, 0, IN, IN); blobs(18, 'rgba(22,22,26,.16)', 14, 46); blobs(10, 'rgba(96,96,100,.09)', 10, 34); speckle(3200, 30, 110, 0.26); speckle(380, 120, 170, 0.16, 1); });
-  cell(C.minor, () => { t.fillStyle = '#4a4b4e'; t.fillRect(0, 0, IN, IN); blobs(20, 'rgba(28,28,31,.18)', 12, 44); blobs(9, 'rgba(126,121,112,.12)', 8, 26); speckle(3600, 40, 130, 0.26); crack(4, 'rgba(24,24,24,.35)', 1, 14); });
+  // (2026-12-26, the owner's reference photo: an even, mid-grey fine asphalt, a little lighter than before)
+  cell(C.major, () => { t.fillStyle = '#56585b'; t.fillRect(0, 0, IN, IN); blobs(16, 'rgba(40,40,44,.13)', 14, 46); blobs(10, 'rgba(120,120,124,.08)', 10, 34); speckle(4200, 50, 140, 0.22); speckle(420, 150, 200, 0.14, 1); });
+  cell(C.minor, () => { t.fillStyle = '#5e5f61'; t.fillRect(0, 0, IN, IN); blobs(18, 'rgba(44,44,47,.15)', 12, 44); blobs(9, 'rgba(140,136,128,.10)', 8, 26); speckle(4400, 55, 150, 0.22); crack(3, 'rgba(34,34,34,.30)', 1, 14); });
   cell(C.worn, () => {
     t.fillStyle = '#625f59'; t.fillRect(0, 0, IN, IN); speckle(3500, 50, 150, 0.26);
     for (let i = 0; i < 7; i++) { t.fillStyle = R() < 0.6 ? 'rgba(50,50,54,.8)' : 'rgba(90,86,80,.75)'; t.fillRect(R() * IN, R() * IN, rr(18, 80), rr(14, 50)); }
@@ -202,11 +203,17 @@ function drawAtlas(createCanvas) {
     for (let i = 0; i < 4; i++) { const x = R() * IN, y = R() * IN, r = rr(4, 9); t.fillStyle = 'rgba(120,112,100,.7)'; t.beginPath(); t.ellipse(x, y, r + 2, r * 0.8 + 2, 0, 0, 7); t.fill(); t.fillStyle = '#24221f'; t.beginPath(); t.ellipse(x, y, r, r * 0.7, R(), 0, 7); t.fill(); }
     speckle(500, 30, 80, 0.35);
   });
-  cell(C.paving, () => { // light, even slabs with soft joints
-    const n = 4, c = IN / n;
-    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) { const v = rr(-8, 8) | 0, red = R() < 0.2; t.fillStyle = red ? `rgb(${166 + v},${124 + v},${110 + v})` : `rgb(${184 + v},${178 + v},${168 + v})`; t.fillRect(x * c, y * c, c, c); }
-    speckle(1800, 120, 220, 0.2); blobs(6, 'rgba(90,80,60,.12)', 5, 18);
-    t.strokeStyle = '#a39d92'; t.lineWidth = 2; for (let i = 0; i <= n; i++) { t.beginPath(); t.moveTo(i * c, 0); t.lineTo(i * c, IN); t.moveTo(0, i * c); t.lineTo(IN, i * c); t.stroke(); }
+  cell(C.paving, () => { // grey concrete bricks in running bond (8 rows x 4 bricks of about 0.3 x 0.15 m in a 2.4 m repeat), some
+    // darker and weathered, fine aggregate, dark joints (the owner's reference photo)
+    const rows = 16, bwid = IN / 8, bh = IN / rows;
+    t.fillStyle = '#5f6062'; t.fillRect(0, 0, IN, IN); // the joints
+    for (let y = 0; y < rows; y++) for (let x = -1; x < 8; x++) {
+      const x0 = x * bwid + (y % 2 ? bwid / 2 : 0), v = rr(-10, 10) | 0, dark = R() < 0.22;
+      t.fillStyle = dark ? `rgb(${104 + v},${106 + v},${110 + v})` : `rgb(${168 + v},${170 + v},${174 + v})`;
+      t.fillRect(x0 + 1, y * bh + 1, bwid - 2, bh - 2);
+      if (R() < 0.35) { t.fillStyle = `rgba(${dark ? '150,152,156' : '120,122,126'},${rr(0.25, 0.5)})`; t.fillRect(x0 + 1 + R() * bwid * 0.5, y * bh + 1, bwid * rr(0.2, 0.5), bh - 2); } // wear
+    }
+    speckle(2600, 90, 210, 0.18); blobs(5, 'rgba(70,72,76,.18)', 6, 20);
   });
   cell(C.plain, () => { t.fillStyle = '#fff'; t.fillRect(0, 0, IN, IN); });
   cell(C.kerb, () => { t.fillStyle = '#1e1e1f'; t.fillRect(0, 0, IN / 2, IN); t.fillStyle = '#f2f1ec'; t.fillRect(IN / 2, 0, IN / 2, IN); speckle(900, 60, 160, 0.2); blobs(5, 'rgba(90,80,60,.15)', 4, 16); });
@@ -1197,6 +1204,10 @@ function* build({ THREE, scene, M, createCanvas = () => document.createElement('
   }
   function sideProfile(R, sg, K, cands) {
     const hw = R.w / 2, n = R.n, X = R.x, Z = R.z;
+    // a street that ends on this run (a T-junction) ends flat there, not in a round cap reaching across to the far
+    // footpath: an end on one of this run's own vertices does not count past itself
+    const vkey = (x, z) => Math.round(x * 20) + ',' + Math.round(z * 20); // (5 cm: the grid's and the run's copies of a node)
+    const VK = R._vk || (R._vk = new Set(Array.from({ length: n }, (_, k) => vkey(X[k], Z[k]))));
     // first offset along (mx, mz) from the kerb line out to the band's edge that touches a candidate carriageway
     const o0 = hw + 0.05, o1 = hw + PAVE_W + 0.25;
     const clear = (x, z, mx, mz, cl) => {
@@ -1205,9 +1216,10 @@ function* build({ THREE, scene, M, createCanvas = () => document.createElement('
       for (const s of cl) {
         const i = SR[s], r = W[i] / 2 + 0.1, ax = SAX[s], az = SAZ[s], dx = SBX[s] - ax, dz = SBZ[s] - az, l2 = dx * dx + dz * dz || 1;
         if (r <= 0 || segDist(p0x, p0z, p1x, p1z, ax, az, ax + dx, az + dz) >= r) continue; // misses the band
+        const flatA = VK.has(vkey(ax, az)), flatB = VK.has(vkey(ax + dx, az + dz));
         for (let o = o0; o <= o1 + 1e-6 && o - 0.15 - hw < best; o += 0.2) {
           const px = x + mx * sg * o, pz = z + mz * sg * o;
-          let t = ((px - ax) * dx + (pz - az) * dz) / l2; t = t < 0 ? 0 : t > 1 ? 1 : t;
+          let t = ((px - ax) * dx + (pz - az) * dz) / l2; if ((t < 0 && flatA) || (t > 1 && flatB)) continue; t = t < 0 ? 0 : t > 1 ? 1 : t;
           const ex = ax + dx * t - px, ez = az + dz * t - pz; if (ex * ex + ez * ez < r * r) { best = Math.max(0, o - 0.15 - hw); break; }
         }
       }
@@ -1376,7 +1388,7 @@ function* build({ THREE, scene, M, createCanvas = () => document.createElement('
 
   // ---------------------------------------------------------------- styles
   const WHITE = lin(0xffffff), PAINT = lin(0xf4f4f0), YELLOW = lin(0xf0b819);
-  const KERB_COL = lin(0xd2cfc6), PAVE_COL = lin(0xf0ece4), PAVE_SIDE = lin(0x9d998f);
+  const KERB_COL = lin(0xc9c7c1), PAVE_COL = lin(0xffffff), PAVE_SIDE = lin(0x9d998f);
   const surfOf = (cls, fl) => cls === 7 ? (fl & 16 ? S_STEPS : S_FOOT) : (fl & 32) && cls >= 5 ? S_ALLEY : cls === 6 ? S_SERVICE : cls <= 3 ? S_MAJOR : S_MINOR;
   const S_MAJOR = { cell: C.major, bias: BI.major, y: Y.major, col: WHITE, uvs: 9 };
   const S_MINOR = { cell: C.minor, bias: BI.minor, y: Y.minor, col: WHITE, uvs: 9 };
@@ -1391,8 +1403,16 @@ function* build({ THREE, scene, M, createCanvas = () => document.createElement('
     const out = R._trims = [];
     for (let k = 0; k < R.n; k++) {
       const c = clusterAt(R.x[k], R.z[k], R.h ? R.h[k] : 0); if (!c || c.arms < 3) continue;
-      let ow = 0; for (const r of c.roads) if (chainOf[r] !== R.chain && CLS[r] !== 7 && W[r] / 2 > ow) ow = W[r] / 2;
-      out.push({ s: R.s[k], ow, major: c.major, c });
+      let ow = 0, sides = 0;
+      const q = k < R.n - 1 ? k : k - 1, ux = R.ux[q], uz = R.uz[q]; // the run's direction here; +side normal (uz, -ux)
+      for (const r of c.roads) {
+        if (chainOf[r] === R.chain || CLS[r] === 7) continue;
+        if (W[r] / 2 > ow) ow = W[r] / 2;
+        const P = PX[r], np = P.length / 2; let jj = 0, bd = 1e18;
+        for (let v = 0; v < np; v++) { const d = (P[2 * v] - c.x) ** 2 + (P[2 * v + 1] - c.z) ** 2; if (d < bd) { bd = d; jj = v; } }
+        for (const v of [jj - 1, jj + 1]) { if (v < 0 || v >= np) continue; const side = (P[2 * v] - P[2 * jj]) * uz - (P[2 * v + 1] - P[2 * jj + 1]) * ux; sides |= side > 0 ? 1 : 2; }
+      }
+      out.push({ s: R.s[k], ow, major: c.major, c, sides: sides || 3 }); // (a street joining from one side cuts only that side's footpath)
     }
     return out;
   }
@@ -1499,15 +1519,18 @@ function* build({ THREE, scene, M, createCanvas = () => document.createElement('
     if (R.closed) disc(0, R.x[0], R.z[0], sf.y, w / 2, sf.cell, sf.bias, sf.col, sf.uvs);
     const trims = trimsOf(R);
     const oneway = fl & 1, divided = oneway && cls <= 3 && !(fl & 4) && !(fl & 2);
-    // raised pavements with kerbs, narrowed or stopped where another carriageway is in the way. Main roads only (cls <= 4):
+    // raised pavements with kerbs, narrowed or stopped where another carriageway is in the way. Main and residential
+    // streets (cls <= 5, not alleys; the owner's choice 2026-12-26: footpaths along every street):
     // residential lanes have none, their buildings front the lane (the owner's layout; tools/trim_buildings.mjs keeps
     // buildings off these pavements)
-    if (cls <= 4 && !(fl & 32) && w >= 3) {
+    if (cls <= 5 && !(fl & 32) && w >= 3) {
       // (open at junctions, kerb-free where a footway zebra meets the pavement, none round a hairpin)
-      const cuts = trims.map(t => ({ s: t.s, r: t.ow > 0 ? t.ow + 1.5 : 0 })).concat(xingS(R).map(s => ({ s, r: 1.5 })));
-      for (let k = 1; k < R.n - 1; k++) if (R.ux[k - 1] * R.ux[k] + R.uz[k - 1] * R.uz[k] < -0.7) cuts.push({ s: R.s[k], r: w / 2 + PAVE_W + 0.5 }); // a way doubling back: its band would fold
-      const K = keep(R.len, cuts, 2);
-      const painted = cls <= 3, kc = painted ? C.kerb : C.concrete, kcol = painted ? WHITE : KERB_COL, pcol = PAVE_COL;
+      const tcuts = trims.map(t => ({ s: t.s, r: t.ow > 0 ? t.ow + PAVE_W + FIL_R : 0, sides: t.sides })); // (room for the corner curve: fillets)
+      const both = xingS(R).map(s => ({ s, r: 1.5 }));
+      for (let k = 1; k < R.n - 1; k++) if (R.ux[k - 1] * R.ux[k] + R.uz[k - 1] * R.uz[k] < -0.7) both.push({ s: R.s[k], r: w / 2 + PAVE_W + 0.5 }); // a way doubling back: its band would fold
+      const cutsFor = m => both.concat(tcuts.filter(c => c.sides & m)); // a side's footpath stops only where a street meets it
+      const K = keep(R.len, both.concat(tcuts.filter(c => c.sides === 3)), 2), KS = [keep(R.len, cutsFor(1), 2), keep(R.len, cutsFor(2), 2)];
+      const kc = C.concrete, kcol = KERB_COL, pcol = PAVE_COL, KR = 0.05; // plain concrete kerb stones, their top edge rounded (KR)
       const sides = divided ? [1] : [1, -1], pfs = paveProfiles(R, K, sides);
       for (let d = 0; d < sides.length; d++) {
         const sg = sides[d], pf = pfs[d], oi = sg * w / 2, ok = sg * (w / 2 + KERB_W);
@@ -1516,7 +1539,7 @@ function* build({ THREE, scene, M, createCanvas = () => document.createElement('
         const PC = R._pc || (R._pc = []);
         if (!PC[d]) {
           PC[d] = [];
-          for (const [a0, b0] of K) {
+          for (const [a0, b0] of KS[sg > 0 ? 0 : 1]) {
             const parts = pf ? cutBy(pf, a0, b0, PV_MIN, 2) : [[a0, b0]]; PC[d].push(...parts);
             if (pf) { let kept = 0; for (const [a, b] of parts) kept += b - a; PSTAT.paveCutM += b0 - a0 - kept; }
           }
@@ -1524,9 +1547,11 @@ function* build({ THREE, scene, M, createCanvas = () => document.createElement('
         for (const [a, b] of PC[d]) {
           let oo = sg * (w / 2 + PAVE_W);
           if (pf) { n = stationsX(R, a, b, pf.S); for (let i = 0; i < n; i++) OA[i] = sg * (w / 2 + widthAt(pf, SS[i])); oo = OA; } else n = stations(R, a, b);
-          if (painted) strip(n, 2, oi, ok, PAVE_TOP, PAVE_TOP, 0, 0, UP, kc, BI.solid, kcol, 1, 2); // painted kerb stones
-          strip(n, 2, painted ? ok : oi, oo, PAVE_TOP, PAVE_TOP, 0, 0, UP, C.paving, BI.solid, pcol, 0, 2.4);
-          strip(n, 2, oi, oi, 0, PAVE_TOP, 0, 0, sg > 0 ? RIGHT : LEFT, kc, BI.solid, kcol, 1, 2);
+          const oi2 = oi + sg * KR, face = sg > 0 ? RIGHT : LEFT;
+          strip(n, 2, oi2, ok, PAVE_TOP, PAVE_TOP, 0, 0, UP, kc, BI.solid, kcol, 1, 2); // the kerb stones' top
+          strip(n, 2, oi, oi2, PAVE_TOP - KR, PAVE_TOP, 0, 0, face, kc, BI.solid, kcol, 1, 2); // the rounded edge
+          strip(n, 2, ok, oo, PAVE_TOP, PAVE_TOP, 0, 0, UP, C.paving, BI.solid, pcol, 0, 2.4); // the brick paving
+          strip(n, 2, oi, oi, 0, PAVE_TOP - KR, 0, 0, face, kc, BI.solid, kcol, 1, 2);
           strip(n, 2, oo, oo, 0, PAVE_TOP, 0, 0, sg > 0 ? LEFT : RIGHT, C.concrete, BI.solid, PAVE_SIDE, 1, 2);
           const oa = pf ? sg * (w / 2 + widthAt(pf, a)) : oo, ob = pf ? sg * (w / 2 + widthAt(pf, b)) : oo;
           cap(2, R, a, oi, oa, 0, PAVE_TOP, -1, kcol, kc, false); cap(2, R, b, oi, ob, 0, PAVE_TOP, 1, kcol, kc, false);
@@ -1866,7 +1891,7 @@ function* build({ THREE, scene, M, createCanvas = () => document.createElement('
   // and the asphalt between the kerb curve and the two kerb lines, so the road corner is rounded as well.
   // filletGeom(c) is worked out once per cluster; the start-up pass records the pavement bands (PAVB: heightAt, physics),
   // the tile builds draw them (fillets()).
-  const paved = i => CLS[i] <= 4 && !(FL[i] & 32) && W[i] >= 3 && !PH[i];
+  const paved = i => CLS[i] <= 5 && !(FL[i] & 32) && W[i] >= 3 && !PH[i];
   function armWalk(i, j, d, dist) { // point at distance dist from vertex j of way i walking towards j + d, with the direction there
     const P = PX[i], n = P.length / 2; let k = j, left = dist;
     while (k + d >= 0 && k + d < n) {
@@ -1874,9 +1899,13 @@ function* build({ THREE, scene, M, createCanvas = () => document.createElement('
       if (l > 1e-6 && left <= l) { const ux = (bx - ax) / l, uz = (bz - az) / l; return { x: ax + ux * left, z: az + uz * left, ux, uz }; }
       left -= l; k += d;
     }
+    // the way ended first (a street split into ways at a node): carry on along its last stretch, up to 12 m
+    if (k !== j && left <= 12) { const ax = P[2 * (k - d)], az = P[2 * (k - d) + 1], bx = P[2 * k], bz = P[2 * k + 1], l = Math.hypot(bx - ax, bz - az); if (l > 1e-6) { const ux = (bx - ax) / l, uz = (bz - az) / l; return { x: bx + ux * left, z: bz + uz * left, ux, uz }; } }
     return null;
   }
   const FIL_N = 7;
+  // (FIL_R: how far past the crossing road's footpath each footpath stops; the corner curve fills the rest, from kerb to
+  // a square outer corner, so the paving meets with no bare ground left at the corner)
   function filletGeom(c) {
     if (c._fil !== undefined) return c._fil;
     c._fil = null; if (c.h >= 0.3) return null;
@@ -1899,13 +1928,13 @@ function* build({ THREE, scene, M, createCanvas = () => document.createElement('
       // both arms paved: the pavement curves from one to the other; one a lane without pavement: it curves round the
       // corner and tapers to nothing along the lane's kerb
       const pa = paved(A.i), pb = paved(B.i), lane = i => CLS[i] <= 6 && W[i] >= 3 && !PH[i];
-      if (gap > 2.8 || gap < 0.35 || !(pa || pb) || !(pa || lane(A.i)) || !(pb || lane(B.i)) || A.i === B.i && arms.length < 3) continue;
+      if (gap > 2.8 || gap < 0.35 || !(pa || pb) || !(pa || lane(A.i)) || !(pb || lane(B.i)) || A.i === B.i && arms.length < 3) { if (pa && pb) PSTAT.filSkipAngle = (PSTAT.filSkipAngle || 0) + 1; continue; }
       // a divided one-way carriageway has its pavement on its left (+) side only (groundRun's sides)
       const side = (R, v) => { const fwd = R.d > 0 ? 1 : -1, Lx = v.uz * fwd, Lz = -v.ux * fwd; return { Lx, Lz }; };
       const corner = (R, pv, toward) => { // kerb point, outer point and direction at the pavement end of arm R on the corner side
         let ow = 0; for (const r of c.roads) if (chainOf[r] !== chainOf[R.i] && CLS[r] !== 7 && W[r] / 2 > ow) ow = W[r] / 2;
         const pw = pv ? PAVE_W : 0; // (an unpaved lane: the taper ends on its kerb, just past the crossing road's pavement)
-        const p = armWalk(R.i, R.j, R.d, ow + (pv ? 1.5 : PAVE_W + 0.5)); if (!p) return null;
+        const p = armWalk(R.i, R.j, R.d, ow + (pv ? PAVE_W + FIL_R : PAVE_W + 0.5)); if (!p) return null;
         let nx = -p.uz, nz = p.ux; if (nx * toward.x + nz * toward.z < 0) { nx = -nx; nz = -nz; }
         const div = (FL[R.i] & 1) && CLS[R.i] <= 3 && !(FL[R.i] & 4) && !(FL[R.i] & 2);
         if (pv && div) { const L = side(R, p); if (nx * L.Lx + nz * L.Lz < 0) return null; }
@@ -1914,14 +1943,15 @@ function* build({ THREE, scene, M, createCanvas = () => document.createElement('
       };
       const ea = corner(A, pa, { x: B.ux - A.ux * (A.ux * B.ux + A.uz * B.uz), z: B.uz - A.uz * (A.ux * B.ux + A.uz * B.uz) });
       const eb = corner(B, pb, { x: A.ux - B.ux * (A.ux * B.ux + A.uz * B.uz), z: A.uz - B.uz * (A.ux * B.ux + A.uz * B.uz) });
-      if (!ea || !eb) continue;
+      if (!ea || !eb) { if (pa && pb) PSTAT.filNoEnd = (PSTAT.filNoEnd || 0) + 1; continue; }
       // the kerb lines' (and the outer edges') meeting points: control points of the curves; both must lie back towards the junction
       const meet = (px, pz, ux, uz, qx, qz, vx, vz) => { const den = ux * vz - uz * vx; if (Math.abs(den) < 1e-4) return null; const al = ((qx - px) * vz - (qz - pz) * vx) / den, be = ((qx - px) * uz - (qz - pz) * ux) / den; return { x: px + ux * al, z: pz + uz * al, al, be }; };
       const K = meet(ea.kx, ea.kz, ea.ux, ea.uz, eb.kx, eb.kz, eb.ux, eb.uz), O = meet(ea.ox, ea.oz, ea.ux, ea.uz, eb.ox, eb.oz, eb.ux, eb.uz);
-      if (!K || !O || K.al > -0.2 || K.be > -0.2 || K.al < -14 || K.be < -14 || O.al > 0.05 || O.be > 0.05) continue;
+      if (!K || !O || K.al > -0.2 || K.be > -0.2 || K.al < -14 || K.be < -14 || O.al > 0.05 || O.be > 0.05) { if (pa && pb) PSTAT.filNoMeet = (PSTAT.filNoMeet || 0) + 1; continue; }
       const bez = (a, b, q, t) => { const u = 1 - t; return [u * u * a[0] + 2 * u * t * q[0] + t * t * b[0], u * u * a[1] + 2 * u * t * q[1] + t * t * b[1]]; };
       const kc = [], oc = [];
-      for (let q = 0; q <= FIL_N; q++) { const t = q / FIL_N; kc.push(bez([ea.kx, ea.kz], [eb.kx, eb.kz], [K.x, K.z], t)); oc.push(bez([ea.ox, ea.oz], [eb.ox, eb.oz], [O.x, O.z], t)); }
+      const sq = t => t < 0.5 ? [ea.ox + (O.x - ea.ox) * t * 2, ea.oz + (O.z - ea.oz) * t * 2] : [O.x + (eb.ox - O.x) * (t - 0.5) * 2, O.z + (eb.oz - O.z) * (t - 0.5) * 2]; // ea.o -> O -> eb.o
+      for (let q = 0; q <= FIL_N; q++) { const t = q / FIL_N; kc.push(bez([ea.kx, ea.kz], [eb.kx, eb.kz], [K.x, K.z], t)); oc.push(pa && pb ? sq(t) : bez([ea.ox, ea.oz], [eb.ox, eb.oz], [O.x, O.z], t)); }
       // guard: no point of either curve may lie inside a carriageway of the roads at this junction (a road that bends near
       // the junction can swing a curve onto the asphalt); such a corner keeps its square pavement ends
       const onCw = (x, z) => {
@@ -1938,14 +1968,14 @@ function* build({ THREE, scene, M, createCanvas = () => document.createElement('
         return false;
       };
       let bad = false;
-      for (let q = 0; q < FIL_N && !bad; q++) for (const f of [0.15, 0.5, 0.85]) for (const g of [0.3, 0.7, 1]) { // across each piece of the band
+      for (let q = 0; q < FIL_N && !bad; q++) for (const f of [0.25, 0.75]) for (const g of [0.35, 1]) { // across each piece of the band
         const kx = kc[q][0] + (kc[q + 1][0] - kc[q][0]) * f, kz = kc[q][1] + (kc[q + 1][1] - kc[q][1]) * f;
         const ox = oc[q][0] + (oc[q + 1][0] - oc[q][0]) * f, oz = oc[q][1] + (oc[q + 1][1] - oc[q][1]) * f;
         if (onCw(kx + (ox - kx) * g, kz + (oz - kz) * g)) { bad = true; break; }
       }
       if (bad) { PSTAT.filletRefused = (PSTAT.filletRefused || 0) + 1; continue; }
-      const wi = W[A.i] >= W[B.i] ? A.i : B.i, painted = pa && pb && CLS[A.i] <= 3 && CLS[B.i] <= 3;
-      out.push({ kc, oc, apex: [K.x, K.z], road: wi, painted });
+      const wi = W[A.i] >= W[B.i] ? A.i : B.i, painted = false; // (plain concrete kerbs)
+      out.push({ kc, oc, apex: [K.x, K.z], road: wi, painted }); if (pa && pb) PSTAT.filMade = (PSTAT.filMade || 0) + 1;
     }
     return (c._fil = out.length ? out : null);
   }
