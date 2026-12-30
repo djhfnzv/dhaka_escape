@@ -4,7 +4,7 @@
 // light their lamps at dusk. At the white light every engine dies at once: they stop where they are (freeze), and are
 // cleared when the story moves on (clear).
 //
-//   const tr = createTraffic({ THREE, scene, NG, M, MOD, VT, mats: { paint(k), trim, blob }, blocked(x, z, r), obstacles(), honk(x, z, t) })
+//   const tr = createTraffic({ THREE, scene, fleet (fleet.js), NG, M, MOD, VT, mats: { paint(k), trim, blob }, blocked(x, z, r), obstacles(), honk(x, z, t) })
 //   tr.update(dt, { px, pz, camYaw (atan2 of the direction behind the camera: x = sin, z = cos), active, night })   tr.freeze()   tr.clear()   tr.count
 
 const MAX = 26, SPAWN_MIN = 80, SPAWN_MAX = 170, DESPAWN = 230;
@@ -20,12 +20,8 @@ export function createTraffic(o) {
   const pools = {}, M4 = new THREE.Matrix4(), Q = new THREE.Quaternion(), P = new THREE.Vector3(), Sc = new THREE.Vector3(1, 1, 1), UP = new THREE.Vector3(0, 1, 0), C = new THREE.Color();
   for (const k of Object.keys(CAP)) {
     const m = MOD[k], T = VT[k]; if (!m || !T) continue;
-    const paint = new THREE.InstancedMesh(m.paint, o.mats.paint(k), CAP[k]), trim = new THREE.InstancedMesh(m.trimStatic, o.mats.trim, CAP[k]);
-    const shade = new THREE.InstancedMesh(new THREE.PlaneGeometry(T.hl * 2 + 0.6, T.hw * 2 + 0.7).rotateX(-Math.PI / 2).translate(0, 0.21, 0), o.mats.blob, CAP[k]);
-    paint.setColorAt(0, C.setHex(0xffffff));
-    for (const im of [paint, trim, shade]) { im.count = 0; im.frustumCulled = false; scene.add(im); }
-    paint.castShadow = trim.castShadow = true;
-    pools[k] = { paint, trim, shade };
+    const shade = new THREE.PlaneGeometry(T.hl * 2 + 0.6, T.hw * 2 + 0.7).rotateX(-Math.PI / 2).translate(0, 0.21, 0);
+    pools[k] = o.fleet.pool({ paint: [m.paint, o.mats.paint(k)], trim: [m.trimStatic, o.mats.trim], shade: [shade, o.mats.blob], cap: CAP[k], r: Math.hypot(T.hl, T.hw) + 0.4, h: k === 'bus' ? 3.4 : 2.2 });
   }
   // lamps: two head and two tail per vehicle, small glowing quads (no real lights: those recompile every material)
   const lampMax = 4 * Object.values(CAP).reduce((a, b) => a + b, 0);
@@ -78,11 +74,11 @@ export function createTraffic(o) {
     }
   }
   function draw(night) {
-    const n = {}; for (const k in pools) n[k] = 0; let L = 0;
+    const n = {}; for (const k in pools) n[k] = []; let L = 0;
     for (const c of cars) {
-      const p = pools[c.t]; if (!p) continue; const i = n[c.t]++;
+      const p = pools[c.t]; if (!p) continue; const it = c.it || (c.it = { y: 0, m: new Float32Array(16) });
       Q.setFromAxisAngle(UP, c.a); P.set(c.x, 0, c.z); M4.compose(P, Q, Sc);
-      p.paint.setMatrixAt(i, M4); p.trim.setMatrixAt(i, M4); p.shade.setMatrixAt(i, M4); p.paint.setColorAt(i, C.setHex(c.color));
+      M4.toArray(it.m); it.x = c.x; it.z = c.z; it.c = c.color; n[c.t].push(it);
       if (night > 0.25 && !frozen) { // head lamps (warm white) and tail lamps (red)
         const T = VT[c.t], fx = Math.cos(c.a), fz = -Math.sin(c.a), lx = fz, lz = -fx, h = c.t === 'bus' ? 1.0 : 0.7;
         for (const [along, side, col] of [[T.hl + 0.02, 0.6, 0xfff1c4], [T.hl + 0.02, -0.6, 0xfff1c4], [-T.hl - 0.02, 0.6, 0xff2a1a], [-T.hl - 0.02, -0.6, 0xff2a1a]]) {
@@ -92,7 +88,7 @@ export function createTraffic(o) {
         }
       }
     }
-    for (const k in pools) { const p = pools[k]; for (const im of [p.paint, p.trim, p.shade]) { im.count = n[k]; im.instanceMatrix.needsUpdate = true; } if (p.paint.instanceColor) p.paint.instanceColor.needsUpdate = true; }
+    for (const k in pools) pools[k].set(n[k]);
     lamps.count = L; lamps.instanceMatrix.needsUpdate = true; if (lamps.instanceColor) lamps.instanceColor.needsUpdate = true;
   }
   return {

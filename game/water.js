@@ -139,7 +139,7 @@ export function createWater({ THREE, skyU, skyGLSL, time, wind }) {
   // ---- the mirror picture
   const cam = new THREE.PerspectiveCamera(), rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType }), size = new THREE.Vector2(), eye = new THREE.Vector3(), to = new THREE.Vector3(), rot = new THREE.Matrix4(), plane = new THREE.Plane(), clip = new THREE.Vector4(), q = new THREE.Vector4(), clear = new THREE.Color();
   cam.matrixAutoUpdate = true; cam.layers.set(MIRROR); U.mirT.value = rt.texture; let tick = 0, last = '';
-  function mirror({ renderer, scene, camera, y = 0, kind = 'lake', near = true, scale = 0.5, every = 1 }) {
+  function mirror({ renderer, scene, camera, y = 0, kind = 'lake', near = true, scale = 0.5, every = 1, cols = null }) {
     camera.updateMatrixWorld(); eye.setFromMatrixPosition(camera.matrixWorld);
     const go = near && scale > 0 && eye.y > y + 0.05; for (const k in on) on[k].value = go && k === kind ? 1 : 0;
     if (!go) { last = ''; return false; }
@@ -149,13 +149,16 @@ export function createWater({ THREE, skyU, skyGLSL, time, wind }) {
     rot.extractRotation(camera.matrixWorld); to.set(0, 0, -1).applyMatrix4(rot); cam.up.set(0, 1, 0).applyMatrix4(rot); cam.up.y *= -1;
     cam.position.set(eye.x, 2 * y - eye.y, eye.z); cam.lookAt(cam.position.x + to.x, cam.position.y - to.y, cam.position.z + to.z); cam.near = camera.near; cam.far = camera.far; cam.updateMatrixWorld();
     cam.projectionMatrix.copy(camera.projectionMatrix);
-    U.mirM.value.set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1).multiply(cam.projectionMatrix).multiply(cam.matrixWorldInverse);
+    // only the columns that show water (cols: [from, to] across the screen; the mirror picture runs the other way round):
+    // the view is narrowed to them, so what lies outside is not drawn, and it fills just that part of the picture
+    const c0 = cols ? 1 - cols[1] : 0, part = cols ? Math.max(0.06, cols[1] - cols[0]) : 1, mid = (c0 + part / 2) * 2 - 1, E = cam.projectionMatrix.elements; for (let k = 0; k < 16; k += 4) E[k] = (E[k] - mid * E[k + 3]) / part;
+    U.mirM.value.set(0.5 * part, 0, 0, 0.5 * part, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1).multiply(cam.projectionMatrix).multiply(cam.matrixWorldInverse);
     // near plane laid into the surface, so hulls and piles under it are cut off (Lengyel's oblique clipping)
     plane.set(to.set(0, 1, 0), -y + 0.02).applyMatrix4(cam.matrixWorldInverse); clip.set(plane.normal.x, plane.normal.y, plane.normal.z, plane.constant); const P = cam.projectionMatrix.elements;
     q.set((Math.sign(clip.x) + P[8]) / P[0], (Math.sign(clip.y) + P[9]) / P[5], -1, (1 + P[10]) / P[14]); clip.multiplyScalar(2 / clip.dot(q)); P[2] = clip.x; P[6] = clip.y; P[10] = clip.z + 1; P[14] = clip.w;
     cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
     const old = renderer.getRenderTarget(), alpha = renderer.getClearAlpha(), sh = renderer.shadowMap.autoUpdate, au = scene.matrixWorldAutoUpdate; renderer.getClearColor(clear);
-    renderer.shadowMap.autoUpdate = false; scene.matrixWorldAutoUpdate = false; renderer.setClearColor(0, 0); renderer.setRenderTarget(rt); renderer.clear(); renderer.render(scene, cam);
+    renderer.shadowMap.autoUpdate = false; scene.matrixWorldAutoUpdate = false; renderer.setClearColor(0, 0); rt.viewport.set(0, 0, rt.width, rt.height); renderer.setRenderTarget(rt); renderer.clear(); if (part < 1) { rt.viewport.z = Math.round(rt.width * part); renderer.setRenderTarget(rt); } const ac = renderer.autoClear; renderer.autoClear = false; renderer.render(scene, cam); renderer.autoClear = ac;
     renderer.setRenderTarget(old); renderer.setClearColor(clear, alpha); renderer.shadowMap.autoUpdate = sh; scene.matrixWorldAutoUpdate = au; return true;
   }
   // for other shaders on the same level (the puddles in roads.js): the mirror picture, its look-up and whether it is drawn

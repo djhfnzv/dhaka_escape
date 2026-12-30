@@ -4,7 +4,6 @@ import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
-import { FXAAShader } from 'three/addons/shaders/FXAAShader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
@@ -20,6 +19,7 @@ import { createVoices } from './voices.js';
 import { createSoundscape } from './soundscape.js';
 import { buildTeaStall, buildBakery, makeKettle, makeRadio } from './stalls.js';
 import { createTraffic } from './traffic.js';
+import { createFleet, createBodies } from './fleet.js';
 import { createHeadTrack } from './headtrack.js';
 import { LINES, VOICES } from './survivor_lines.js';
 import { ROAD_BUMP, ROAD_MATS, createRoadsAsync } from './roads.js';
@@ -30,7 +30,7 @@ import { createFinish } from './finish.js';
 import { createTrails } from './trails.js';
 import { barrelGeo as drumGeo, createFires, shimmerPass, woodGeo } from './fire.js';
 import { createScatter } from './scatter.js';
-import { createAO, softShadows, sunSoftness } from './shading.js';
+import { createAO, envSH, softShadows, sunSoftness } from './shading.js';
 import { bevelBox, lampHead, lampShell, makeBat, transformerGeo, trunkGeo } from './hardsurface.js';
 import { createAuditOverlay } from './auditoverlay.js';
 import { createRoadBuildingSkip, createSkipList } from './buildingskip.js';
@@ -179,9 +179,9 @@ const GROUND_ROADS = M.roads.filter((r, i) => !(M.roadH && M.roadH[i]) && !((M.r
 try { await Promise.all([document.fonts.load('700 30px "Hind Siliguri"'), document.fonts.load('800 30px "Baloo Da 2"')]); await document.fonts.ready; } catch { /* fonts optional */ }
 
 // ================================================================ renderer, sky, lights
-// MSAA multiplies the pixel work; only high quality pays for it (it can't change without a reload).
+// (no antialias here: the city is drawn into the composer's pictures, which have their own on High)
 softShadows(THREE); // before any material compiles
-const renderer = new THREE.WebGLRenderer({ canvas: $('c'), antialias: START_GFX >= 1, powerPreference: 'high-performance' });
+const renderer = new THREE.WebGLRenderer({ canvas: $('c'), antialias: false, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
 renderer.setSize(innerWidth, innerHeight);
 renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -227,7 +227,7 @@ const sky = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 12), new THREE.Shader
       #include <colorspace_fragment>
     }`,
 }));
-sky.frustumCulled = false; sky.renderOrder = -10; sky.scale.setScalar(VR + 200); scene.add(sky);
+sky.frustumCulled = false; sky.renderOrder = 1000; /* last of the solid things: only where nothing covers it (it was 12 ms on an Intel card, drawn first) */ sky.scale.setScalar(VR + 200); scene.add(sky);
 
 const hemi = new THREE.HemisphereLight(0xdfe8ff, 0x6b5a45, 1.2); scene.add(hemi);
 // bloom makes lit windows, fires, headlights and Nishi eyes glow at night
@@ -236,10 +236,10 @@ const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(4, 4, 
 composer.renderTarget2.depthTexture = new THREE.DepthTexture(4, 4); // (its own: a cloned one shares the picture, and a pass may not read what it draws into)
 composer.addPass(new RenderPass(scene, camera));
 const aoPass = createAO({ THREE, camera }); composer.addPass(aoPass); // shading.js
-const finish = createFinish({ THREE }), bloom = finish.bloom; composer.addPass(finish); // bloom, tone mapping and the colour grade (finish.js)
+const finish = createFinish({ THREE }), bloom = finish.bloom; composer.addPass(finish); finish.ao = aoPass; finish.camera = camera; // bloom, tone mapping and the colour grade (finish.js)
 const trails = createTrails({ THREE, scene }); // streaks behind moving lights, the bat's arc (trails.js)
-// FXAA smooths edges on Low and Medium, which have no MSAA (one cheap full-screen pass, after the sRGB output)
-const fxaa = new ShaderPass(FXAAShader); fxaa.enabled = false; composer.addPass(fxaa);
+// smooth edges on Low and Medium, which have no MSAA (in finish.js's step to the screen)
+const fxaa = finish.fxaa;
 // a soft hazy sky as the reflection environment for glass and car paint
 const envTex = (() => {
   const pm = new THREE.PMREMGenerator(renderer), es = new THREE.Scene();
@@ -249,6 +249,9 @@ const envTex = (() => {
   const t = pm.fromScene(es, 0.03).texture; pm.dispose(); return t;
 })();
 scene.environment = envTex;
+// the soft part of the same light, as nine numbers (shading.js)
+const skyProbe = new THREE.LightProbe(); skyProbe.layers.enable(MIRROR); scene.add(skyProbe); const skySH = new Map();
+{ const lp = (a, b, k, o) => o.setRGB(a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k); skySH.set(envTex, envSH(THREE, (u, v, o) => { const h = Math.sin((v - 0.5) * Math.PI); if (h > 0) lp([0.86, 0.83, 0.74], [0.42, 0.58, 0.75], h ** 0.55, o); else lp([0.55, 0.5, 0.44], [0.22, 0.2, 0.18], -h, o); })); }
 // the visible sky: three HDRIs (CC0 Poly Haven) made into pictures; each shows once it has loaded, the plain colours until then
 for (const [key, f] of [['dayT', 'sky_day'], ['duskT', 'sky_dusk'], ['nightT', 'sky_night']]) new THREE.TextureLoader().loadAsync(`assets/sky/${f}.webp`).then(t => {
   t.colorSpace = THREE.SRGBColorSpace; t.wrapS = THREE.RepeatWrapping; t.minFilter = THREE.LinearFilter; t.generateMipmaps = false;
@@ -259,7 +262,9 @@ const SKY_SUN = [0.5951, 0.6046]; // where the sun is in the day and the sunset 
 const envSky = { day: envTex, night: null };
 const loadEnv = (file, key) => new RGBELoader().loadAsync(`assets/sky/${file}`).then(hdr => {
   hdr.mapping = THREE.EquirectangularReflectionMapping;
-  const pm = new THREE.PMREMGenerator(renderer); envSky[key] = pm.fromEquirectangular(hdr).texture; hdr.dispose(); pm.dispose();
+  const pm = new THREE.PMREMGenerator(renderer); envSky[key] = pm.fromEquirectangular(hdr).texture; const { data, width: w, height: h } = hdr.image, F = data instanceof Uint16Array ? THREE.DataUtils.fromHalfFloat : x => x, N = data.length / (w * h), cw = Math.floor(w / 128);
+  skySH.set(envSky[key], envSH(THREE, (u, v, o) => { let r = 0, g = 0, b = 0, n = 0; const x = Math.floor(u * 128) * cw, y = Math.floor((1 - v) * 64) * cw; for (let j = 0; j < cw && y + j < h; j += 2) for (let i = 0; i < cw; i += 2) { const k = ((y + j) * w + x + i) * N; r += F(data[k]); g += F(data[k + 1]); b += F(data[k + 2]); n++; } o.setRGB(r / n, g / n, b / n); /* (all of it, lamps too: they are most of a night's light) */ }));
+  hdr.dispose(); pm.dispose();
 }).catch(e => console.warn(`HDRI ${file} unavailable, keeping the procedural sky reflections`, e));
 loadEnv('kloofendal_misty_morning_puresky_2k.hdr', 'day'); loadEnv('rooftop_night_2k.hdr', 'night');
 // CC0 PBR texture sets (Poly Haven), tiling in world metres
@@ -276,7 +281,7 @@ const sun = new THREE.DirectionalLight(0xfff1dc, 2.4);
 sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
 Object.assign(sun.shadow.camera, { left: -90, right: 90, top: 90, bottom: -90, near: 1, far: 500 });
 sun.shadow.bias = -0.00012; sunSoftness(sun); scene.add(sun, sun.target);
-const volPass = createVolumetric({ THREE, camera, sun, ao: aoPass }); composer.insertPass(volPass, 1); // light in the air (volumetric.js): right after the scene
+const volPass = createVolumetric({ THREE, camera, sun }); composer.insertPass(volPass, 1); finish.air = volPass; // light in the air (volumetric.js): right after the scene
 const shimmer = shimmerPass({ THREE, ShaderPass, camera, fires, time: windTime, blocked: f => { for (let k = 1; k < 6; k++) if (insideBuilding(lerp(camera.position.x, f.x, k / 6), lerp(camera.position.z, f.z, k / 6))) return true; return false; } }); composer.insertPass(shimmer, 3); // hot air over the fires (High)
 const torch = new THREE.SpotLight(0xfff2d0, 0, 45, 0.45, 0.5, 1);
 torch.position.set(0.3, -0.2, 0); camera.add(torch, torch.target); torch.target.position.set(0, -0.3, -5);
@@ -373,7 +378,7 @@ await stage('Laying roads and lakes…', 38);
   groundTex.repeat.set(W / 30, H / 30);
   const dirt = pbrSet('dirt', W / 12); // bare packed earth between buildings and roads
   for (const t of [dirt.map, dirt.normalMap, dirt.roughnessMap]) t.repeat.set(W / 12, H / 12);
-  const ground = new THREE.Mesh(g, macroTint(new THREE.MeshStandardMaterial({ color: 0xb4a991, ...dirt, roughness: 1, metalness: 0 }), 0xe2d8c6, 0x9a938a, 0x8e9466, 34, 'ground')); ground.receiveShadow = true; ground.userData.noMirror = true; scene.add(ground); // dusty earth, grey packed patches, olive weedy ones
+  const ground = new THREE.Mesh(g, macroTint(new THREE.MeshStandardMaterial({ color: 0xb4a991, ...dirt, roughness: 1, metalness: 0 }), 0xe2d8c6, 0x9a938a, 0x8e9466, 34, 'ground')); ground.receiveShadow = true; ground.userData.noMirror = true; ground.renderOrder = 4; /* after everything that stands on it: no pixel shaded twice */ scene.add(ground); // dusty earth, grey packed patches, olive weedy ones
 }
 const FT = 600, flatTiles = new Map();
 function layerAt(x, z, name) {
@@ -395,7 +400,7 @@ function fillPoly(f, name, hex) {
 }
 M.green.forEach(f => fillPoly(f, 'green', 0xd8e6c8));
 M.water.forEach(f => fillPoly(f, 'water', 0x3d6f86));
-for (const t of flatTiles.values()) for (const [name, L] of Object.entries(t.L)) if (L.P.length) { const m = flatMesh(L.P, L.C, LMAT[name], LUV[name] || 0); t.meshes.push(m); scene.add(m); delete t.L[name]; }
+for (const t of flatTiles.values()) for (const [name, L] of Object.entries(t.L)) if (L.P.length) { const m = flatMesh(L.P, L.C, LMAT[name], LUV[name] || 0); m.renderOrder = name === 'water' ? 5 : 3; t.meshes.push(m); scene.add(m); delete t.L[name]; }
 for (const m of water.shores(M.water)) { const c = m.geometry.boundingSphere.center; m.userData.noMirror = true; layerAt(c.x, c.z, 'water').P; flatTiles.get(k2(Math.floor(c.x / FT), Math.floor(c.z / FT))).meshes.push(m); scene.add(m); } // the muddy edge and foam along the banks
 // roads, pavements, medians, flyovers, the elevated expressway, footbridges and rail (roads.js)
 const roads = await createRoadsAsync({ THREE, scene, M, lazy: true }); // tile meshes are built on demand: setVisibleAround() every frame
@@ -591,7 +596,7 @@ function nearestRoadPoint(x, z, minW = 4, maxD = 400) {
 // ================================================================ trees
 await stage('Planting trees…', 55);
 const scatterTrees = []; // [x, z, size, seed]: also where leaves fall (scatter.js)
-let refreshTrees = () => {};
+let refreshTrees = () => {}, cullTrees = null;
 {
   const trees = scatterTrees;
   for (const f of M.green) {
@@ -642,18 +647,31 @@ let refreshTrees = () => {};
     gAdd(treeGrid, i, x, z);
     afterBuildings(x, z, () => { if (insideBuilding(x, z) || monuments.blocks(x, z, 1.5)) tHidden[i] = 1; }); // a tree standing inside a building is dropped once its tile loads
   });
-  const cnt = new Int32Array(kinds.length);
+  // Each frame the trees in view come first in each pool, then those that only throw a shadow into view, then the rest:
+  // the main picture draws the first group, the sun's shadow map the first two, the water's mirror all of them.
+  const near = [], Fr = new THREE.Frustum(), Pm = new THREE.Matrix4(), Sp = new THREE.Sphere(new THREE.Vector3(), 7), nV = new Int32Array(kinds.length), nS = new Int32Array(kinds.length), nA = new Int32Array(kinds.length), last = new THREE.Matrix4(); let stale = true, wait = 0;
+  kinds.forEach((ims, k) => { for (const im of ims) { im.onBeforeRender = (r, sc, cam) => { im.count = cam === camera ? nV[k] : nA[k]; }; im.onBeforeShadow = () => { im.count = nS[k]; }; im.onAfterRender = im.onAfterShadow = () => { im.count = nA[k]; }; } });
+  cullTrees = (cam, again) => {
+    if (again) stale = true;
+    cam.updateMatrixWorld(); Pm.multiplyMatrices(cam.projectionMatrix, Mi.copy(cam.matrixWorld).invert()); if (!Pm.equals(last)) wait = 3; else if (!stale && wait <= 0) return; wait--; last.copy(Pm); stale = false; Fr.setFromProjectionMatrix(Pm);
+    const ex = cam.matrixWorld.elements[12], ez = cam.matrixWorld.elements[14], S2 = (sun.shadow.camera.right * 1.5 + 12) ** 2;
+    for (const L of near) {
+      const vis = [], sh = [], rest = []; for (const t of L.t) { Sp.center.set(t.x, t.y + t.h * 0.5, t.z); Sp.radius = t.h * 0.75; (Fr.intersectsSphere(Sp) && !roadside?.hidden(t.x, t.z, Sp.radius * 0.9, t.y + t.h) ? vis : (t.x - ex) ** 2 + (t.z - ez) ** 2 < S2 ? sh : rest).push(t); }
+      nV[L.k] = vis.length; nS[L.k] = vis.length + sh.length; let i = 0; for (const g of [vis, sh, rest]) for (const t of g) { for (const im of kinds[L.k]) im.instanceMatrix.array.set(t.m, i * 16); i++; }
+      for (const im of kinds[L.k]) { im.instanceMatrix.clearUpdateRanges(); if (i) { im.instanceMatrix.addUpdateRange(0, i * 16); im.instanceMatrix.needsUpdate = true; } }
+    }
+  };
+  const Mi = new THREE.Matrix4(), tall = kinds.map(ims => Math.max(...ims.map(im => { im.geometry.computeBoundingBox(); return im.geometry.boundingBox.max.y; }))), cnt = new Int32Array(kinds.length);
   refreshTrees = (px, pz) => {
-    cnt.fill(0); const TREE_R = VR + 60;
+    cnt.fill(0); near.length = 0; for (let k = 0; k < kinds.length; k++) near.push({ k, t: [] }); const TREE_R = VR + 60;
     gQuery(treeGrid, px, pz, TREE_R, i => {
       const k = tk[i]; if (tHidden[i] || cnt[k] >= TREE_CAP) return;
       const x = trees[i][0], z = trees[i][1]; if ((x - px) ** 2 + (z - pz) ** 2 > TREE_R * TREE_R) return;
       if (tY[i] < 0) tY[i] = groundAt(x, z); // a street tree on a pavement stands on it
       q.setFromAxisAngle(up, tr[i]); mtx.compose(v.set(x, tY[i], z), q, s.set(ts[i], th[i], ts[i]));
-      for (const im of kinds[k]) im.setMatrixAt(cnt[k], mtx);
-      cnt[k]++;
+      near[k].t.push({ x, y: tY[i], z, h: tall[k] * Math.max(ts[i], th[i]), m: mtx.toArray() }); cnt[k]++;
     });
-    kinds.forEach((ims, k) => { for (const im of ims) { im.count = cnt[k]; im.instanceMatrix.needsUpdate = true; } });
+    kinds.forEach((ims, k) => { nV[k] = nS[k] = nA[k] = cnt[k]; for (const im of ims) { im.count = cnt[k]; im.visible = cnt[k] > 0; } }); stale = true;
   };
 }
 // ================================================================ street furniture: lamps, power poles, tangled wires
@@ -887,7 +905,8 @@ for (const r of GROUND_ROADS) {
 // Khilkhet's roads are clear: Asif and Shihab drive off from there (story_director STARTS.khilkhet). No abandoned cars
 // within 1 km of it (the start cars are placed later, by the story)
 { const KX = 1225, KZ = -4440, KR = 500; for (const v of veh) if (Math.hypot(v.x - KX, v.z - KZ) < KR) { v.blocked = true; gDel(vehGrid, v.id, v.x, v.z); } }
-// instanced pools: only vehicles near the player are drawn
+// instanced pools: only vehicles near the player are drawn (fleet.js picks those in view)
+const fleet = createFleet({ THREE, scene, camera, hidden: (x, z, r, top) => !!roadside?.hidden(x, z, r, top), shadowReach: () => gfx > 0 ? sun.shadow.camera.right * 1.45 + 6 : 0 }), vehItem = new Map();
 const pools = {};
 const paintMats = []; // glossy paint reflects the day sky, faded at night, never the night HDRI: its city lights, mirrored
 // in white paint, reached 4x the bloom threshold and haloed every car on High
@@ -897,15 +916,9 @@ const blobTex = canvasTex(128, (g, S) => { const gr = g.createRadialGradient(S /
 const blobMat = new THREE.MeshBasicMaterial({ map: blobTex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -7, polygonOffsetUnits: -7 });
 for (const k of Object.keys(VT)) {
   const m = MOD[k], T = VT[k];
-  const paint = new THREE.InstancedMesh(m.paint, paintMat(k), T.cap);
-  const shade = new THREE.InstancedMesh(new THREE.PlaneGeometry(T.hl * 2 + 0.6, T.hw * 2 + 0.7).rotateX(-Math.PI / 2).translate(0, 0.21, 0), blobMat, T.cap);
-  const trim = new THREE.InstancedMesh(m.trimStatic, new THREE.MeshPhongMaterial({ vertexColors: true, shininess: 70, specular: 0x555555 }), T.cap);
-  const plate = m.plates ? new THREE.InstancedMesh(m.plates, new THREE.MeshLambertMaterial({ map: plateTexture() }), T.cap) : null;
-  const sign = m.signs ? new THREE.InstancedMesh(m.signs, signMat(), T.cap) : null; // a bus's route boards and name
-  paint.setColorAt(0, col.setHex(0xffffff));
-  for (const im of [paint, trim, plate, sign]) if (im) { im.count = 0; im.frustumCulled = false; im.castShadow = true; im.receiveShadow = true; scene.add(im); }
-  shade.count = 0; shade.frustumCulled = false; scene.add(shade);
-  pools[k] = { paint, trim, plate, sign, shade };
+  const lam = map => new THREE.MeshLambertMaterial({ map }), shade = new THREE.PlaneGeometry(T.hl * 2 + 0.6, T.hw * 2 + 0.7).rotateX(-Math.PI / 2).translate(0, 0.21, 0);
+  pools[k] = fleet.pool({ paint: [m.paint, paintMat(k)], trim: [m.trimStatic, new THREE.MeshPhongMaterial({ vertexColors: true, shininess: 70, specular: 0x555555 })], cap: T.cap, r: Math.hypot(T.hl, T.hw) + 0.4, h: k === 'bus' ? 3.4 : 2.2,
+    plate: m.plates ? [m.plates, lam(plateTexture())] : null, sign: m.signs ? [m.signs, signMat()] : null, shade: [shade, blobMat] }); // sign: a bus's route boards and name
 }
 // parked vehicles within PARK_IN m are fixed physics bodies (dynamic for a while when hit hard); id = index in veh
 const PARK_IN = 120, PARK_OUT = 170, physParked = new Set(), _eu = new THREE.Euler();
@@ -941,21 +954,15 @@ phys.onParkedMoved((id, q) => {
   vehDirty = true;
 });
 function refreshVehicles(x, z) {
-  const cnt = Object.fromEntries(Object.keys(pools).map(k => [k, 0]));
+  const lists = Object.fromEntries(Object.keys(pools).map(k => [k, []]));
   const VRv = VR + 80, VR2 = VRv * VRv;
   gQuery(vehGrid, x, z, VRv, i => {
-    const v = veh[i], T = VT[v.t], P = pools[v.t], n = cnt[v.t];
-    if (v.driven || (v.checked === false && !v.moved) || n >= T.cap || (v.x - x) ** 2 + (v.z - z) ** 2 > Math.min(T.R * T.R, VR2)) return; // checked === false: buildings around not loaded yet
+    const v = veh[i], T = VT[v.t], L = lists[v.t];
+    if (v.driven || (v.checked === false && !v.moved) || L.length >= T.cap || (v.x - x) ** 2 + (v.z - z) ** 2 > Math.min(T.R * T.R, VR2)) return; // checked === false: buildings around not loaded yet
     if (v.pitch || v.roll) _q.setFromEuler(_eu.set(v.roll || 0, v.a, v.pitch || 0, 'YZX')); else _q.setFromAxisAngle(UP, v.a); // knocked over: full pose
-    _m.compose(_v.set(v.x, v.y || 0, v.z), _q, _s);
-    P.paint.setMatrixAt(n, _m); P.trim.setMatrixAt(n, _m); P.shade.setMatrixAt(n, _m); if (P.plate) P.plate.setMatrixAt(n, _m); if (P.sign) P.sign.setMatrixAt(n, _m);
-    P.paint.setColorAt(n, col.setHex(v.color)); cnt[v.t]++;
+    let it = vehItem.get(i); if (!it) vehItem.set(i, it = { m: new Float32Array(16) }); it.x = v.x; it.y = v.y || 0; it.z = v.z; it.c = v.color; _m.compose(_v.set(v.x, it.y, v.z), _q, _s).toArray(it.m); L.push(it);
   });
-  for (const k in pools) {
-    const P = pools[k]; P.paint.count = P.trim.count = P.shade.count = cnt[k]; if (P.plate) P.plate.count = cnt[k]; if (P.sign) P.sign.count = cnt[k];
-    for (const im of [P.paint, P.trim, P.plate, P.sign, P.shade]) if (im) im.instanceMatrix.needsUpdate = true;
-    P.paint.instanceColor.needsUpdate = true;
-  }
+  for (const k in pools) pools[k].set(lists[k]);
 }
 function obbPush(p, r, v) { // push circle p out of vehicle v's footprint
   const T = VT[v.t], c = Math.cos(v.a), s = Math.sin(v.a), dx = p.x - v.x, dz = p.z - v.z;
@@ -1251,7 +1258,7 @@ pinBeam.visible = false;
 const NAVG = buildRoadGraph(M); // road graph for GPS routes (nav.js: snapped junctions, one-way streets, road classes)
 // the opening's moving traffic (traffic.js): local and cosmetic, it stops dead at the white light
 const traffic = createTraffic({ THREE, scene, NG: NAVG, M, MOD, VT,
-  mats: { paint: k => paintMat(k), trim: new THREE.MeshPhongMaterial({ vertexColors: true, shininess: 70, specular: 0x555555 }), blob: blobMat },
+  fleet, mats: { paint: k => paintMat(k), trim: new THREE.MeshPhongMaterial({ vertexColors: true, shininess: 70, specular: 0x555555 }), blob: blobMat },
   blocked(x, z, r) { // a parked (or abandoned) vehicle at this point of the lane
     let hit = false;
     gQuery(vehGrid, x, z, r + 6, i => { const v = veh[i]; if (hit || v.blocked || v.driven) return; const T = VT[v.t], fx = Math.cos(v.a), fz = -Math.sin(v.a), dx = x - v.x, dz = z - v.z;
@@ -2162,7 +2169,7 @@ addEventListener('keydown', e => {
   if (e.code === 'KeyR') useFuel();
   if (e.code === 'KeyC') buildBarrel();
   if (e.code === 'KeyQ' || e.code === 'Tab') { game.tp = !game.tp; say(t(game.tp ? 'Third-person view.' : 'First-person view.')); if (drive) drive.interior.visible = drive.alwaysIn || !game.tp; }
-  if (e.code === 'KeyG') { fxaaWait = 0; setQuality((gfx + 2) % 3); fpsN = 0; fpsT = 0; frameMs.length = 0; tuned = true; say(t('Graphics: {q}.', { q: t(['low', 'medium', 'high'][gfx]) })); }
+  if (e.code === 'KeyG') { setQuality((gfx + 2) % 3); fpsT = 0; frameMs.length = 0; slowWins = fastWins = upWait = 0; upPause = 15; tryAge = 99; tuned = true; say(t('Graphics: {q}.', { q: t(['low', 'medium', 'high'][gfx]) })); }
   if (e.code === 'KeyK') head.toggle();
   if (e.code === 'KeyJ') { if (e.shiftKey) { head.flip(); say(t('Head tracking direction reversed.')); } else { head.recenter(); say(t('Head tracking recentred.')); } }
   if (e.code === 'KeyN') { scape.setMusic(!scape.music); say(t(scape.music ? 'Music on.' : 'Music off.')); }
@@ -2414,17 +2421,15 @@ let gfx = START_GFX, roadWet = 0, roadWetShown = 0, dayNow = 1;
 // Adaptive resolution: the frame loop scales the pixel ratio (resScale x the quality's basePR) to hold about 60 fps.
 let scatter = null, scatterStale = false;
 let basePR = 1, resScale = 1;
-// It never drops below 0.7 of the screen's CSS pixels: lower looked blocky and jagged.
-const RES_MIN = 0.9; // (lower looked blurry and pixelated)
+// The canvas keeps its size: the city is drawn smaller and finish.js enlarges it with sharpening.
+const RES_MIN = 0.6;
 function applyRes() {
-  const pr = Math.max(0.7, basePR * resScale);
-  renderer.setPixelRatio(pr); composer.setPixelRatio(pr); renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight);
-  fxaa.material.uniforms.resolution.value.set(1 / (innerWidth * pr), 1 / (innerHeight * pr));
+  renderer.setPixelRatio(basePR); renderer.setSize(innerWidth, innerHeight); composer._pixelRatio = 1; composer.setSize(Math.round(innerWidth * basePR * resScale), Math.round(innerHeight * basePR * resScale)); // (whole pixels)
 }
 // ---- the city mirrored in the water (water.js mirror): what is worth mirroring goes on its layer as it joins the scene;
 // flat ground, small street props, lines and glows stay out. Drawn small, and not at all while no water is in view.
 const MIRROR_Q = [{ scale: 0.35, every: 2 }, { scale: 0.5, every: 2 }, { scale: 0.75, every: 2 }]; // Low, Medium, High
-const mirSeen = new WeakSet(), lakeBox = waterPolys.map(w => new THREE.Box3(new THREE.Vector3(w.minx, 0, w.minz), new THREE.Vector3(w.maxx, 0.1, w.maxz))), mirFr = new THREE.Frustum(), mirM4 = new THREE.Matrix4(); let mirT = 0, lakesNear = [];
+const mirSeen = new WeakSet(), lakeBox = waterPolys.map(w => new THREE.Box3(new THREE.Vector3(w.minx, 0, w.minz), new THREE.Vector3(w.maxx, 0.1, w.maxz))), mirFr = new THREE.Frustum(), mirM4 = new THREE.Matrix4(); let mirT = 0, lakesNear = [], wetNear = [];
 hemi.layers.enable(MIRROR); sun.layers.enable(MIRROR);
 for (const t of flatTiles.values()) for (const m of t.meshes) m.userData.noMirror = true;
 const mirFolk = [];
@@ -2437,11 +2442,43 @@ function raisedOnly(m) {
   const h = new THREE.BufferGeometry(); for (const k in g.attributes) h.setAttribute(k, g.attributes[k]); h.setIndex(new THREE.BufferAttribute(I.constructor.from(keep), 1)); h.boundingSphere = g.boundingSphere;
   const c = new THREE.Mesh(h, m.material); c.layers.set(MIRROR); c.matrixAutoUpdate = false; m.add(c); c.updateMatrixWorld(true); g.addEventListener('dispose', () => h.dispose());
 }
+// ---- people, animals and rigged vehicles: each is several draws and a set of bones sent to the graphics card, also when
+// it stands behind the player or a building. Those out of sight leave layer 0 (so they are neither drawn nor posed) but
+// keep a few metres' margin for the shadow they may throw into view.
+const folk = [], folkSeen = new WeakSet(), folkS = new THREE.Sphere(), folkF = new THREE.Frustum(), folkM = new THREE.Matrix4(), bodies = createBodies({ THREE }); let folkT = 0;
+function cullFolk() {
+  if (performance.now() > folkT) {
+    folkT = performance.now() + 400;
+    for (const o of scene.children) { if (folkSeen.has(o) || o.isLight || o.isInstancedMesh || o.isBatchedMesh || o.isCamera) continue; folkSeen.add(o); const m = []; let skin = false; o.traverse(c => { if (c.isSkinnedMesh) skin = true; if (c.isMesh) m.push(c); }); if (skin) { const b = new THREE.Box3().setFromObject(o), s = b.getSize(_v); folk.push({ o, n: 0, r: Math.min(9, Math.max(1.3, Math.hypot(s.x, s.y, s.z) / 2)), on: true, lvl: 0 }); bodies.add(o); } }
+    for (let i = folk.length - 1; i >= 0; i--) { const f = folk[i]; if (!f.o.parent) { showFolk(f, true); folk.splice(i, 1); folkSeen.delete(f.o); } }
+  }
+  bodies.make(); camera.updateMatrixWorld(); folkF.setFromProjectionMatrix(folkM.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+  const shade = gfx > 0 && dayNow > 0.05 ? 3.5 : 0.3;
+  for (const f of folk) {
+    if (!f.o.visible) continue; const e = f.o.matrixWorld.elements, d = Math.hypot(e[12] - camera.position.x, e[14] - camera.position.z); folkS.center.set(e[12], e[13] + Math.min(1, f.r * 0.6), e[14]); folkS.radius = f.r + (d < 60 ? shade : 0);
+    const on = d < f.r + 3 || (d < VR * 0.9 && folkF.intersectsSphere(folkS) && !roadside?.hidden(e[12], e[14], folkS.radius, e[13] + f.r * 2)); if (on !== f.on) showFolk(f, on);
+    if (on && !bodies.waiting) f.lvl = bodies.level(f.o, d, f.lvl);
+  }
+}
+function showFolk(f, on) { f.on = on; f.o.traverse(c => { if (c.isMesh) on ? c.layers.enable(0) : c.layers.disable(0); }); }
+// the columns of the screen that show water (0..1), from points on the ground along 32 headings; null: none
+// (worked out again only once the view has moved or turned a little: the margin at both sides covers that)
+const mirDir = new THREE.Vector3(), mirSaw = { x: 1e9, z: 0, dx: 0, dz: 0, near: null, cols: null };
+function waterColumns() {
+  camera.getWorldDirection(mirDir); if (Math.abs(mirDir.y) > 0.5) return [0, 1]; const P = camera.position, W = mirSaw;
+  if (Math.hypot(P.x - W.x, P.z - W.z) < 0.6 && Math.hypot(mirDir.x - W.dx, mirDir.z - W.dz) < 0.04 && W.near === lakesNear) return W.cols;
+  W.x = P.x; W.z = P.z; W.dx = mirDir.x; W.dz = mirDir.z; W.near = lakesNear; return W.cols = findColumns();
+}
+function findColumns() {
+  const N = 32, L = Math.hypot(mirDir.x, mirDir.z), fx = mirDir.x / L, fz = mirDir.z / L, t = Math.tan(camera.fov * Math.PI / 360) * camera.aspect, ex = camera.position.x, ez = camera.position.z; let a = N, b = -1;
+  for (let i = 0; i < N; i++) { const k = ((i + 0.5) / N * 2 - 1) * t, dx = fx - fz * k, dz = fz + fx * k; for (let d = 2.5; d < 210; d *= 1.32) { const x = ex + dx * d, z = ez + dz * d; if (wetNear.some(w => x > w.minx && x < w.maxx && z > w.minz && z < w.maxz && inPoly(x, z, w.pts)) && !roadside?.hidden(x, z, 0.3, 0)) { a = Math.min(a, i); b = i; break; } } }
+  return b < 0 ? null : [Math.max(0, (a - 2.5) / N), Math.min(1, (b + 3.5) / N)];
+}
 function mirrorCity() {
   if (performance.now() > mirT) {
-    mirT = performance.now() + 500; lakesNear = lakeBox.filter(b => b.distanceToPoint(camera.position) < 200);
+    mirT = performance.now() + 500; lakesNear = lakeBox.filter(b => b.distanceToPoint(camera.position) < 200); wetNear = waterPolys.filter((w, i) => lakesNear.includes(lakeBox[i]));
     for (const o of scene.children) {
-      if (mirSeen.has(o)) continue; mirSeen.add(o);
+      if (mirSeen.has(o)) continue; mirSeen.add(o); o.traverse(c => { if (c.isLight) c.layers.enable(MIRROR); }); // every lamp, also unlit ones: with another number of lamps each material switches to another shader and back, every frame
       if (o === sky || o === floodMesh || o === camera || o.isLight || o.isLine || o.userData.noMirror || (o.isMesh && o.material.transparent)) continue;
       if (o.isMesh && o.geometry.attributes.aSurf) { raisedOnly(o); continue; } // roads.js
       let skin = false; o.traverse(c => { if (c.isSkinnedMesh) skin = true; if (!c.isLight && !c.isSprite && !c.isLine) c.layers.enable(MIRROR); });
@@ -2457,8 +2494,32 @@ function mirrorCity() {
     mirFr.setFromProjectionMatrix(mirM4.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse.copy(camera.matrixWorld).invert()));
     near = lakesNear.some(b => mirFr.intersectsBox(b));
   }
-  if (!flood && gfx > 0 && roadWet > 0.25) near = true; // wet streets: the puddles use the picture too
-  water.mirror({ renderer, scene, camera, y: flood ? floodMesh.position.y : 0.012, kind: flood ? 'flood' : 'lake', near, ...MIRROR_Q[gfx] });
+  let cols = [0, 1]; if (!flood && gfx > 0 && roadWet > 0.25) near = true; // wet streets: the puddles use the picture too
+  else if (near && !flood) { cols = waterColumns(); near = !!cols; }
+  water.mirror({ renderer, scene, camera, y: flood ? floodMesh.position.y : 0.012, kind: flood ? 'flood' : 'lake', near, cols, ...(eased.mirror ? MIRROR_LESS : MIRROR_Q[gfx]) });
+}
+// ---- turned down one at a time when the game runs slowly, what shows least first, and back up in the opposite order when
+// there is room; only after the last one does the whole game drop a quality. The first GENTLE steps are taken to hold 60
+// fps, the others only to hold 30 (a steady 35 with everything on looks better than 45 without shadows).
+const EASE = [ // [what (for the log), setting, value, only on these qualities]
+  ['resolution 92%', 'res', 0.92], ['resolution 85%', 'res', 0.85],
+  ['edges smoothed the cheap way', 'msaa', 0, [2]], ['mirror in the water smaller', 'mirror', 1], ['light in the air off', 'air', 0, [1, 2]], ['litter and grass thinner', 'litter', 1, [1, 2]],
+  ['resolution 77%', 'res', 0.77], ['corner shading off', 'ao', 0, [1, 2]], ['resolution 68%', 'res', 0.68], ['shadows only close by', 'shadow', 1, [1, 2]], ['resolution 60%', 'res', RES_MIN]], GENTLE = 2;
+const MIRROR_LESS = { scale: 0.3, every: 3 }, easeFull = () => ({ res: 1, msaa: 1, mirror: 0, air: 1, litter: 0, ao: 1, shadow: 0 }); let eased = easeFull(), easeAt = 0;
+const easeSteps = () => EASE.filter(e => !e[3] || e[3].includes(gfx));
+function easeTo(n) { // the first n steps on, the rest off; only what changes is touched
+  const want = easeFull(), was = eased, L = easeSteps(); easeAt = Math.max(0, Math.min(L.length, n)); for (const [, k, v] of L.slice(0, easeAt)) want[k] = v; eased = want;
+  if (want.res !== was.res) { resScale = want.res; applyRes(); }
+  if (want.msaa !== was.msaa) { setSamples(gfx === 2 && want.msaa ? 4 : 0); fxaa.enabled = gfx < 2 || !want.msaa; }
+  if (want.air !== was.air) volPass.taps(want.air && gfx ? [0, 12, 20][gfx] : 0);
+  if (want.ao !== was.ao) aoPass.set(want.ao ? [0, 7, 12][gfx] : 0);
+  if (want.litter !== was.litter) scatter?.set(want.litter ? gfx - 1 : gfx);
+  if (want.shadow !== was.shadow) shadowReach(want.shadow ? 32 : gfx === 2 ? 90 : 55, want.shadow ? 512 : gfx === 2 ? 2048 : 1024);
+}
+function setSamples(n) { for (const t of [composer.renderTarget1, composer.renderTarget2]) if (t.samples !== n) { t.samples = n; t.dispose(); } }
+function shadowReach(ext, size) {
+  Object.assign(sun.shadow.camera, { left: -ext, right: ext, top: ext, bottom: -ext }); sun.shadow.camera.updateProjectionMatrix(); sunSoftness(sun);
+  sun.shadow.mapSize.set(size, size); sun.shadow.map?.dispose(); sun.shadow.map = null; renderer.shadowMap.needsUpdate = true;
 }
 function setQuality(q, remember = true) {
   gfx = q; bump.set(q > 0); // walls: relief on Medium and High; the roads keep theirs
@@ -2468,11 +2529,10 @@ function setQuality(q, remember = true) {
   basePR = q === 2 ? Math.min(devicePixelRatio, 1.5) : q === 1 ? Math.min(devicePixelRatio, 1) : 0.85; resScale = 1; fxaa.enabled = q < 2; applyRes();
   // Shadows: high has soft 2048 shadows over 180 m; medium has plain PCF at 1024 over 110 m (most of the shadow cost is
   // per pixel, so the cheaper filter matters more than the map size); low has none.
-  const st = q === 2 ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap, ext = q === 2 ? 90 : 55;
+  const st = q === 2 ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap; eased = easeFull(); easeAt = 0;
   if (renderer.shadowMap.type !== st) { renderer.shadowMap.type = st; scene.traverse(o => { const m = o.material; if (m) for (const x of Array.isArray(m) ? m : [m]) x.needsUpdate = true; }); }
-  Object.assign(sun.shadow.camera, { left: -ext, right: ext, top: ext, bottom: -ext }); sun.shadow.camera.updateProjectionMatrix(); sunSoftness(sun);
-  aoPass.set([0, 7, 12][q]); scatter?.set(q); volPass.set([0, 12, 20][q], [0.34, 0.4, 0.5][q]); finish.set([3, 4, 5][q], [0.25, 0.25, 0.5][q]); for (const t of [composer.renderTarget1, composer.renderTarget2]) { const n = q === 2 ? 4 : 0; if (t.samples !== n) { t.samples = n; t.dispose(); } }
-  sun.castShadow = q > 0; sun.shadow.mapSize.set(q === 2 ? 2048 : 1024, q === 2 ? 2048 : 1024); sun.shadow.map?.dispose(); sun.shadow.map = null; renderer.shadowMap.needsUpdate = true;
+  aoPass.set([0, 7, 12][q]); scatter?.set(q); volPass.set([0, 12, 20][q], [0.34, 0.4, 0.5][q]); finish.set([3, 4, 5][q], [0.25, 0.25, 0.5][q]); setSamples(q === 2 ? 4 : 0);
+  sun.castShadow = q > 0; shadowReach(q === 2 ? 90 : 55, q === 2 ? 2048 : 1024);
   fxaa.enabled = q < 2;
   if (remember) try { localStorage.setItem('nishiGfx2', q); } catch { /* not saved */ } // (v2: an automatic drop used to be saved as the player's choice)
 }
@@ -2502,7 +2562,10 @@ function updateCrows(dt, dayRaw) {
     c.a += c.sp * dt; c.ph += dt * 11;
     c.g.position.set(c.cx + Math.cos(c.a) * c.rad, c.y + Math.sin(c.a * 2) * 2, c.cz + Math.sin(c.a) * c.rad);
     c.g.rotation.y = -c.a + (c.sp > 0 ? 0 : Math.PI);
-    if (c.rig) { if (Math.hypot(c.g.position.x - player.x, c.g.position.z - player.z) < 120) c.rig.update(dt); continue; }
+    if (c.rig) { // 4000 triangles a bird: only those in view and near enough to be more than a dot
+      const p = c.g.position, dx = p.x - camera.position.x, dy = p.y - camera.position.y, dz = p.z - camera.position.z, d = Math.hypot(dx, dy, dz); camera.getWorldDirection(_tdir);
+      c.g.visible = d < 90 && (dx * _tdir.x + dy * _tdir.y + dz * _tdir.z) > d * 0.35 - 3; if (c.g.visible) c.rig.update(dt); continue;
+    }
     const f = Math.sin(c.ph) * 0.7; c.l.rotation.x = f; c.r.rotation.x = f;
   }
 }
@@ -2586,7 +2649,7 @@ function update(dt) {
     const low = 1 - smooth(0.2, 0.8, el), k = inTunnel ? 0 : smooth(0.0, 0.12, el) * (0.14 + 0.95 * low) * (1 + 0.6 * roadWet) * (1 - W.rain * 0.8);
     volPass.light({ sun: k, warm: low, color: sun.color, spots: drive ? [...drive.heads, torch] : [torch], points: [campLight, ...lightPool], time: windTime.value });
   }
-  fires.update({ camera, dt, rain: W.rain, flood: W.flood > 0.13 ? W.flood : -9, day, height: renderer.domElement.height });
+  fires.update({ camera, dt, rain: W.rain, flood: W.flood > 0.13 ? W.flood : -9, day, height: composer.renderTarget1.height });
   shimmer.place(gfx === 2);
   water.update({ day, rain: W.rain, flood: floodMesh.visible });
   bloom.enabled = gfx > 0; bloom.strength = 0.30 + (1 - dayRaw) * 0.55; bloom.threshold = lerp(0.85, 3.2, dayRaw); /* (by day only glints and fire: sunlit walls are far brighter than white) */ gps.setOpacity(0.8 + 0.2 * dayRaw);
@@ -2620,7 +2683,7 @@ function update(dt) {
   const night = dayRaw < 0.15;
   if (drone) drone.gain.value = (1 - dayRaw) * 0.085;
   updateAmbience(dt, dayRaw);
-  { const env = dayRaw < 0.2 && envSky.night ? envSky.night : envSky.day; if (scene.environment !== env) scene.environment = env; scene.environmentIntensity = 0.38 + 0.62 * dayRaw; } // (dimmer at night: the picture is of a lit city, this one is dark)
+  { const env = dayRaw < 0.2 && envSky.night ? envSky.night : envSky.day; if (scene.environment !== env) scene.environment = env; const sh = skySH.get(env); if (sh && skyProbe.userData.of !== env) { skyProbe.userData.of = env; skyProbe.sh.copy(sh); if (env === envSky.night) skyProbe.sh.coefficients.forEach((v, k) => v.multiplyScalar(k ? k < 4 ? 1.1 : 1.2 : 1.08)); /* (measured against three's own look-up: nine numbers are a little dim for a sky of small lamps) */ } scene.environmentIntensity = 0.38 + 0.62 * dayRaw; } // (dimmer at night: the picture is of a lit city, this one is dark)
   roadWet = clamp(roadWet + (weather.rain > 0.15 ? 0.25 * weather.rain : -0.012) * dt, 0, 1); // soaks fast, dries slowly
   if (Math.abs(roadWet - roadWetShown) > 0.01) { roadWetShown = roadWet; ROAD_BUMP.wet.value = roadWet; } // (roads.js: darker, shining, with puddles)
 
@@ -4604,7 +4667,7 @@ await prepareArea(player.x, player.z); // buildings within 400 m and roads withi
 streamBusy = world.stats().pending > 0;
 const clock = new THREE.Clock();
 const frameMs = [];
-let fpsN = 0, fpsT = 0, tuned = false, slowWins = 0, fastWins = 0, calm = 0, fxaaWait = 0, saveT = 20, shadowTick = 0, playT = 0;
+let fpsT = 0, tuned = false, slowWins = 0, fastWins = 0, upWait = 0, upPause = 15, tryAge = 99, saveT = 20, shadowTick = 0, playT = 0;
 renderer.shadowMap.autoUpdate = false; renderer.shadowMap.needsUpdate = true;
 // grass, weeds, leaves, stones and litter round the player (scatter.js)
 const stallSpots = Object.values(stalls).filter(Boolean).map(s => s.W(0, -0.5));
@@ -4628,24 +4691,22 @@ function frame() {
   frameAt = performance.now();
   const raw = clock.getDelta(), dt = Math.min(0.05, raw);
   if (!game.paused && !game.dead) playT += raw;
-  // Hold about 60 fps: every second, if frames were slow, first switch off FXAA (Low and Medium), then lower the render
-  // resolution; after a run of full-speed seconds raise the resolution back, then FXAA (retried a minute after a drop). Only when resolution is already at its floor and frames stay slow does the quality step down
-  // (once, and never after the player picked a quality with G). Skipped while paused, on the map or while tiles load.
-  if (playT > 3 && !game.paused && !cityMap.isOpen() && !streamBusy && raw < 0.2) {
-    fpsN++; fpsT += raw; if (frameMs.length < 240) frameMs.push(raw * 1000);
-    if (fpsT >= 1) { // the median frame, so one-off stalls (a street loading) don't count as a slow GPU
-      frameMs.sort((a, b) => a - b); const fps = 1000 / frameMs[frameMs.length >> 1]; fpsN = 0; fpsT = 0; frameMs.length = 0;
-      if (fps < 55) {
-        fastWins = 0; calm = 10;
-        if (fxaa.enabled && gfx < 2) { fxaa.enabled = false; fxaaWait = 60; } // smooth edges go first, resolution second
-        else if (resScale > RES_MIN) { resScale = Math.max(RES_MIN, resScale - (fps < 45 ? 0.12 : 0.06)); applyRes(); slowWins = 0; }
-        else if (fps < 36 && ++slowWins >= 6 && !tuned && gfx > 0) { /* (only when it is really slow: Low looks much worse) */ tuned = true; slowWins = 0; setQuality(gfx - 1, false); say(t('Graphics lowered to {q} for smoother play (G to change).', { q: t(['low', 'medium', 'high'][gfx]) })); }
-      } else {
-        slowWins = 0; if (calm > 0) calm--;
-        if (fxaaWait > 0) fxaaWait--;
-        if (fps >= 58 && ++fastWins >= 4 && calm === 0 && resScale < 1) { resScale = Math.min(1, resScale + 0.05); applyRes(); fastWins = 0; }
-        else if (fps >= 58 && fastWins >= 4 && calm === 0 && resScale >= 1 && gfx < 2 && !fxaa.enabled && fxaaWait === 0) { fxaa.enabled = true; fastWins = 0; calm = 10; } // headroom: edges smooth again (retried a minute after it was too slow)
-      }
+  // Every second, by the middle frame time (one-off stalls, a street loading, don't count as a slow graphics card): slower
+  // than 55 fps takes the next gentle step of EASE, slower than 29 any step; with room to spare for a few seconds one
+  // step comes back. A step that turned out too much is not tried again for a while, longer each time. Only after the
+  // last step, and still slow, does the quality drop (once, and never after the player picked one with G). Skipped while
+  // paused, on the map or while tiles load.
+  if (playT > 3 && !window.__hold && !game.paused && !cityMap.isOpen() && !streamBusy && raw < 0.2) {
+    fpsT += raw; if (frameMs.length < 240) frameMs.push(raw * 1000);
+    if (fpsT >= 1) {
+      frameMs.sort((a, b) => a - b); const fps = 1000 / frameMs[frameMs.length >> 1], n = easeSteps().length; fpsT = 0; frameMs.length = 0; upWait--; tryAge++;
+      if (fps < (easeAt < GENTLE ? 55 : 29)) {
+        fastWins = 0; if (tryAge < 12) { upPause = Math.min(300, upPause * 2); upWait = upPause; tryAge = 99; } // it had just been turned up
+        if (++slowWins >= 2) { // (two seconds in a row)
+          if (easeAt < n) { slowWins = 0; upWait = Math.max(upWait, 10); easeTo(easeAt + 1); }
+          else if (slowWins >= 8 && !tuned && gfx > 0 && fps < 26) { tuned = true; slowWins = 0; setQuality(gfx - 1, false); say(t('Graphics lowered to {q} for smoother play (G to change).', { q: t(['low', 'medium', 'high'][gfx]) })); }
+        }
+      } else { slowWins = 0; if (easeAt > 0 && fps > (easeAt <= GENTLE ? 58 : 38) && upWait <= 0) { if (++fastWins >= 4) { fastWins = 0; tryAge = 0; easeTo(easeAt - 1); } } else fastWins = 0; }
     }
   }
   pollPad(dt);
@@ -4662,13 +4723,13 @@ function frame() {
     navHud.setVisible(!inTun && !game.paused && !game.dead && !cityMap.isOpen() && $('start').style.display === 'none' && !!navCache.tg);
   }
   if (creatorOpen) renderPreview();
-  if (++shadowTick % 4 === 0) renderer.shadowMap.needsUpdate = true; // the sun barely moves: refresh shadows every 4th frame
+  if (++shadowTick % 4 === 0 && sun.intensity > 0) renderer.shadowMap.needsUpdate = true; // the sun barely moves: refresh shadows every 4th frame
   document.body.classList.toggle('incarfp', !game.tp && !!(drive || ride || seatIn));
   { // inside a vehicle in first person the cabin is within arm's reach: clip at 5 cm, not 25 (pillars, seats and the door
     // beside the head were cut away)
     const inCab = !game.tp && !!(drive || ride || seatIn), nn = inCab ? 0.05 : 0.25, fov = inCab ? 62 : 70; // and a slightly narrower view: the windscreen fills more of it
     if (camera.near !== nn || camera.fov !== fov) { camera.near = nn; camera.fov = fov; camera.updateProjectionMatrix(); } }
-  scatter?.update(camera, gfx ? 1.5 : 0.8);
+  scatter?.update(camera, gfx ? 1.5 : 0.8); cullTrees?.(camera); fleet.cull(); cullFolk();
   mirrorCity();
   drawTrails(); composer.render(); // (always: the colour grade is part of its last pass)
   requestAnimationFrame(frame);
@@ -4834,7 +4895,7 @@ for (const b of document.querySelectorAll('.langBtn')) b.onclick = () => { setLa
 refreshLang();
 $('prog').firstChild.style.width = '100%';
 $('go').disabled = false; $('dev').disabled = false;
-window.__game = { roadside, navRoute, NAVG, placePlayer, groundAt, insideBuilding, vo: VO, voPlay, traffic, stalls, addaStage, director, marks, monuments, tunnel, get storyTrain() { return storyTrain; }, head, voices, scape, barks, botsMap: bots, get AC() { return AC; }, mix: { get BUS() { return BUS; }, get engine() { return engine; }, get drive() { return drive; }, pause, VOL, MIX_TRIM, SND_TRIM, SND, mixLevels, sfx, playSnd, tone, noiseBurst, hornStart: () => hornStart(), hornStop: () => hornStop() }, get dayNow() { return dayNow; }, player, S, inv, get game() { return game; }, get gfx() { return gfx; }, setQuality, get resScale() { return resScale; }, camera, renderer, scene, composer, bloom, sun, planTiles: (x, z) => world.update(x, z), world, prepareArea, weather, veh, enemies, dogs, ai, get aiMs() { return aiMs; }, spawnNishi: (variant, x = player.x + 30, z = player.z) => spawnNishi(variant || 'nishi', x, z), loot, npcObjs, setTime: t => { game.t = t; }, get cityMap() { return cityMap; }, water, MIRROR_Q, scatter, fires, shimmer, barrels, finish, trails, swing: () => swing(), get roadWet() { return roadWet; }, set roadWet(v) { roadWet = v; }, aoPass, volPass, torch, lightPool, bump, ROAD_BUMP, roads, props, rigProps, metro, moveVehicle(v, x, z, y, a) {
+window.__game = { roadside, navRoute, NAVG, placePlayer, groundAt, insideBuilding, vo: VO, voPlay, traffic, stalls, addaStage, director, marks, monuments, tunnel, get storyTrain() { return storyTrain; }, head, voices, scape, barks, botsMap: bots, get AC() { return AC; }, mix: { get BUS() { return BUS; }, get engine() { return engine; }, get drive() { return drive; }, pause, VOL, MIX_TRIM, SND_TRIM, SND, mixLevels, sfx, playSnd, tone, noiseBurst, hornStart: () => hornStart(), hornStop: () => hornStop() }, get dayNow() { return dayNow; }, player, S, inv, get game() { return game; }, get gfx() { return gfx; }, setQuality, get resScale() { return resScale; }, camera, renderer, scene, composer, bloom, sun, planTiles: (x, z) => world.update(x, z), world, prepareArea, weather, veh, enemies, dogs, ai, get aiMs() { return aiMs; }, spawnNishi: (variant, x = player.x + 30, z = player.z) => spawnNishi(variant || 'nishi', x, z), loot, npcObjs, setTime: t => { game.t = t; }, recull() { for (const p of fleet.pools) p.stale = true; cullTrees?.(camera, true); fleet.cull(); cullFolk(); }, setRes: k => { resScale = k; applyRes(); }, fxaa, fleet, easeTo, easeSteps, get easeAt() { return easeAt; }, get cityMap() { return cityMap; }, water, MIRROR_Q, scatter, fires, folk, bodies, skyProbe, shimmer, barrels, finish, trails, swing: () => swing(), get roadWet() { return roadWet; }, set roadWet(v) { roadWet = v; }, aoPass, volPass, torch, lightPool, bump, ROAD_BUMP, roads, props, rigProps, metro, moveVehicle(v, x, z, y, a) {
   if (v.driven && drive && drive.v === v) { Object.assign(v, { x, z, y: y || 0, a }); drive.pv.teleport(x, y || 0, z, a); drive.dry = { x, y: y || 0, z, a }; player.x = x; player.z = z; player.y = y || 0; return; }
   gDel(vehGrid, v.id, v.x, v.z); Object.assign(v, { x, z, y, a, pitch: 0, roll: 0 }); gAdd(vehGrid, v.id, x, z);
   if (physParked.has(v.id)) phys.addParked(v.id, v.t, x, y || 0, z, a); // addParked replaces the old body
