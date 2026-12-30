@@ -223,7 +223,7 @@ export function createDirector(ctx) {
       if (!a || a.state === 'gone' || (c.leaving && (c.t += dt) > 9) || Math.hypot(a.x - P.x, a.z - P.z) > 220) { ctx.dropPerson(c); crowd.splice(i, 1); continue; }
       c.root.position.set(a.x, a.y, a.z); c.root.rotation.y = a.yaw;
       const sp = Math.hypot(a.vx, a.vz);
-      if (c.ch) { c.ch.play(sp > 0.2 ? 'Walk' : 'Idle', 0.3, sp > 0.2 ? Math.min(1.4, sp / 1.3) : 1); if (Math.hypot(a.x - P.x, a.z - P.z) < 90) c.ch.update(dt); }
+      if (c.ch) { ctx.passer(c, dt, sp); if (Math.hypot(a.x - P.x, a.z - P.z) < 90) c.ch.update(dt); }
       if (c.leaving && c.root.userData.fadeMat) c.root.visible = c.t < 8;
       if (!c.leaving && (c.next -= dt) <= 0) { c.next = 6 + Math.random() * 10; const q = ctx.ai.randomPointNear(a.x, a.z, 35, { min: 8, kind: 'survivor' }); if (q) ctx.ai.setGoal(c.aid, q.x, q.z); }
     }

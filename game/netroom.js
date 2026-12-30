@@ -166,7 +166,9 @@ function cleanPose(m) {
   }
   let ride = null;
   if (m.ride !== undefined && m.ride !== null) { if (typeof m.ride !== 'string' || !RIDE_RE.test(m.ride)) return null; ride = m.ride; }
-  return { x: r3(m.x), y: r3(m.y), z: r3(m.z), yaw: r3(m.yaw), pitch: r3(pitch), anim, veh, ride };
+  const out = { x: r3(m.x), y: r3(m.y), z: r3(m.z), yaw: r3(m.yaw), pitch: r3(pitch), anim, veh, ride };
+  if (m.bat === 0) out.bat = 0; // the bat is on their back (not sent: in the hand)
+  return out;
 }
 
 function cleanSdp(v) {

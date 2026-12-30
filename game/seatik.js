@@ -70,9 +70,10 @@ export function createSeatIK(THREE) {
   const frameQ = (f, n, q) => { hx.crossVectors(f, n).normalize(); n.crossVectors(hx, f).normalize(); return q.setFromRotationMatrix(mb.makeBasis(f, n, hx)); };
   function gripHand(root, side, H, s, fist) {
     const j = n => bone(root, 'mixamorig' + side + 'Hand' + n), mid = j('Middle1'), ix = j('Index1'), pk = j('Pinky1') || j('Ring1'), fingers = []; if (!mid || !ix || !pk) return null;
+    for (const F of ['Index', 'Middle', 'Ring', 'Pinky']) for (let k = 1; k <= 3; k++) { const b = j(F + k); if (b?.userData.rest) { b.userData.pose = b.quaternion.clone(); b.quaternion.copy(b.userData.rest); } } // (closed from the open hand, whatever the clip's fingers do)
     root.updateMatrixWorld(true); const inv = new THREE.Matrix4().copy(H.matrixWorld).invert(), L = o => at(o, V()).applyMatrix4(inv), f = L(mid).normalize(), n = V().crossVectors(f, L(ix).sub(L(pk))).multiplyScalar(-s).normalize();
     const axis = V().crossVectors(f, n).normalize().transformDirection(H.matrixWorld), rest = frameQ(f.clone(), n.clone(), new THREE.Quaternion()).invert();
-    for (const F of ['Index', 'Middle', 'Ring', 'Pinky']) for (let k = 1; k <= 3; k++) { const b = j(F + k); if (!b) continue; b.matrixWorld.decompose(ps, qp, sc); fingers.push({ b, was: b.quaternion.clone(), q: b.quaternion.clone().multiply(new THREE.Quaternion().setFromAxisAngle(axis.clone().applyQuaternion(qp.invert()), fist[k - 1])) }); }
+    for (const F of ['Index', 'Middle', 'Ring', 'Pinky']) for (let k = 1; k <= 3; k++) { const b = j(F + k); if (!b) continue; b.matrixWorld.decompose(ps, qp, sc); fingers.push({ b, was: b.userData.pose || b.quaternion.clone(), q: b.quaternion.clone().multiply(new THREE.Quaternion().setFromAxisAngle(axis.clone().applyQuaternion(qp.invert()), fist[k - 1])) }); }
     return { fingers, rest };
   }
   function attach(ch, D, type) {
@@ -98,7 +99,7 @@ export function createSeatIK(THREE) {
     ch.seatIK.all = [...arms.l, ...arms.r, ...(ch.seatIK.legs ? [...legs.l, ...legs.r] : [])];
   }
   const qh = new THREE.Quaternion(), T = V(), P = V(), fx = V(), up = V(), side = V();
-  function apply(ch) {
+  function apply(ch, k1 = 1) { // k1: how far the hands and feet have got from where the clip has them to their places
     const S = ch?.seatIK; if (!S || !S.holder.parent) return;
     for (const o of S.all) free(o); ch.root.updateMatrixWorld(true);
     const F = S.frame.matrixWorld; fx.setFromMatrixColumn(F, 0).normalize(); up.setFromMatrixColumn(F, 1).normalize(); side.setFromMatrixColumn(F, 2).normalize();
@@ -106,12 +107,12 @@ export function createSeatIK(THREE) {
       const d = sp.userData; // the clip may leave the spine alone: lean from its own pose, never on top of last frame's lean
       if (d.leanAfter && sp.quaternion.equals(d.leanAfter)) sp.quaternion.copy(d.leanBefore);
       (d.leanBefore ||= sp.quaternion.clone()).copy(sp.quaternion);
-      rotWorld(sp, qa.setFromAxisAngle(side, -S.lean / 2)); (d.leanAfter ||= sp.quaternion.clone()).copy(sp.quaternion);
+      rotWorld(sp, qa.setFromAxisAngle(side, -S.lean * k1 / 2)); (d.leanAfter ||= sp.quaternion.clone()).copy(sp.quaternion);
     }
     for (const k of ['l', 'r']) {
       const [A, Bn, C] = S.arms[k], s = k === 'l' ? -1 : 1;
       S.holder.localToWorld(T.copy(S.grips[k])); const h = S.hands[k];
-      if (h) { for (const x of h.fingers) x.b.quaternion.copy(x.q);
+      if (h) { for (const x of h.fingers) { if (x.set && !x.b.quaternion.equals(x.set)) x.was.copy(x.b.quaternion); /* (the clip moved it) */ (x.set ||= new THREE.Quaternion()).copy(x.was).slerp(x.q, k1); x.b.quaternion.copy(x.set); }
         if (S.bars) { // over the bar: the wrist behind and above the grip, fingers forward and round it
           hf.copy(fx).addScaledVector(side, s * 0.4).addScaledVector(up, -0.28).normalize(); hn.copy(up).negate(); frameQ(hf, hn, qh).multiply(h.rest); T.addScaledVector(hf, -0.085).addScaledVector(hn, -0.03);
         } else { // round the rim from outside: fingers up and forward, the palm towards the hub
@@ -127,7 +128,7 @@ export function createSeatIK(THREE) {
       at(A, P); P.addScaledVector(fx, 0.7).addScaledVector(up, 0.5); // knees up and forward
       solve(A, Bn, C, T, P); turnTo(C, qf);
     }
-    for (const o of S.all) done(o);
+    for (const o of S.all) { if (k1 < 1) o.quaternion.copy(qh.copy(o.userData.ikIn).slerp(o.quaternion, k1)); done(o); }
   }
   function detach(ch) { // out of the seat: a spine the clips do not rewrite gets its own pose back
     const S = ch?.seatIK; if (!S) return;
@@ -136,7 +137,7 @@ export function createSeatIK(THREE) {
     for (const o of S.all) back(o); ch.seatIK = null;
   }
   // ---- on foot
-  const STILL = new Set(['Sit', 'Pedal', 'Death', 'Float']), LEGS = [['mixamorigHips', 'mixamorigLeftUpLeg', 'mixamorigLeftLeg', 'mixamorigLeftFoot', 'mixamorigRightUpLeg', 'mixamorigRightLeg', 'mixamorigRightFoot'], ['Hips', 'UpperLegL', 'LowerLegL', 'FootL', 'UpperLegR', 'LowerLegR', 'FootR']];
+  const STILL = new Set(['Sit', 'Pedal', 'Death', 'Float', 'Downed', 'GetUp', 'JumpStart', 'Fall', 'PassengerSit', 'BenchSitDown', 'BenchSit', 'BenchTea', 'BenchTalk', 'BenchStandUp', 'SitFire', 'Squat', 'Radio', 'Knead', 'Tend', 'Revive', 'Hammer', 'EnterCar', 'ExitCar', 'MountBike', 'DismountBike']), LEGS = [['mixamorigHips', 'mixamorigLeftUpLeg', 'mixamorigLeftLeg', 'mixamorigLeftFoot', 'mixamorigRightUpLeg', 'mixamorigRightLeg', 'mixamorigRightFoot'], ['Hips', 'UpperLegL', 'LowerLegL', 'FootL', 'UpperLegR', 'LowerLegR', 'FootR']];
   const fw = V(), foot = [V(), V()], qft = [new THREE.Quaternion(), new THREE.Quaternion()];
   function legsOf(ch) {
     for (const L of LEGS) { const b = L.map(n => bone(ch.root, n)); if (b.every(Boolean)) return { hips: b[0], legs: [b.slice(1, 4), b.slice(4, 7)], all: b.slice(1), off: [0, 0], hipIn: V(), hipOut: V(), on: false }; }

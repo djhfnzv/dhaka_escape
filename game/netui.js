@@ -197,7 +197,7 @@ export function createNetUI(cb = {}) {
       const v = room.voice || {};
       r.vBtn.textContent = v.enabled ? pick('Voice chat: on', 'ভয়েস চ্যাট: চালু') : pick('Voice chat: off', 'ভয়েস চ্যাট: বন্ধ'); r.vBtn.setAttribute('aria-pressed', String(!!v.enabled));
       r.oBtn.textContent = v.openMic ? pick('Open mic: on', 'খোলা মাইক: চালু') : pick('Open mic: off (hold B to talk)', 'খোলা মাইক: বন্ধ (কথা বলতে B চেপে ধরুন)'); r.oBtn.setAttribute('aria-pressed', String(!!v.openMic)); r.oBtn.disabled = !v.enabled;
-      r.hint.textContent = pick('Enter: text chat · B: push to talk', 'Enter: লেখা চ্যাট · B: চেপে কথা বলুন');
+      r.hint.textContent = pick('Enter: text chat · hold B: talk', 'Enter: লেখা চ্যাট · B: চেপে কথা বলুন');
       r.leave.textContent = pick('Leave the room', 'রুম ছেড়ে দিন');
     }
   }

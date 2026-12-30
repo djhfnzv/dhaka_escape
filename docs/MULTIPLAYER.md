@@ -36,7 +36,7 @@ Names and chat are always displayed with `textContent`, never `innerHTML`.
   - Shows the room code, a copy button and the list of players in the room.
   - Bilingual through `pick()`.
 - **Remote players:**
-  - `makeCharacter(look)` models with name tags, driven by the `anim` field (Idle, Run, Swing, Pedal, Sit, Death).
+  - `makeCharacter(look)` models with name tags, driven by the `anim` field (the names in `net.js` ANIMS: walking, bat, eating, bench, falling, Revive, ...).
   - Remote vehicles are drawn with the same models, and the parked instance is hidden while someone drives it.
   - A minimap and city-map marker for each player.
 - **Shared world:**

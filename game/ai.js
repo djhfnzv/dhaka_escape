@@ -202,6 +202,7 @@ const DT_TILE_FREE_DATA = 1;
 // Nishi variants (addAgent('nishi', pos, { variant })): speed range m/s, crowd radius, reach (m, on foot), attack cooldown
 // (s), wind-up before the blow lands (s; the player can step out of reach), knockback factor (nudge), flanking ring and
 // turn, holdBack (m: keeps this far off while other Nishi hunt) and wail (petni: rouses Nishi within range).
+const T_LIE = { chaya: 1.6, petni: 1.6, skondhokata: 1.6 }; // s: the owner's ghosts fall and crumple (their Death clip) before they fade
 export const NISHI_TYPES = {
   nishi:  { speed: [2.6, 3.6], radius: 0.45, reach: 1.4, cooldown: 1.1, windup: 0, knock: 1, flankRing: 10, maxTurn: 1.75, holdBack: 0 },
   chaya:  { speed: [3.7, 4.4], radius: 0.38, reach: 1.3, cooldown: 0.8, windup: 0, knock: 1.3, flankRing: 14, maxTurn: 2.5, holdBack: 0 },
@@ -601,6 +602,8 @@ export async function createAI({ THREE = null, roads = null, metro = null, recas
     if (!(a.scareT > time)) a.goal.has = false; // a fresh direction when newly scared
     a.scareX = x; a.scareZ = z; a.scareT = time + secs; a.think = 0;
   }
+  // a passer-by in a hurry: walks (or runs) at `speed` m/s from now on, toward (x, z)
+  function hurry(id, speed, x, z) { const a = agents.get(id); if (!a || a.kind !== 'survivor') return; a.speed = speed; if (a.ca) setParams(a, speed, a.filter); if (x !== undefined) setGoal(id, x, z); }
   function kill(id) { const a = agents.get(id); if (!a || a.state === 'dead' || a.state === 'gone') return; deactivate(a); a.direct = false; a.state = 'dead'; }
   function nudge(id, dx, dz) {
     const a = agents.get(id); if (!a) return;
@@ -886,7 +889,7 @@ export async function createAI({ THREE = null, roads = null, metro = null, recas
 
     for (const a of agents.values()) {
       if (a.kind === 'nishi') {
-        if (a.state === 'dead') { a.fade -= dt * 1.4; if (a.fade <= 0) { a.fade = 0; a.state = 'gone'; } continue; } // 0.7 s: the Death clip plays
+        if (a.state === 'dead') { if ((a.lieT = (a.lieT ?? T_LIE[a.variant] ?? 0) - dt) > 0) continue; a.fade -= dt * 1.4; if (a.fade <= 0) { a.fade = 0; a.state = 'gone'; } continue; } // 0.7 s: the Death clip plays
         if (a.state === 'gone') continue;
         if (a.state === 'retreat' || (!night && a.state !== 'wait')) { a.fade -= dt * 0.35; if (a.fade <= 0) { a.fade = 0; a.state = 'gone'; deactivate(a); continue; } }
         if (!night && !a.ca) { a.state = 'retreat'; }
@@ -1004,7 +1007,7 @@ export async function createAI({ THREE = null, roads = null, metro = null, recas
     addBuildingTile, removeBuildingTile, update, addAgent, removeAgent,
     agent: id => agents.get(id)?.pub || null,
     agents: () => [...agents.values()].map(a => a.pub),
-    setGoal, findPath, randomPointNear, kill, nudge, scare, prebuild,
+    setGoal, findPath, randomPointNear, kill, nudge, scare, hurry, prebuild,
     onAttack: cb => { attackCbs.push(cb); }, onBark: cb => { barkCbs.push(cb); },
     onAttackStart: cb => { startCbs.push(cb); }, onAttackMiss: cb => { missCbs.push(cb); }, onWail: cb => { wailCbs.push(cb); },
     stats, resetStats, debugTiles, debugNavMesh, debugMesh,

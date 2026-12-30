@@ -20,6 +20,7 @@ import { createSoundscape } from './soundscape.js';
 import { buildTeaStall, buildBakery, makeKettle, makeRadio } from './stalls.js';
 import { createTraffic } from './traffic.js';
 import { createFleet, createBodies } from './fleet.js';
+import { NEXT, batInHand, createActs, whole, fidget, pace, once as isOnce, DOWN, SOLO } from './acts.js';
 import { createHeadTrack } from './headtrack.js';
 import { LINES, VOICES } from './survivor_lines.js';
 import { ROAD_BUMP, ROAD_MATS, createRoadsAsync } from './roads.js';
@@ -43,6 +44,7 @@ import { createWorldStream } from './engine/worldstream.js';
 import { createFuelStations } from './fuelstations.js';
 import { createLandmarks, inLalbaghFort } from './landmarks.js';
 import { clearAirportBridges, createMonuments } from './monuments.js';
+import { applyFootbridges, onFootbridge } from './footbridges.js';
 import { randomLook } from './people.js';
 import { createSeatIK } from './seatik.js';
 import { bikeCockpit } from './bikeview.js';
@@ -108,7 +110,7 @@ async function loadMap(url) {
   const buf = new Uint8Array(got); let o = 0; for (const c of chunks) { buf.set(c, o); o += c.length; }
   return JSON.parse(new TextDecoder().decode(buf));
 }
-let M, MAN, SKIPLIST = null;
+let M, MAN, SKIPLIST = null, FOOTB = null;
 // Buildings (the owner's choice, 2026-12-26): rows of the owner's building models along the main and residential roads
 // (world/rb, tools/roadside_buildings.mjs; drawn by roadsidebuildings.js). ?buildings=osm brings back the old OSM
 // footprints (world/b), ?buildings=none leaves the map without buildings.
@@ -119,6 +121,8 @@ try {
   const WV = 'v=trim1', r = await fetch(WORLD + 'manifest.json?' + WV); if (!r.ok) throw new Error('world/manifest.json missing (' + r.status + ')');
   MAN = await r.json(); if (MAN.buildings && !MAN.buildings.includes('?')) MAN.buildings += '?' + WV;
   M = await loadMap(WORLD + (MAN.base || 'base.json') + '?' + WV);
+  // the foot overbridges, rebuilt so that decks and stairs keep clear of the traffic (tools/foot_overbridges.mjs)
+  try { const r4 = await fetch(WORLD + 'footbridges.json?v=2'); if (r4.ok) FOOTB = await r4.json(); } catch { /* the bridges as mapped */ }
   // the reviewed list of buildings left out (kiosks and sheds standing in a road: tools/make_skip_list.mjs); optional
   try { const r2 = await fetch(WORLD + 'skip_buildings.json?' + WV); if (r2.ok) SKIPLIST = await r2.json(); } catch { /* none */ }
   MANB = MAN;
@@ -129,6 +133,7 @@ try {
 } catch (e) { $('progt').textContent = t('Could not load the map: {e}', { e: e.message }); throw e; }
 const [HX, HZ] = M.half;
 clearAirportBridges(M); // Terminal 3's boarding bridges come with its model (monuments.js)
+applyFootbridges(M, FOOTB);
 // Lalbagh Fort's garden paths are mapped as service roads: inside its walls (landmarks.js) they are footpaths, not asphalt
 for (let i = 0; i < M.roads.length; i++) { const r = M.roads[i], info = M.roadInfo[i]; if (info[0] < 5 || info[0] > 6 || M.roadH[i]) continue; let all = true; for (let k = 1; k < r.length; k += 2) if (!inLalbaghFort(r[k], r[k + 1], 2)) { all = false; break; } if (all) { info[0] = 7; r[0] = 2.4; } }
 // Dhanmondi Lake's bridges are raised decks: the map has them at water level (two-vertex ways, so the build gave them
@@ -661,7 +666,7 @@ let refreshTrees = () => {}, cullTrees = null;
     if (useModels) { let rr = r, k = 0; while (k < SPECIES.length - 1 && rr > SPECIES[k][1]) { rr -= SPECIES[k][1]; k++; } const [, , lo, hi] = SPECIES[k]; tk[i] = k; ts[i] = lo + (hi - lo) * ((r * 7919) % 1); th[i] = ts[i] * (0.9 + ((r * 104729) % 1) * 0.2); tr[i] = r * 40; }
     else { tk[i] = 0; ts[i] = th[i] = k0; tr[i] = r * 6; }
     gAdd(treeGrid, i, x, z);
-    afterBuildings(x, z, () => { if (insideBuilding(x, z) || monuments.blocks(x, z, 1.5)) tHidden[i] = 1; }); // a tree standing inside a building is dropped once its tile loads
+    afterBuildings(x, z, () => { if (insideBuilding(x, z) || monuments.blocks(x, z, 1.5) || onFootbridge(x, z, 1.2)) tHidden[i] = 1; }); // a tree standing inside a building is dropped once its tile loads
   });
   // Each frame the trees in view come first in each pool, then those that only throw a shadow into view, then the rest:
   // the main picture draws the first group, the sun's shadow map the first two, the water's mirror all of them.
@@ -704,8 +709,8 @@ for (const r of GROUND_ROADS) {
       if (Math.abs(x) > HX || Math.abs(z) > HZ || inWater(x, z)) { last = -1; continue; }
       const ang = Math.atan2(-uz, ux);
       // ok: undefined until the buildings around are loaded, then false if it stands inside one (not drawn, no wire to it)
-      if (main) { const l = { x, z, a: ang + (side > 0 ? -Math.PI / 2 : Math.PI / 2), ok: undefined }; lamps.push(l); afterBuildings(x, z, () => { l.ok = !insideBuilding(x, z) && !monuments.blocks(x, z); }); }
-      else { const o = { x, z, a: ang, prev: last, tr: wr() < 0.15, sag: wrr(0.6, 1.6), ok: undefined }; poles.push(o); last = poles.length - 1; afterBuildings(x, z, () => { o.ok = !insideBuilding(x, z) && !monuments.blocks(x, z); }); }
+      if (main) { const l = { x, z, a: ang + (side > 0 ? -Math.PI / 2 : Math.PI / 2), ok: undefined }; lamps.push(l); afterBuildings(x, z, () => { l.ok = !insideBuilding(x, z) && !monuments.blocks(x, z) && !onFootbridge(x, z, 0.4); }); }
+      else { const o = { x, z, a: ang, prev: last, tr: wr() < 0.15, sag: wrr(0.6, 1.6), ok: undefined }; poles.push(o); last = poles.length - 1; afterBuildings(x, z, () => { o.ok = !insideBuilding(x, z) && !monuments.blocks(x, z) && !onFootbridge(x, z, 0.4); }); }
     }
     acc -= l;
   }
@@ -747,7 +752,7 @@ const WIRE_SEG = 6, wireCap = POLE_CAP * 5 * WIRE_SEG * 2;
 const wireGeo = new THREE.BufferGeometry(); wireGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(wireCap * 3), 3));
 const wires = new THREE.LineSegments(wireGeo, new THREE.LineBasicMaterial({ color: 0x151515 })); wires.frustumCulled = false; scene.add(wires);
 const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _v = new THREE.Vector3(), _s = new THREE.Vector3(1, 1, 1), UP = new THREE.Vector3(0, 1, 0);
-const props = createStreetProps({ THREE, scene, M, insideBuilding: (x, z) => insideBuilding(x, z) || monuments.blocks(x, z), heightAt: (x, z, y) => roads.heightAt(x, z, y) }), PS = { x: 0, z: 0, y: 0, day: 1, time: 8 };
+const props = createStreetProps({ THREE, scene, M, insideBuilding: (x, z) => insideBuilding(x, z) || monuments.blocks(x, z) || onFootbridge(x, z, 0.3, 5.5), heightAt: (x, z, y) => roads.heightAt(x, z, y) }), PS = { x: 0, z: 0, y: 0, day: 1, time: 8 };
 
 // ================================================================ physics (physics.js: Rapier WASM)
 // Static colliders (building walls, road decks, parapets, pillars, medians, pavements, speed breakers, metro columns,
@@ -1043,7 +1048,7 @@ function refreshCrates(x, z) {
 }
 function placeLoot(i) {
   const l = loot[i]; if (l.placed) return;
-  const p = freeSpot(l.x0, l.z0, 1.0);
+  let p = freeSpot(l.x0, l.z0, 1.0); for (let k = 0; k < 16 && p && onFootbridge(p.x, p.z, 0.6, 5.5); k++) p = freeSpot(l.x0 + Math.cos(k * 0.785) * (k < 8 ? 4 : 7), l.z0 + Math.sin(k * 0.785) * (k < 8 ? 4 : 7), 1.0); // (not in the stairs of a foot overbridge)
   l.placed = true;
   if (!p || inWater(p.x, p.z)) l.gone = true;
   else if (p.x !== l.x || p.z !== l.z) { gDel(lootGrid, i, l.x, l.z); l.x = p.x; l.z = p.z; gAdd(lootGrid, i, l.x, l.z); }
@@ -1165,16 +1170,32 @@ function benchSeat(maxD) {
   for (const st of Object.values(stalls)) for (const b of st.B.benches) for (const u of [-b.len / 4, b.len / 4]) {
     const lx = b.x + Math.cos(b.a) * u, lz = b.z - Math.sin(b.a) * u, w = st.W(lx, lz), d = Math.hypot(w.x - player.x, w.z - player.z);
     if (d < bd && ![...remotes.values()].some(Rm => Rm.has && Math.hypot(Rm.s.x - w.x, Rm.s.z - w.z) < 0.4)) {
-      const c = st.W(0, -1); bd = d; best = { x: w.x, z: w.z, face: Math.atan2(c.x - w.x, c.z - w.z) };
+      const c = st.W(0, -1); bd = d; best = { x: w.x, y: b.y, z: w.z, face: Math.atan2(c.x - w.x, c.z - w.z) };
     }
   }
   return best;
 }
+const BENCH_OUT = 0.42; // m: from the middle of the seat to where one stands before it (the clips BenchSitDown and BenchStandUp)
 function benchSitDown(b) {
-  benchSit = b; placePlayer(b.x, 0, b.z); player.yaw = b.face + Math.PI; player.pitch = 0; // (the camera looks the way the model faces)
+  benchSit = b; b.t = 0; b.up = 0; b.next = 5 + Math.random() * 5; b.tea = Object.values(stalls).some(st => st.B.kettle && Math.hypot(st.x - b.x, st.z - b.z) < 6); placePlayer(b.x, b.y, b.z); player.yaw = b.face + Math.PI; player.pitch = 0; // (the camera looks the way the model faces)
+  playerChar?.once('BenchSitDown', 0.2, { speed: 1.25, then: 'BenchSit' });
   say(pick('You sit on the bench. E or walk to get up.', 'আপনি বেঞ্চে বসলেন। উঠতে E চাপুন বা হাঁটুন।'));
 }
-function benchStand(msgOn = true) { if (!benchSit) return; benchSit = null; pc.teleport(player.x, player.y, player.z); if (msgOn) say(pick('You get up.', 'আপনি উঠে দাঁড়ালেন।')); }
+function benchStand(msgOn = true) { // E: gets up first (updateBench ends it); walking off: at once
+  if (!benchSit) return; const b = benchSit;
+  if (msgOn && !b.up && playerChar?.has('BenchStandUp')) { b.up = 0.001; playerChar.once('BenchStandUp', 0.2, { speed: 1.3, then: 'Idle' }); return; }
+  benchSit = null; const x = b.x + Math.sin(b.face) * BENCH_OUT, z = b.z + Math.cos(b.face) * BENCH_OUT; placePlayer(x, groundAt(x, z, b.y + 0.1), z); if (msgOn && !b.up) say(pick('You get up.', 'আপনি উঠে দাঁড়ালেন।'));
+}
+function updateBench(dt) { // sits, now and then a sip of tea (at a tea stall) or a word to whoever is near; the eyes come down and go up with the body
+  const b = benchSit, P = playerChar; b.t += dt;
+  if (b.up) { b.up += dt; if (b.up > 1.08) return benchStand(); }
+  else if (P && !P.busy()) {
+    if ((b.next -= dt) < 0) { b.next = 9 + Math.random() * 9; if (b.tea) P.once('BenchTea', 0.25, { then: 'BenchSit' }); else b.word = 4; }
+    b.word = (b.word || 0) - dt; if (!P.busy()) P.play(P.info?.BenchSit ? (speaks(myRole()) || (b.word > 0 && Object.values(npcObjs).some(n => Math.hypot(n.x - b.x, n.z - b.z) < 5)) ? 'BenchTalk' : 'BenchSit') : 'Sit', 0.3);
+  }
+  const k = b.up ? 1 - Math.min(1, b.up / 1) : Math.min(1, b.t / 1.2), e = k * k * (3 - 2 * k), o = BENCH_OUT * (1 - e);
+  camera.position.set(b.x + Math.sin(b.face) * o, player.y + lerp(1.65, 1.18, e), b.z + Math.cos(b.face) * o); camera.rotation.set(player.pitch, player.yaw, 0);
+}
 const woodMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0 }), campWood = woodGeo(THREE, 'camp');
 function placeStall(id, s, build) {
   // Rahim's tea stall stands right beside the road (owner, 2026-12-26), on any road from 3 m wide: the half-size city holds
@@ -1184,8 +1205,13 @@ function placeStall(id, s, build) {
   const B = build ? build() : id === 'rahim' ? buildTeaStall(THREE, { skin: stallSkin }) : buildBakery(THREE, { skin: stallSkin }), a = spot.a, c = Math.cos(a), si = Math.sin(a);
   const W = (lx, lz) => ({ x: spot.x + lx * c + lz * si, z: spot.z - lx * si + lz * c });
   B.group.position.set(spot.x, 0, spot.z); B.group.rotation.y = a; B.group.traverse(o => { if (o.isMesh && !o.material.transparent) o.castShadow = o.receiveShadow = true; }); scene.add(B.group);
+  for (const b of B.benches) for (const dz of [0, 0.35, 0.7, 1.05, 1.45, -0.4, -0.8]) { // on level ground: not across a kerb, and on the pavement, not sunk into it
+    const L = []; for (const u of [-0.5, -0.25, 0.25, 0.5]) for (const v of [-0.2, 0, BENCH_OUT]) for (const s of [1, -1]) { const w = W(b.x + Math.cos(b.a) * u * b.len + Math.sin(b.a) * v * s, b.z + dz - Math.sin(b.a) * u * b.len + Math.cos(b.a) * v * s); L.push(groundAt(w.x, w.z, 0.3)); }
+    if (Math.max(...L) - Math.min(...L) > 0.03) continue; for (const q of B.boxes) if (q.cy < 0.3 && Math.abs(q.cx - b.x) < 0.3 && Math.abs(q.cz - b.z) < 0.3) { q.cz += dz; q.cy += L[0]; } /* (its collider with it) */
+    b.z += dz; b.y = L[0]; b.g.position.set(b.x, b.y, b.z); break;
+  }
   B.boxes.forEach((b, k) => { const w = W(b.cx, b.cz); phys.addBox('stall_' + id + k, w.x, b.cy, w.z, b.hx, b.hy, b.hz, a); });
-  const pw = W(B.post.x, B.post.z), post = { x: pw.x, z: pw.z, yaw: a + B.post.yaw, anim: B.post.anim };
+  const pw = W(B.post.x, B.post.z), post = { x: pw.x, y: B.post.y || 0, z: pw.z, yaw: a + B.post.yaw, anim: B.post.anim };
   for (const f of B.flames || []) { const p = W(f.x, f.z); fires.add({ ...f, x: p.x, z: p.z, roof: 1, old: true }); } // the stove, the tandoor
   return stalls[id] = { id, B, a, W, post, fire: W(B.firePos.x, B.firePos.z), x: spot.x, z: spot.z };
 }
@@ -1221,7 +1247,7 @@ const atTeaCounter = () => { if (!airTea || player.veh) return false; const c = 
   const st = placeStall('airport', A, () => buildTeaStall(THREE, { sign: 'চা-নাস্তা', skin: stallSkin }));
   if (st) {
     const look = { ...NPCS.sumon.look }, made = makePerson(look, pick('Tea seller', 'চা-ওয়ালা'), pick('Airport gate', 'এয়ারপোর্ট গেট'));
-    made.root.position.set(st.post.x, 0, st.post.z); made.root.rotation.y = st.post.yaw; scene.add(made.root);
+    made.root.position.set(st.post.x, st.post.y, st.post.z); if (made.ch) made.ch.ownFloor = true; made.root.rotation.y = st.post.yaw; scene.add(made.root);
     airTea = { st, g: made.root, ch: made.ch, lastSnack: -1e9 };
   }
 }
@@ -1350,8 +1376,9 @@ const weather = { rain: 0, target: 0, left: 0, flood: 0, did1: false, flash: 0 }
 
 const batMesh = makeBat(THREE); // hardsurface.js: [handle, blade]
 batMesh.position.set(0.34, -0.42, -0.8); batMesh.scale.setScalar(0.85); camera.add(batMesh);
-let swingT = 0;
+let swingT = 0, batK = 0; // batK: 0 the bat is put away, 1 in the hand
 const poseBat = (m, t) => { const s = t > 0 ? Math.sin((1 - t / 0.45) * Math.PI) : 0; m.rotation.set(-0.5 - s * 1.3, s * 0.9, -0.35 - s * 0.6); };
+const poseHeavy = (m, u) => { const up = Math.sin(Math.min(1, u / 0.38) * Math.PI / 2), dn = u < 0.38 ? 0 : Math.min(1, (u - 0.38) / 0.12), back = u < 0.62 ? 1 : 1 - (u - 0.62) / 0.38, k = (up * 0.95 - dn * 2.6) * Math.max(0, back); m.rotation.set(-0.5 + k, 0, -0.35 + 0.35 * up * Math.max(0, back)); m.position.y = -0.42 + 0.3 * up * (1 - dn) + (u > 0.62 ? 0 : -0.06 * dn); m.position.x = 0.34 - 0.16 * up * Math.max(0, back); };
 // ---- tracers (trails.js): called once a frame before drawing
 const trV = new THREE.Vector3(), trGhost = new THREE.Object3D(); trGhost.rotation.order = batMesh.rotation.order;
 const headOf = o => { if (o.userData.trHead === undefined) { let h = null, l = null; o.traverse(c => { if (/^(mixamorig:?)?Head$/.test(c.name)) h ||= c; if (c.name === 'Lantern') l = c; }); o.userData.trHead = h; o.userData.trLamp = l;
@@ -1365,7 +1392,7 @@ function drawTrails() {
     const A = [], B = [], k = 14; trGhost.position.copy(batMesh.position); trGhost.scale.copy(batMesh.scale);
     for (let i = 0; i < k; i++) { const t = swingT + i * 0.0085; if (t > 0.45) break; poseBat(trGhost, t); trGhost.updateMatrix(); A.push(new THREE.Vector3(0, 0.41, 0).applyMatrix4(trGhost.matrix).applyMatrix4(camera.matrixWorld)); B.push(new THREE.Vector3(0, 0.16, 0).applyMatrix4(trGhost.matrix).applyMatrix4(camera.matrixWorld)); }
     const e = 0.45 + 0.75 * dayNow; trails.sheet('bat', A, B, { color: game.bat > 1 ? [e * 1.2, e * 1.05, e * 0.9] : [e, e * 1.05, e * 1.2] });
-  } else if (swingT > 0.02 && game.tp && playerChar?.bat) { playerChar.bat.localToWorld(trV.set(0, 0, 0.5)); const e = 0.45 + 0.75 * dayNow; trails.point('bat3', trV, { color: [e, e, e * 1.15], width: 0.07, life: 0.14 }); }
+  } else if ((swingT > 0.02 || (heavyT > 0.35 && heavyT < 0.62)) && game.tp && playerChar?.bat) { playerChar.bat.localToWorld(trV.set(0, 0, 0.5)); const e = 0.45 + 0.75 * dayNow; trails.point('bat3', trV, { color: [e, e, e * 1.15], width: 0.07, life: 0.14 }); }
   if (dark > 0.35) {
     const tails = (key, g, t, speed, k) => { if (Math.abs(speed) < 5) return; (MOD[t]?.lights?.tail || []).slice(0, 2).forEach((p, i) => { trails.point(key + i, g.localToWorld(trV.set(p[0] - 0.05, p[1], p[2])), { color: TAIL.map(c => c * k * dark), width: 0.055, life: 0.34 }); }); };
     if (drive?.lightsOn) tails('me', drive.dash ? drive.rig.root : drive.g, drive.v.t, drive.speed, 1);
@@ -1420,7 +1447,7 @@ function buildBarrel() {
   if (!coop() && barrels.length >= 4) { const old = barrels.shift(); fires.remove(old.fire); scene.remove(old.g); if (old.light) old.light.intensity = 0; refreshSafe(); say(t('Your oldest fire burned out.')); }
   const p = freeSpot(player.x - Math.sin(player.yaw) * 1.8, player.z - Math.cos(player.yaw) * 1.8, 0.6); if (!p) return say(t('No room here.'));
   inv.scrap -= cost; renderInv(); placeBarrel(p.x, p.z); if (coop()) { coopTrimBarrels(); net.barrel(p.x, p.z); }
-  say(t('Fire barrel lit. Nishi will not come near it.')); sfx('pick');
+  doAct('PickUp', { speed: 1.4 }); say(t('Fire barrel lit. Nishi will not come near it.')); sfx('pick');
 }
 
 // ================================================================ Nishi
@@ -1699,13 +1726,16 @@ function exitVehicle() {
   const c = Math.cos(v.a), s = Math.sin(v.a), sx = s, sz = c; // +side = right of travel: driver's side in a right-hand-drive car
   let spot = null;
   const vy = v.y || 0;
-  for (const [ox, oz] of [[sx, sz], [-sx, -sz]]) { const p = { x: v.x + ox * (T.hw + 0.8), z: v.z + oz * (T.hw + 0.8) }; if ((vy > 3 || !insideBuilding(p.x, p.z)) && Math.abs(groundAt(p.x, p.z, vy) - vy) < 0.8) { spot = p; break; } }
+  const sides = v.t === 'moto' ? [[-sx, -sz], [sx, sz]] : [[sx, sz], [-sx, -sz]]; // (a motorcycle: to its left)
+  for (const [ox, oz] of sides) { const p = { x: v.x + ox * (T.hw + 0.8), z: v.z + oz * (T.hw + 0.8) }; if ((vy > 3 || !insideBuilding(p.x, p.z)) && Math.abs(groundAt(p.x, p.z, vy) - vy) < 0.8) { spot = p; break; } }
+  const first = spot && Math.hypot(spot.x - v.x - sides[0][0] * (T.hw + 0.8), spot.z - v.z - sides[0][1] * (T.hw + 0.8)) < 0.01;
   if (!spot) spot = { x: v.x - c * (T.hl + 1), z: v.z + s * (T.hl + 1) };
+  exitAnim = null; const E = ENTER[v.t]; if (first && game.tp && E && playerChar?.has(E[1]) && playerModel.parent) { playerModel.updateWorldMatrix(true, false); const q = playerModel.matrixWorld.elements, moto = v.t === 'moto', D = playerChar.info[E[1]].duration, speed = 1.9; exitAnim = { clip: E[1], speed, dur: D / speed, x: q[12], y: q[13], z: q[14], side: moto ? -0.45 : 0.81, up: moto ? 0.33 : 0 }; }
   dropLamp(); scene.remove(drive.g); drive.g.traverse(o => { if (o.material && o.material.userData) o.material.userData.gone = true; }); drive.pv.destroy();
   v.driven = false; gAdd(vehGrid, v.id, v.x, v.z); player.veh = null; drive = null;
   if (parkedOK(v)) { phys.addParked(v.id, v.t, v.x, v.y || 0, v.z, v.a); physParked.add(v.id); }
   const p = { x: spot.x, z: spot.z, y: groundAt(spot.x, spot.z, vy) }; collideAll(p, player.r); // nudged clear of the car, walls and kerbs
-  placePlayer(p.x, groundAt(p.x, p.z, vy), p.z); player.yaw = v.a - Math.PI / 2; batMesh.visible = true;
+  placePlayer(p.x, groundAt(p.x, p.z, vy), p.z); player.yaw = v.a - Math.PI / 2; batMesh.visible = true; myLoco.lx = player.x; myLoco.lz = player.z; myLoco.spd = 0;
   refreshVehicles(player.x, player.z);
 }
 const NO_SPOTS = [], _p1 = { x: 0, z: 0 }, _p2 = { x: 0, z: 0 }, DIN = { throttle: 0, brake: 0, steer: 0, handbrake: false, speedScale: 1 };
@@ -1964,7 +1994,7 @@ function talkDone(after) { const id = talkSeq; setTimeout(() => { if (talkSeq ==
 function talk(who, text, l) {
   if (l) who = (l.via === 'phone' ? '📱 ' : l.via === 'radio' || l.via === 'teamRadio' || l.crackle ? '📻 ' : l.via === 'morse' ? '· − · ' : '') + who + (l.whisper ? pick(' (whispers)', ' (ফিসফিস)') : '');
   $('talkN').textContent = who; $('talkT').textContent = text; $('talk').style.display = 'block'; talkAt = { x: player.x, z: player.z }; talkSeq++;
-  const n = Object.values(npcObjs).find(q => npcName(q) === who); if (n) { if (!(l && l.voiced)) voices.say(n.id, text); barkState(n).next = Math.max(barkState(n).next, playT + 25); }
+  const n = Object.values(npcObjs).find(q => npcName(q) === who); if (n) { if (!(l && l.voiced)) { voices.say(n.id, text); speaker.id = n.id; speaker.until = playT + 1 + text.length / 14; } barkState(n).next = Math.max(barkState(n).next, playT + 25); }
 }
 // survivors talk (voices.js) and speak up on their own (survivor_lines.js): a greeting when you walk up, then a line
 // every 20-35 s while you stay close, picked by context: your health, your vehicle, rain, night, what you owe them
@@ -1972,6 +2002,7 @@ const voices = createVoices({ getAC: () => AC, getLang: () => lang, VOICES, getO
 // ---- the story's voice-over (ElevenLabs clips in assets/sounds/voice; manifest: key -> { f: [files], d: seconds }).
 // A line is found by its speaker and its Bangla text (FNV-1a over UTF-16 units, as tools write the manifest); lines
 // spoken by several voices at once (the friends' "Apa, no!!", the voices from the bank) have several files.
+const speaker = { id: null, until: 0 }, speaks = id => !!id && speaker.id === id && playT < speaker.until; // who is heard speaking now: they talk with their hands (acts.js)
 const VO = { manifest: null, buf: new Map(), playing: [], duck: 0, out: null };
 const VO_VER = 3; // raise when clips are re-recorded: /assets is cached for a day, and the old takes would keep playing
 fetch('assets/sounds/voice/manifest.json?v=' + VO_VER).then(r => r.ok ? r.json() : null).then(m => { VO.manifest = m; }).catch(() => {});
@@ -1991,6 +2022,7 @@ const voReady = (who, bn) => { const e = voEntry(who, bn); return !e || !AC || A
 // play a line's clip(s); returns the clip's length in seconds (0: no clip, the subtitle timing stays as it was)
 function voPlay(who, bn, l = {}) {
   const e = voEntry(who, bn); if (!e || !AC || AC.state !== 'running' || !masterGain) return 0;
+  if (l.via !== 'phone') { speaker.id = who; speaker.until = playT + (e.d || 3) + 0.3; }
   voStop();
   if (!VO.out) { // the voices up front: a little warmth, presence where Bangla consonants carry, and a compressor so a whisper and a scream both land
     VO.out = AC.createGain(); VO.out.gain.value = 1;
@@ -2075,7 +2107,7 @@ function updateBarks() {
   const b = barkState(n), L = LINES[n.id], night = dayNow < 0.15;
   const choose = cat => { const pool = L[cat].filter(x => x.en !== b.last); const x = pool[(Math.random() * pool.length) | 0] || L[cat][0]; b.last = x.en; return { x, key: cat + L[cat].indexOf(x) }; };
   let cat = null;
-  if (!b.near && d < 9) { b.near = true; if (playT - b.greetAt > 90) { cat = night ? 'greetNight' : 'greet'; b.greetAt = playT; } b.next = playT + 6; }
+  if (!b.near && d < 9) { b.near = true; if (playT - b.greetAt > 90) { cat = night ? 'greetNight' : 'greet'; b.greetAt = playT; b.wave = true; } b.next = playT + 6; }
   else if (b.near && d < 10 && playT > b.next && !voices.speaking() && $('talk').style.display === 'none') {
     const owes = game.qa && QUESTS[game.q] && QUESTS[game.q].npc === n.id;
     if (S.hp < 35 && playT - b.hurtAt > 60) { cat = 'hurt'; b.hurtAt = playT; }
@@ -2086,11 +2118,11 @@ function updateBarks() {
   if (VO.playing.length) return; // (a story line is being spoken: the bark waits)
   const { x, key } = choose(cat), line = pick(x.en, x.bn), gain = clamp(1 - d / 14, 0.3, 1);
   say(`${npcName(n)}: ${line}`);
-  if (!voPlay(n.id, x.bn, { gain })) voices.say(n.id, line, { key, gain }); // a recorded voice (bark_*.mp3), else the synthesised one
+  if (!voPlay(n.id, x.bn, { gain })) { voices.say(n.id, line, { key, gain }); speaker.id = n.id; speaker.until = playT + 1 + line.length / 14; } // a recorded voice (bark_*.mp3), else the synthesised one
 }
 let talkAt = null;
 function renderInv() {
-  $('inv').innerHTML = [['1', 'Food', inv.food], ['2', 'Water', inv.water], ['3', 'Medkit', inv.med], ['R', 'Fuel can', inv.fuel], ['', 'Scrap', inv.scrap], ['', game.bat > 1 ? 'Nail bat' : 'Cricket bat', '']]
+  $('inv').innerHTML = [['1', 'Food', inv.food], ['2', 'Water', inv.water], ['3', 'Medkit', inv.med], ['R', 'Fuel can', inv.fuel], ['', 'Scrap', inv.scrap], [document.body.classList.contains('touch') ? '' : 'B', game.bat > 1 ? 'Nail bat' : 'Cricket bat', '']]
     .map(([k, n, v]) => `<span class="slot">${k ? `<kbd>${k}</kbd>` : ''}${t(n)}${v !== '' ? ' ×' + digits(v) : ''}</span>`).join('');
 }
 const areaLabels = M.labels.filter(l => l[2] !== 'road');
@@ -2192,6 +2224,9 @@ addEventListener('keydown', e => {
   if (vchoiceKey(e)) return; // the drive / get on card takes F, G, 1, 2 and Esc
   if (e.code === 'KeyY' && coop()) { giveOpen(); return; }
   if (e.code === 'KeyE') interact();
+  if (e.code === 'KeyB') batToggle(); // (single player: at once; in co-op on letting go, see bKeyUp)
+  if (e.code === 'KeyS' && !player.veh && !ride && !seatIn && !benchSit && !metro.riding()) { const n = performance.now(); if (n - dodgeTap < 280) { dodgeTap = 0; dodge(); } else dodgeTap = n; }
+  if (e.code === 'KeyX' && !player.veh) { sneaking = !sneaking; say(sneaking ? pick('Crouching: slow and quiet. X to stand up.', 'নিচু হয়ে হাঁটছেন: ধীরে, চুপচাপ। সোজা হতে X।') : pick('Standing up.', 'সোজা হয়ে দাঁড়ালেন।')); }
   if (e.code === 'KeyF' && (metro.riding() || metro.stalled.inCab)) return;
   if (e.code === 'KeyF') {
     if (seatIn) leaveSeat();
@@ -2216,13 +2251,20 @@ addEventListener('keydown', e => {
   }
   if (e.code === 'KeyV') { if (game.bat > 1) say(t('Your bat is already studded with nails.')); else if (inv.scrap < (perk('mechanic') ? 3 : 5)) say(t('Upgrading the bat needs {c} scrap.', { c: perk('mechanic') ? 3 : 5 })); else { inv.scrap -= perk('mechanic') ? 3 : 5; game.bat = 2; batMesh.studs(true); renderInv(); say(t('Nail bat ready: hits twice as hard.')); sfx('pick'); } }
 });
-addEventListener('keyup', e => { keys[e.code] = false; if (e.code === 'KeyH') hornStop(); if (e.code === 'KeyB') vchat?.setPTT(false); });
+addEventListener('keyup', e => { keys[e.code] = false; if (e.code === 'KeyH') hornStop(); if (e.code === 'KeyB' || e.code === 'Talk') bKeyUp(e.code); });
+// B: a tap takes the bat out or puts it on your back; in co-op, held, it is push to talk (Talk: the touch button, only that)
+let bTimer = 0, bTalk = false;
+const talkOn = () => { bTimer = 0; bTalk = true; if (!vchat.enabled) coopVoiceToggle(); else vchat.setPTT(true); };
+function bKeyUp(code) { const tap = code === 'KeyB' && bTimer; clearTimeout(bTimer); bTimer = 0; if (bTalk) { bTalk = false; vchat?.setPTT(false); } else if (tap) batToggle(); }
+function batToggle() { if (game.paused || game.dead || game.downed || player.veh || ride || seatIn || benchSit || metro.riding() || swingT > 0 || heavyT > 0) return; batOut(!game.armed); doAct('Interact', { speed: 1.9, fade: 0.08 }); sfx('pick'); say(game.armed ? pick('Bat in hand. Click to swing, B to put it away.', 'ব্যাট হাতে। ক্লিকে চালান, রাখতে B।') : pick('Bat on your back. B to take it out.', 'ব্যাট পিঠে। বের করতে B।')); }
+function batOut(on) { game.armed = on; if (!on) alertT = 0; }
 // no mouse or trackpad look (the owner's choice): the arrow keys look around, on foot and in a vehicle. A click still
 // swings the bat and locks the pointer (hidden, so it does not wander over the HUD); Esc frees it and pauses.
 $('c').addEventListener('mousedown', e => {
   if (game.paused || game.dead || conOpen) return;
-  if (e.button === 0) { if (!locked) tryLock(); if (!player.veh && !ride && !seatIn) swing(); }
+  if (e.button === 0) { if (!locked) tryLock(); if (!player.veh && !ride && !seatIn) { batHeld = true; swing(); } }
 });
+addEventListener('mouseup', () => { batHeld = false; }); addEventListener('blur', () => { batHeld = false; });
 addEventListener('contextmenu', e => e.preventDefault());
 document.addEventListener('pointerlockchange', () => {
   locked = document.pointerLockElement === $('c');
@@ -2249,17 +2291,18 @@ const npcName = n => pick(n.name, n.nameBn);
 function interact() {
   if (metro.stalled.inCab) { const r = metro.stalled.exitCab(); if (r) { if (r.msg) say(r.msg); placePlayer(r.x, r.y, r.z); player.yaw = r.yaw; } return; }
   if (benchSit) { benchStand(); return; }
-  if (director.interact()) return; // the story's own E actions (Rahim's jobs, the mosque, the train)
+  if (coop()) { const m = downMate(2.2); if (m) { player.yaw = Math.atan2(player.x - m.s.x, player.z - m.s.z); hold('Revive', 3.2); return; } }
+  if (director.interact()) { doAct('Interact'); return; } // the story's own E actions (Rahim's jobs, the mosque, the train)
   if (atTeaCounter()) { // tea and biscuits at the gate
     if (playT - airTea.lastSnack < 45) { say(pick('Tea seller: You just had some, bhai. Come back in a little while.', 'চা-ওয়ালা: এই তো খাইলেন, ভাই। একটু পরে আবার আসেন।')); voPlay('teaseller', 'এই তো খাইলেন, ভাই। একটু পরে আবার আসেন।'); return; }
     airTea.lastSnack = playT; S.food = Math.min(100, S.food + 20); S.water = Math.min(100, S.water + 25); S.stam = 100; sfx('pick');
-    say(pick('Tea seller: Hot tea and biscuits, bhai.', 'চা-ওয়ালা: গরম চা আর বিস্কুট নেন, ভাই।')); voPlay('teaseller', 'গরম চা আর বিস্কুট নেন, ভাই।'); say(pick('You have tea and a snack. Hunger and thirst ease.', 'চা আর বিস্কুট খেলেন। ক্ষুধা আর তৃষ্ণা কমলো।'));
+    doAct('Drink', { speed: 1.1 }); say(pick('Tea seller: Hot tea and biscuits, bhai.', 'চা-ওয়ালা: গরম চা আর বিস্কুট নেন, ভাই।')); voPlay('teaseller', 'গরম চা আর বিস্কুট নেন, ভাই।'); say(pick('You have tea and a snack. Hunger and thirst ease.', 'চা আর বিস্কুট খেলেন। ক্ষুধা আর তৃষ্ণা কমলো।'));
     return;
   }
   if (!player.veh && !ride && !seatIn) { const b = benchSeat(1.3); if (b) { benchSitDown(b); return; } }
 
   const mp = !player.veh && metro.prompt(player.x, player.z, player.y);
-  if (mp) { const r = metro.interact(mp.id); if (r) { if (r.msg) say(r.msg); if (r.ride === false) placePlayer(r.x, r.y, r.z); if (r.ride === true) { const rp = metro.riderPose(); if (rp) { player.yaw = rp.yaw; player.pitch = 0; } } } return; }
+  if (mp) { const r = metro.interact(mp.id); if (r) { doAct('Interact'); if (r.msg) say(r.msg); if (r.ride === false) placePlayer(r.x, r.y, r.z); if (r.ride === true) { const rp = metro.riderPose(); if (rp) { player.yaw = rp.yaw; player.pitch = 0; } } } return; }
   const n = nearestNpc(player.veh ? 6 : 3.2);
   if (n) return talkTo(n);
   if (player.veh) {
@@ -2273,16 +2316,16 @@ function interact() {
     for (let k = 0; k < (l.k === 's' ? 3 : 2); k++) { const it = tb[Math.floor(Math.random() * tb.length)]; if (it) { inv[it]++; got[it] = (got[it] || 0) + 1; } }
     const where = shopName(l);
     say(Object.keys(got).length ? t('{where}: found {items}.', { where, items: Object.entries(got).map(([k, v]) => (v > 1 ? digits(v) + '× ' : '') + t(NICE[k])).join(', ') }) : t('{where}: already picked clean.', { where }));
-    l.empty = DAY_SECONDS * 1.5; setCrate(i); crates.instanceMatrix.needsUpdate = true; renderInv(); sfx('pick'); if (coop()) net.loot(i); rigProps.rattle(i);
-  } else if (nearestPump(4.5) && player.y < 1.5) { fillCan(nearestPump(4.5));
+    l.empty = DAY_SECONDS * 1.5; setCrate(i); crates.instanceMatrix.needsUpdate = true; renderInv(); sfx('pick'); if (coop()) net.loot(i); rigProps.rattle(i); if (l.k === 'p') doAct('PickUp', { speed: 1.4 }); else hold('Search', 1.5);
+  } else if (nearestPump(4.5) && player.y < 1.5) { doAct('Interact'); fillCan(nearestPump(4.5));
   } else if ((sp = props.prompt(player.x, player.z))) {
-    const r = props.interact(sp.id);
+    const r = props.interact(sp.id); doAct(r.stamina || r.water ? 'Drink' : 'Interact', { speed: 1.15 });
     if (r.stamina) { S.stam = Math.min(100, S.stam + r.stamina); game.teaT = 90; }
     if (r.water) S.water = Math.min(100, S.water + r.water);
     if (r.hp) S.hp = Math.min(100, S.hp + r.hp);
     if (r.msg) say(r.msg); if (r.stamina) sfx('pick');
   } else if (player.y < 1 && (lakeAt(player.x, player.z, player.y) || weather.flood > 0.3)) {
-    S.water = Math.min(100, S.water + 25); S.hp -= 8; say(t(weather.flood > 0.3 ? 'You drink the flood water. It tastes of the drains.' : 'You drink lake water. Thirst eases, but your stomach turns.')); sfx('hurt');
+    doAct('PickUp', { speed: 1.2 }); S.water = Math.min(100, S.water + 25); S.hp -= 8; say(t(weather.flood > 0.3 ? 'You drink the flood water. It tastes of the drains.' : 'You drink lake water. Thirst eases, but your stomach turns.')); sfx('hurt');
   }
 }
 function talkTo(n) {
@@ -2312,27 +2355,46 @@ function use(it) {
   if (it === 'food') S.food = Math.min(100, S.food + 35);
   if (it === 'water') S.water = Math.min(100, S.water + 45);
   if (it === 'med') S.hp = Math.min(100, S.hp + (perk('doctor') ? 80 : 50));
-  renderInv(); sfx('pick');
+  renderInv(); sfx('pick'); doAct({ food: 'Eat', water: 'Drink', med: 'Bandage' }[it], { speed: 1.15 });
 }
 function useFuel() {
   let v = player.veh || nearestVehicle(2.5);
   if (!v || !VT[v.t].fuelUse) return say(t('Stand next to a car or CNG to use a fuel can.'));
   if (!inv.fuel) return say(t('No fuel cans. Fuel stations (yellow) have them.'));
-  inv.fuel--; v.fuel = Math.min(100, v.fuel + 45); renderInv(); sfx('pick'); say(t('Poured in a fuel can: {f}%.', { f: Math.round(v.fuel) }));
+  inv.fuel--; v.fuel = Math.min(100, v.fuel + 45); renderInv(); sfx('pick'); doAct('Interact'); say(t('Poured in a fuel can: {f}%.', { f: Math.round(v.fuel) }));
 }
 function swing() {
-  if (swingT > 0) return; swingT = perk('cricketer') ? 0.32 : 0.45; sfx('swing'); playerChar?.once('Swing');
+  if (swingT > 0 || heavyT > 0 || game.downed || game.dead || benchSit) return; batOut(true); /* (striking takes it out) */ swingT = perk('cricketer') ? 0.32 : 0.45; sfx('swing'); alertT = 6;
+  swingN = playT - swingAt < 1.3 ? 1 - swingN : 0; swingAt = playT; doAct(swingN && playerChar?.info ? 'Swing2' : 'Swing', { speed: 0.47 / swingT, fade: 0.07 }); // forehand and back again
+  batHit(1);
+}
+// the click held: the bat goes up over the head and comes down (BatHeavy): twice the damage, for 15 stamina
+const HEAVY = 0.95, HEAVY_HIT = 0.45; let heavyT = 0, batHeld = false, heldT = 0, swingN = 0, swingAt = -9, alertT = 0;
+function heavySwing() {
+  if (heavyT > 0 || swingT > 0 || S.stam < 15 || player.veh || ride || seatIn || benchSit || metro.riding() || game.downed || game.dead) return;
+  batOut(true); heavyT = HEAVY; S.stam -= 15; alertT = 6; sfx('swing'); doAct('BatHeavy', { speed: 1.33 / HEAVY, fade: 0.1 });
+}
+function updateBat(dt) {
+  alertT = Math.max(0, alertT - dt);
+  const held = batHeld || GP.swingHeld || TC.swingHeld; heldT = held ? heldT + dt : 0; if (heldT > 0.42) heavySwing();
+  if (heavyT > 0) { const was = heavyT; heavyT = Math.max(0, heavyT - dt); if (was > HEAVY - HEAVY_HIT && heavyT <= HEAVY - HEAVY_HIT && !game.downed) { sfx('swing'); batHit(2, 1.7); } }
+}
+// S twice, quickly: a step back out of a blow's reach, for 12 stamina
+let dodgeT = 0, dodgeTap = 0;
+function dodge() { if (dodgeT > 0 || S.stam < 12 || !pc.position().grounded || lakeAt(player.x, player.z, player.y)) return; dodgeT = 0.36; S.stam -= 12; if (playerChar?.has('Dodge')) { playerChar.endAct(0.05); playerChar.once('Dodge', 0.05, { speed: 1.5 }); } noiseBurst(0.12, 700, 0.05); }
+const struck = ch => { if (ch?.has('Hit') && ch.current() !== 'Attack') ch.once('Hit', 0.06); };
+function batHit(mult = 1, push = 1) {
   const fx = -Math.sin(player.yaw), fz = -Math.cos(player.yaw);
   for (const e of enemies) {
     const dx = e.x - player.x, dz = e.z - player.z, d = Math.hypot(dx, dz);
     if (d < 2.7 && (dx * fx + dz * fz) / (d || 1) > 0.45 && e.hp > 0) {
-      e.hp -= game.bat + (perk('cricketer') ? 1 : 0); sfx('hit');
+      e.hp -= (game.bat + (perk('cricketer') ? 1 : 0)) * mult; sfx('hit');
       if (e.hp <= 0) { breakNishi(e, NISHI_KIND[e.v].killed); if (Math.random() < (e.v === 'daanob' ? 1 : .5)) { inv.scrap++; renderInv(); } }
-      else ai.nudge(e.aid, dx / (d || 1) * 2.2, dz / (d || 1) * 2.2); // knocked back along the navmesh, not through walls (a Daanob barely moves)
+      else ai.nudge(e.aid, dx / (d || 1) * 2.2 * push, dz / (d || 1) * 2.2 * push), struck(e.ch); // knocked back along the navmesh, not through walls (a Daanob barely moves)
     }
   }
-  hitDeckFoes(fx, fz);
-  if (coop() && !net.isHost) coopSwing(fx, fz);
+  hitDeckFoes(fx, fz, mult);
+  if (coop() && !net.isHost) coopSwing(fx, fz, mult);
 }
 
 // ================================================================ rain
@@ -2393,7 +2455,7 @@ function saveGame() {
   try {
     const data = {
       v: SAVE_VERSION, player: { x: player.x, z: player.z, y: Math.round(player.y * 10) / 10, yaw: player.yaw }, S, inv,
-      game: { story: game.story || null, t: game.t, day: game.day, kills: game.kills, bat: game.bat, q: game.q, qa: game.qa, ayeshaT: game.ayeshaT, pins: game.pins, pin: game.pin, char: game.char, tp: game.tp },
+      game: { story: game.story || null, t: game.t, day: game.day, kills: game.kills, bat: game.bat, armed: !!game.armed, q: game.q, qa: game.qa, ayeshaT: game.ayeshaT, pins: game.pins, pin: game.pin, char: game.char, tp: game.tp },
       weather: { rain: weather.rain, target: weather.target, left: weather.left, flood: weather.flood, did1: weather.did1 },
       barrels: barrels.map(b => [Math.round(b.x * 10) / 10, Math.round(b.z * 10) / 10]),
       veh: veh.filter(v => v.moved).map(v => [v.id, Math.round(v.x * 10) / 10, Math.round(v.z * 10) / 10, Math.round(v.a * 1000) / 1000, Math.round(v.fuel), Math.round((v.y || 0) * 10) / 10]),
@@ -2427,7 +2489,7 @@ function newGame(char, opts = {}) { // opts.story: false starts no story (dev mo
   Object.assign(S, { hp: 100, food: 85, water: 80, stam: 100 });
   Object.assign(inv, { food: 3, water: 3, med: 2, scrap: 2, fuel: 0 }); // every friend sets out with 3 food, 3 water, 2 medkits
   Object.assign(player, { yaw: Math.atan2(-(npcObjs.rahim.x - spawn.x), -(npcObjs.rahim.z - spawn.z)), pitch: 0 }); placePlayer(spawn.x, 0, spawn.z);
-  game = { t: 8, day: 1, kills: 0, dead: false, paused: game.paused, bat: 1, q: 0, qa: false, ayeshaT: 0, pins: [], won: false, char: char || game.char || randomChar(), tp: game.tp };
+  game = { t: 8, day: 1, kills: 0, dead: false, paused: game.paused, bat: 1, q: 0, qa: false, ayeshaT: 0, pins: [], won: false, char: char || game.char || randomChar(), tp: game.tp, armed: false };
   if (game.char && game.char.role && (char || wasStory) && opts.story !== false) director.start(game.char.role); // the five-friends story: day 0, the prologue start
   rebuildPlayerModel();
   Object.assign(weather, { rain: 0, target: 0, left: 0, flood: 0, did1: false, flash: 0 });
@@ -2493,7 +2555,7 @@ function cullFolk(dt = 0) {
     const on = d < f.r + 3 || (d < VR * 0.9 && folkF.intersectsSphere(folkS) && !roadside?.hidden(e[12], e[14], folkS.radius, e[13] + f.r * 2)); if (on !== f.on) showFolk(f, on);
     if (on && !bodies.waiting) f.lvl = bodies.level(f.o, d, f.lvl);
     if (f.ch === undefined) { f.ch = null; f.o.traverse(o => { if (o.person && !f.ch) f.ch = o.person; }); }
-    if (on && d < 16 && f.ch) { f.ch.root.updateWorldMatrix(true, false); seatIK.plant(f.ch, dt, f.ch.root.matrixWorld.elements[13], groundAt); } // both feet on the kerb, ramp or stair they stand on
+    if (on && d < 16 && f.ch && !f.ch.ownFloor) { f.ch.root.updateWorldMatrix(true, false); seatIK.plant(f.ch, dt, f.ch.root.matrixWorld.elements[13], groundAt); } // both feet on the kerb, ramp or stair they stand on
   }
 }
 function showFolk(f, on) { f.on = on; f.o.traverse(c => { if (c.isMesh) on ? c.layers.enable(0) : c.layers.disable(0); }); }
@@ -2739,10 +2801,11 @@ function update(dt) {
   else if (ride) { /* a passenger: coopFrame() seats the player and the camera once the driver's vehicle has moved */ }
   else if (seatIn) updateSeat(dt); // a passenger in a parked vehicle
   else if (benchSit && !(keys.KeyW || keys.KeyS || keys.KeyA || keys.KeyD || GP.mx || GP.mz || TC.mx || TC.mz)) { // sitting on a bench at the stall
-    player.x = benchSit.x; player.z = benchSit.z; player.vy = 0;
+    player.x = benchSit.x; player.y = benchSit.y; player.z = benchSit.z; player.vy = 0;
     if (keys.ArrowLeft) player.yaw += dt * 2.2; if (keys.ArrowRight) player.yaw -= dt * 2.2;
-    camera.position.set(player.x, player.y + 1.18, player.z); camera.rotation.set(player.pitch, player.yaw, 0);
-    updatePlayerModel(dt, false, false); // (it plays Sit while benchSit is set)
+    updateBench(dt);
+    if (game.tp && benchSit) { const cp = Math.cos(player.pitch), fx = -Math.sin(player.yaw) * cp, fz = -Math.cos(player.yaw) * cp; let d = 2.6; while (d > 0.8 && insideBuilding(player.x - fx * d, player.z - fz * d)) d -= 0.3; camera.position.set(player.x - fx * d, Math.max(0.4, 1.5 + player.y - Math.sin(player.pitch) * d), player.z - fz * d); } // third person: from behind, or wherever the arrows turn it
+    updatePlayerModel(dt, false, false);
   }
   else if (benchSit) benchStand(false);
   else if (travelling) { camera.position.set(player.x, player.y + 1.65, player.z); camera.rotation.set(player.pitch, player.yaw, 0); } // goto: held still while the area loads
@@ -2765,17 +2828,20 @@ function update(dt) {
     if (keys.ArrowUp) player.pitch = Math.min(1.4, player.pitch + dt * 1.5); if (keys.ArrowDown) player.pitch = Math.max(-1.4, player.pitch - dt * 1.5);
     const moving = mx || mz; wet = player.y < 1 && lakeAt(player.x, player.z, player.y);
     sprint = (keys.ShiftLeft || GP.sprint || TC.sprint) && moving && S.stam > 1 && !wet;
-    const speed = (sprint ? (perk('cricketer') ? 8.4 : 7.5) : 4.4) * (wet ? 0.45 : 1) * (S.hp < 25 ? 0.75 : 1) * (W.flood > 0.2 ? 1 - W.flood * 0.6 : 1);
+    if (sneaking && (sprint || wet)) sneaking = false;
+    const speed = (sprint ? (perk('cricketer') ? 8.4 : 7.5) : sneaking ? 1.1 : 4.4) * (wet ? 0.45 : 1) * (S.hp < 25 ? 0.75 : 1) * (W.flood > 0.2 ? 1 - W.flood * 0.6 : 1);
     if (rodeTrain) { rodeTrain = false; pc.teleport(player.x, player.y, player.z); } // off the train (any way): the walker starts here
     let dx = 0, dz = 0;
     if (moving) {
       const l = Math.hypot(mx, mz), sn = Math.sin(player.yaw), cs = Math.cos(player.yaw), mag = Math.min(1, l); mx /= l; mz /= l; // a half-tilted stick walks slower
       dx = (mx * cs + mz * sn) * speed * mag * dt; dz = (-mx * sn + mz * cs) * speed * mag * dt;
     }
+    if (dodgeT > 0) { const v = 9.5 * Math.min(1, dodgeT / 0.2); dodgeT -= dt; dx = Math.sin(player.yaw) * v * dt; dz = Math.cos(player.yaw) * v * dt; }
     const jump = keys.Space && S.stam > 8 && !wet && pc.position().grounded;
     { const cr = metro.stalled.carry(player.x, player.y, player.z); if (cr) { dx += cr.dx; dz += cr.dz; player.yaw += cr.dYaw; } } // standing in the moving stalled train
     const s = pc.move(dx, dz, jump, dt); // physics: walls, kerbs (autostep), stairs, ramps, parked cars; gravity and jumps
-    if (jump) S.stam -= 8;
+    if (jump) { S.stam -= 8; sneaking = false; airT = 0.001; if (playerChar?.has('JumpStart')) { playerChar.endAct(0.1); playerChar.once('JumpStart', 0.06, { speed: 1.2, then: 'Fall' }); } }
+    if (!s.grounded) airT += dt; else if (airT) { if (airT > 0.28 && !moving) playerChar?.once(s.fall > 8 ? 'LandHard' : 'Land', 0.07, { speed: 1.25 }); else if (playerChar?.current() === 'JumpStart') playerChar.play('Idle', 0.12); airT = 0; }
     player.x = s.x; player.y = s.y; player.z = s.z; player.vy = s.vy;
     if (!inTunnel && !tunnelBusy && (Math.abs(player.x) > HX || Math.abs(player.z) > HZ)) placePlayer(clamp(player.x, -HX, HX), player.y, clamp(player.z, -HZ, HZ)); // the tunnel lies beyond the map's edge (tunnel.js ORIGIN)
     if (s.fall > 11) { S.hp -= (s.fall - 11) * 6; hurtT = 0.6; sfx('hurt'); }
@@ -2783,7 +2849,8 @@ function update(dt) {
     S.stam = clamp(S.stam + (sprint ? -22 * (game.teaT > 0 ? 0.5 : 1) : 14 * (perk('driver') ? 1.4 : 1)) * dt, 0, 100);
     const onGround = s.grounded;
     const bob = moving && onGround ? Math.sin(performance.now() / (sprint ? 85 : 120)) * 0.05 : 0;
-    camera.position.set(player.x, 1.65 + player.y + bob - (wet ? 0.55 : 0), player.z);
+    crouchK += ((sneaking ? 1 : 0) - crouchK) * Math.min(1, dt * 8);
+    camera.position.set(player.x, 1.65 + player.y + bob - (wet ? 0.55 : 0) - crouchK * 0.5, player.z);
     camera.rotation.set(player.pitch, player.yaw, 0);
     if (game.tp) { // third person: pull the camera back along the view, stopping before walls
       const cp = Math.cos(player.pitch), fx = -Math.sin(player.yaw) * cp, fy = Math.sin(player.pitch), fz = -Math.cos(player.yaw) * cp;
@@ -2836,20 +2903,23 @@ function update(dt) {
     if (n.onLaunch || n.gone || n.guide) continue; // on the launch (updateLaunchNpcs), gone into the river, or leading the way in the tunnel (updateTunnelGuide)
     if (n.cellar) { // Ayesha by the open cellar door, beckoning (until the tunnel)
       n.x = n.cellar.x; n.z = n.cellar.z; n.g.position.set(n.x, 0.1, n.z); n.g.rotation.y = Math.atan2(player.x - n.x, player.z - n.z);
-      if (n.ch) { n.ch.play(Math.hypot(player.x - n.x, player.z - n.z) < 6 ? 'Talk' : 'Idle', 0.4); n.ch.update(dt); } continue;
+      if (n.ch) { const dp = Math.hypot(player.x - n.x, player.z - n.z); acts.survivor(n, dt, { v: 0, dp, talking: speaks(n.id), beckon: true, works: false }); n.ch.ownFloor = true; n.ch.update(dt); } continue;
     }
-    if (n.seated) { if (!n.g.parent || !n.g.parent.parent) storyUnseat(n, player); else if (n.ch) { n.ch.play('Sit', 0.3); n.ch.update(dt); } continue; } // riding the pickup bus
+    if (n.seated) { if (!n.g.parent || !n.g.parent.parent) storyUnseat(n, player); else if (n.ch) { n.ch.play(RIDER(n.ch), 0.3); n.ch.update(dt); } continue; } // riding the pickup bus
     // position, facing and clip from the AI agent (quests use n.x / n.z); before the navmesh reaches it, as before
     const a = ai.agent(n.aid), live = !n.atPost && a && a.state !== 'wait';
-    if (n.atPost) { n.x = n.post.x; n.z = n.post.z; n.g.position.set(n.x, 0, n.z); }
+    if (n.atPost) { n.x = n.post.x; n.z = n.post.z; n.g.position.set(n.x, n.post.y, n.z); }
     else if (live) { n.x = a.x; n.z = a.z; n.g.position.set(a.x, a.y, a.z); }
+    if (n.ch) n.ch.ownFloor = n.atPost; // (the stall's own floor: no feet pulled down to the ground)
     if (d < 120) {
       const dp = Math.hypot(player.x - n.x, player.z - n.z);
       const turn = n.atPost && !n.holding && dp < 2.6; // at the stove: works, and looks up to talk to whoever is right there
       n.g.rotation.y = n.atPost ? (turn ? Math.atan2(player.x - n.x, player.z - n.z) : n.post.yaw) : live ? a.yaw : Math.atan2(player.x - n.x, player.z - n.z);
       if (n.ch) {
-        const anim = n.atPost ? (n.holding || turn ? 'Talk' : n.post.anim) : live ? a.anim : dp < 7 ? 'Talk' : 'Idle';
-        n.ch.play(anim, 0.4, anim === 'Walk' ? clamp(Math.hypot(a.vx, a.vz) / 1.3, 0.6, 1.4) : 1); n.ch.update(dt);
+        const greet = barkState(n).wave; barkState(n).wave = false;
+        acts.survivor(n, dt, { v: live && !n.atPost ? Math.hypot(a.vx, a.vz) : 0, dp, turn, talking: speaks(n.id) || n.holding || (live && !n.atPost && a.state === 'talk' && !n.ch.info), night: dayNow < 0.2, atFire: weather.flood < 0.1 && Math.hypot(n.fx - n.x, n.fz - n.z) < 3.2, works: weather.flood < 0.1 && (!game.story || game.story.beat > 2), kettle: stalls[n.id]?.B.kettle,
+          danger: enemies.some(e => e.hp > 0 && Math.abs(e.x - n.x) < 9 && Math.abs(e.z - n.z) < 9), greet });
+        n.ch.update(dt);
       }
       const cur = game.q < QUESTS.length && QUESTS[game.q].npc === n.id, ready = cur && game.qa && (QUESTS[game.q].need.bring ? Math.hypot(peacock.x - n.x, peacock.z - n.z) < 12 : Object.entries(QUESTS[game.q].need).every(([k, v]) => inv[k] >= v));
       n.g.userData.bang.visible = (cur && !ready) || (n.id === 'ayesha' && game.ayeshaT <= 0);
@@ -2863,13 +2933,14 @@ function update(dt) {
     const P0 = airTea.st.post, dv = Math.hypot(player.x - P0.x, player.z - P0.z);
     if (dv < 100) {
       airTea.st.B.steam.update(dt);
-      if (airTea.ch) { const talk = dv < 2.8; airTea.g.rotation.y = talk ? Math.atan2(player.x - P0.x, player.z - P0.z) : P0.yaw; airTea.ch.play(talk ? 'Talk' : 'StirTea', 0.4); airTea.ch.update(dt); }
+      if (airTea.ch) { const talk = dv < 2.8; airTea.g.rotation.y = talk ? Math.atan2(player.x - P0.x, player.z - P0.z) : P0.yaw; acts.survivor(airTea.n ||= { id: 'tea', g: airTea.g, ch: airTea.ch, atPost: true, post: P0 }, dt, { kettle: airTea.st.B.kettle, v: 0, dp: dv, turn: talk, talking: talk && speaks('teaseller') }); airTea.ch.update(dt); }
     }
   }
   if (nc) { campLight.position.set(nc.fx, nc.flame.y + 0.75, nc.fz); campLight.intensity = FIRE_LIGHT * 0.85 * fires.light(nc.flame) * lerp(1, 0.2, day); } else campLight.intensity = 0;
   if (S.food > 50 && S.water > 50) S.hp += dt * (nearFire ? 1.5 : 0.25) * (perk('doctor') ? 1.5 : 1);
   if (player.veh) updatePlayerModel(dt, false, false);
-  batMesh.visible = !player.veh && !game.tp && !metro.riding();
+  batK += clamp((game.armed ? 1 : 0) - batK, -dt * 5, dt * (swingT > 0 ? 20 : 5)); // (first person: comes up from below, goes down again)
+  batMesh.visible = !player.veh && !game.tp && !metro.riding() && batK > 0.01;
   S.hp = Math.min(100, S.hp);
 
   // Nishi: ai.js moves them (navmesh paths round buildings, flanking, fire avoidance, dawn retreat) and lands their
@@ -2886,7 +2957,7 @@ function update(dt) {
     if (e.ch) {
       if (a.anim === 'Float' && e.ch.current() === 'Wail') e.ch.play('Float', 0.4); // the wail is over
       if (e.ch.walker) { // the owner's ghosts walk: stand, stalk or run by their speed (between blows and wails)
-        const cur = e.ch.current(), busy = cur === 'Attack' || (cur === 'Wail' && a.anim === 'Wail') || a.anim === 'Attack';
+        const cur = e.ch.current(), busy = cur === 'Attack' || (cur === 'Hit' && e.ch.busy()) || (cur === 'Wail' && a.anim === 'Wail') || a.anim === 'Attack';
         if (!busy && e.hp > 0) { const sp = Math.hypot(a.vx || 0, a.vz || 0), run = sp > 2.6;
           e.ch.play(sp < 0.3 ? (e.v === 'skondhokata' ? 'Search' : 'Idle') : run ? 'Chase' : 'Stalk', 0.3, sp < 0.3 ? 1 : clamp(sp / (run ? 3.6 : 1.4), 0.6, 1.5)); }
       }
@@ -2908,7 +2979,7 @@ function update(dt) {
   for (let i = 0; i < loot.length; i++) if (loot[i].empty > 0) { loot[i].empty -= dt; if (loot[i].empty <= 0) { setCrate(i); crates.instanceMatrix.needsUpdate = true; } }
 
   swingT = Math.max(0, swingT - dt);
-  poseBat(batMesh, swingT);
+  updateBat(dt); if (heavyT > 0) poseHeavy(batMesh, 1 - heavyT / HEAVY); else { batMesh.position.set(0.34, -0.42 - (1 - batK) * (1 - batK) * 0.75, -0.8); poseBat(batMesh, swingT); }
 
   if (airTea && director.pickupWait() && !player.veh && !ride && !seatIn) { // Saadad waits at the gate until Asif's car comes
     const c = airTea.st.W(0, 3), dx = player.x - c.x, dz = player.z - c.z, d = Math.hypot(dx, dz), R = 32;
@@ -2986,6 +3057,7 @@ function hud() {
     const cellarNear = game.story && game.story.beat === BEAT.LALBAGH && game.story.cellarOpen && stalls.ayesha && stalls.ayesha.B.cellar && (() => { const st = stalls.ayesha, c = st.W(st.B.cellar.x, st.B.cellar.z); return Math.hypot(player.x - c.x, player.z - c.z) < 2.6; })();
     if (cellarNear) msg = pick('Step onto the cellar stairs to go down', 'নিচে নামতে মেঝের সিঁড়িতে পা রাখুন');
     else if (stp) msg = stp.text;
+    else if (coop() && downMate(2.2)) msg = tpl(pick('E  Help {n} up', 'E  {n}-কে তুলুন'), { n: downMate(2.2).name });
     else if (benchSit) msg = pick('E or move  Stand up', 'E বা হাঁটলে  উঠে দাঁড়ান');
     else if (atTeaCounter()) msg = pick('E  Have tea and a snack', 'E  চা-নাস্তা খান');
     else if (!player.veh && benchSeat(1.3)) msg = pick('E  Sit on the bench', 'E  বেঞ্চে বসুন');
@@ -3054,10 +3126,21 @@ function rebuildPlayerModel() {
   playerChar = charOK ? makeCharacter({ ...personOpts(game.char), model: 'player' }) : null; // the owner's player model (characters.js PEOPLE), else the dressed rig
   playerModel = playerChar ? playerChar.root : buildPerson(personOpts(game.char)); playerModel.visible = false; scene.add(playerModel);
   if (playerChar) { armsOnly(playerChar, true); armsOnly(playerChar, false); } // (made now, not on the first ride)
-  if (playerChar && playerChar.handR) { // the cricket bat in the right fist (third-person view)
-    const bat = new THREE.Group(), B = makeBat(THREE); B.studs(game.bat > 1); B.rotation.x = Math.PI / 2; B.position.z = 0.13; bat.add(B);
-    bat.position.y = 0.08; playerChar.handR.add(bat); playerChar.bat = bat;
+  giveBat(playerChar, game.bat > 1);
+}
+function giveBat(ch, studs = false) { // the cricket bat in the right fist (yours in third person, teammates', bot friends')
+  if (!ch || !ch.handR || ch.bat) return;
+  const bat = new THREE.Group(), B = makeBat(THREE); B.studs(studs); B.rotation.x = Math.PI / 2; B.position.z = 0.13; bat.add(B);
+  if (ch.info) bat.position.set(-0.024, 0.076, 0.003); else bat.position.y = 0.08; /* (inside the fingers of the owner's clips) */ ch.handR.add(bat); ch.bat = bat;
+  if (ch.chest) { // where it hangs when put away: across the back, the handle over the right shoulder (measured on the body as it is made, before any clip)
+    ch.root.updateMatrixWorld(true); const M = new THREE.Matrix4().copy(ch.root.matrixWorld).invert().multiply(ch.chest.matrixWorld), p = new THREE.Vector3().setFromMatrixPosition(M);
+    const at = new THREE.Matrix4().compose(new THREE.Vector3(p.x + 0.02, p.y - 0.02, p.z - 0.125), new THREE.Quaternion().setFromEuler(new THREE.Euler(0.06, Math.PI, Math.PI - 0.6)), new THREE.Vector3(1, 1, 1));
+    const b = ch.batBack = new THREE.Object3D(); M.invert().multiply(at).decompose(b.position, b.quaternion, b.scale); ch.chest.add(b); ch.batHand = { p: bat.position.clone(), q: B.quaternion.clone(), z: B.position.z };
   }
+}
+function wearBat(ch, armed) { // in the fist, or on the back
+  if (!ch.batBack || ch.armed === armed) return; ch.armed = armed; const g = ch.bat, B = g.children[0];
+  if (armed) { ch.handR.add(g); g.position.copy(ch.batHand.p); B.quaternion.copy(ch.batHand.q); B.position.z = ch.batHand.z; } else { ch.batBack.add(g); g.position.set(0, 0, 0); B.quaternion.identity(); B.position.set(0, -0.06, 0); }
 }
 // ---- directional locomotion for the rigged characters: forward (Walk, Jog, Run, Sprint), backward (WalkBack, RunBack)
 // and sideways (StrafeL, StrafeR) clips, chosen from how the body really moves relative to where it looks, and played at
@@ -3067,7 +3150,7 @@ function rebuildPlayerModel() {
 const CLIP_V = { Walk: 1.4, Jog: 3, Run: 5, Sprint: 7.5, WalkBack: 1.3, RunBack: 3, StrafeL: 0.8, StrafeR: 0.8, Wade: 1.6 }; // when the export has no speed
 const clipV = (ch, k) => { const sp = ch.speeds && ch.speeds[k]; return (sp && Math.hypot(sp[0], sp[1])) || CLIP_V[k] || 1; };
 const wrapA = a => Math.atan2(Math.sin(a), Math.cos(a));
-function locomote(ch, L, x, z, yaw, dt, wade, still) {
+function locomote(ch, L, x, z, yaw, dt, wade, still, still2) { // still2: crouching
   let dx = x - L.lx, dz = z - L.lz; L.lx = x; L.lz = z;
   if (still || Math.hypot(dx, dz) > 4) dx = dz = 0; // carried (train) or teleported: not a step
   const v = Math.hypot(dx, dz) / Math.max(dt, 1e-3);
@@ -3084,12 +3167,49 @@ function locomote(ch, L, x, z, yaw, dt, wade, still) {
     else if (sec === 2) { clip = sp < 1.5 ? 'WalkBack' : 'RunBack'; off = wrapA(a - Math.PI * sg); }
     else { clip = sg > 0 ? 'StrafeR' : 'StrafeL'; off = a - sg * Math.PI / 2; }
     if (!ch.actions[clip]) { clip = 'Run'; off = a; } // an older export without the directional clips
-    ts = clamp(sp / clipV(ch, clip), 0.55, 1.8);
+    if (still2 && ch.has?.('Sneak')) { clip = 'Sneak'; off = sec === 2 ? wrapA(a - Math.PI * sg) : a; }
+    ts = clamp(sp / clipV(ch, clip), 0.55, clip === 'Sneak' || clip === 'Wade' ? 2.4 : 1.9) * (clip === 'Sneak' && sec === 2 ? -1 : 1);
   }
   L.off = (L.off || 0) + wrapA(off - (L.off || 0)) * Math.min(1, dt * 10);
   return { clip, ts, off: L.off };
 }
 const myLoco = { spd: 0, lx: 0, lz: 0 };
+// ---- what the player's body does besides walking (the owner's clips; acts.js). myAct: a looping clip for a few seconds
+// (searching a crate, helping a teammate up); walking off ends it.
+const acts = createActs({ THREE }), RIDER = ch => ch.has?.('PassengerSit') ? 'PassengerSit' : 'Sit';
+let sneaking = false, airT = 0, crouchK = 0, myAct = null, exitAnim = null, lastHurt = 0; const mySt = {};
+const ENTER = { sedan: ['EnterCar', 'ExitCar', 'DoorFR'], cng: ['EnterCar', 'ExitCar', 'DoorR'], leguna: ['EnterCar', 'ExitCar', 'DoorR'], moto: ['MountBike', 'DismountBike'] };
+function doAct(name, o = {}) { // a one-shot: the whole body when standing, the arms alone when walking or sitting on a bench
+  const P = playerChar; if (!P || !name || player.veh || ride || seatIn || game.downed || game.dead || !P.has(name)) return; myAct = null;
+  if (P.info && (benchSit || myLoco.spd > 0.45 || airT > 0.1)) P.act(name, o); else P.once(name, o.fade ?? 0.14, o);
+}
+function hold(name, secs) { if (playerChar?.has(name) && !benchSit) myAct = { name, t: secs }; }
+function footClip(P, lo, dt) { // -> true: the clip has the whole body (no turning of the legs)
+  const moving = myLoco.spd > 0.45;
+  if (hurtT > lastHurt + 0.05 && !game.downed && !game.dead && P.info && P.current() !== 'BatHeavy') { myAct = null; if (moving || P.busy()) { if (!P.acting()) P.act('HitReact', { fade: 0.06 }); } else P.once('HitReact', 0.06); } lastHurt = hurtT;
+  if (game.downed || game.dead) return true; // (Death or Downed: put on by coopDown, storyDeath and die)
+  if (benchSit) return true;
+  if (myAct) { if (moving || (myAct.t -= dt) <= 0) myAct = null; else { P.play(myAct.name, 0.2); return true; } }
+  if (whole(P, moving)) return true;
+  if (airT > 0.16 && P.has('Fall')) { P.play('Fall', 0.18); return false; }
+  let clip = lo.clip, ts = lo.ts;
+  if (clip === 'Idle' && P.info) {
+    if (sneaking) { clip = 'Sneak'; ts = 0; } // (still, crouched)
+    else if (S.stam < 14 || (P.current() === 'Tired' && S.stam < 45)) clip = 'Tired';
+    else if (game.armed && (alertT > 0 || enemies.some(e => e.hp > 0 && Math.abs(e.x - player.x) < 11 && Math.abs(e.z - player.z) < 11))) clip = 'BatIdle';
+    else if (speaks(myRole())) clip = 'Talk'; else if (talkAt) clip = 'Listen';
+    else if (fidget(P, mySt, dt, { hot: dayNow > 0.4, first: 12 })) return true;
+  } else mySt.fid = undefined;
+  P.play(clip, 0.2, ts); return false;
+}
+function exitStep(P, m, dt) { // getting out: the clip starts on the seat and ends beside the vehicle, where the player already stands (and may walk off)
+  const X = exitAnim; if (!X) return; const moving = myLoco.spd > 0.45;
+  if (!X.on) { X.on = true; X.t = 0; P.once(X.clip, 0, { speed: X.speed }); }
+  X.t += dt; const u = Math.min(1, X.t / X.dur), k = u * u * (3 - 2 * u), s = Math.sin(m.rotation.y), c = Math.cos(m.rotation.y), side = X.side, ex = player.x - (-c * side), ez = player.z - s * side; // (the model faces +z: its right is -x)
+  if (moving && !X.cut) X.cut = 0.2; if (X.cut) X.cut = Math.max(0.0001, X.cut - dt); const w = X.cut ? X.cut / 0.2 : 1;
+  m.position.set(lerp(player.x, lerp(X.x, ex, k), w), lerp(player.y, lerp(X.y, player.y + X.up, k), w), lerp(player.z, lerp(X.z, ez, k), w));
+  if (u >= 1 || (X.cut && X.cut < 0.001)) exitAnim = null;
+}
 const seatIK = createSeatIK(THREE);
 // seen from your own eyes at the wheel or the bars: only the arms are drawn (the triangles that hang on the arm and hand
 // bones), and the whole body goes on casting its shadow
@@ -3110,6 +3230,7 @@ function armsOnly(ch, on) {
   if (ch.ownArms.on === on) return; ch.ownArms.on = on;
   for (const p of ch.ownArms.parts) { p.o.material = on ? (Array.isArray(p.mat) ? p.mat.map(ghost) : ghost(p.mat)) : p.mat; if (p.arms) p.arms.visible = on; }
 }
+let ikK = 1;
 function updatePlayerModel(dt, moving, sprint) {
   myMove.moving = !!moving; myMove.sprint = !!sprint; // for the co-op pose
   const m = playerModel, v = player.veh; if (!m) return;
@@ -3119,10 +3240,14 @@ function updatePlayerModel(dt, moving, sprint) {
     const own = !game.tp && !!playerChar; m.visible = game.tp || own; // on the motorcycle you see your own arms and hands on the grips
     if (playerChar) { // pedal the rickshaw or sit at the CNG's handlebar
       const o = SEATS[v.t][0]; m.position.set(o[0], o[1], o[2]); m.rotation.set(0, Math.PI / 2, 0);
-      if (PEDAL.has(v.t)) playerChar.play('Pedal', playerChar.seatFor === drive ? 0.25 : 0, clamp(Math.abs(drive.speed) / 4, 0.05, 1.6)); else playerChar.play('Sit', playerChar.seatFor === drive ? 0.25 : 0); // (seated at once)
+      const E = ENTER[v.t], fresh = playerChar.seatFor !== drive; exitAnim = myAct = null;
+      if (fresh && game.tp && E && playerChar.has(E[0])) { playerChar.once(E[0], 0, { speed: 2.1, then: 'Sit' }); drive.getIn = E[2] || ' '; } // seen from outside: gets in, in under a second; the vehicle drives from the first moment
+      const entering = !!drive.getIn && playerChar.busy() && game.tp && Math.abs(drive.speed) < 2.5; if (drive.getIn) { const u = playerChar.time() / 1.7; drive.rig?.open?.(drive.getIn, entering ? Math.min(1, u * 5, Math.max(0, (0.95 - u) * 5)) : 0); if (!entering) drive.getIn = null; }
+      if (!entering) { if (PEDAL.has(v.t)) playerChar.play('Pedal', fresh ? 0 : 0.25, clamp(Math.abs(drive.speed) / 4, 0.05, 1.6)); else playerChar.play('Sit', fresh ? 0 : 0.2); } // (else seated at once)
+      ikK = entering ? 0 : fresh ? 1 : Math.min(1, ikK + dt * 5);
       if (playerChar.bat) playerChar.bat.visible = false; playerChar.update(dt);
       if (playerChar.seatFor !== drive) { seatIK.attach(playerChar, drive, v.t); playerChar.seatFor = drive; }
-      armsOnly(playerChar, own); seatIK.apply(playerChar); // hands on the wheel or the handlebar, a car driver's feet on the pedals (seatik.js)
+      armsOnly(playerChar, own); if (ikK > 0) seatIK.apply(playerChar, ikK); // hands on the wheel or the handlebar, a car driver's feet on the pedals (seatik.js)
     } else {
       m.position.set(v.t === 'rick' ? 0.12 : 0.4, v.t === 'rick' ? 0.12 : 0.02, 0); m.rotation.set(0, Math.PI / 2, 0);
       walkPh += Math.abs(drive.speed) * dt * 1.6; animatePerson(m, walkPh, v.t === 'rick' ? Math.min(1, Math.abs(drive.speed)) : 0);
@@ -3134,12 +3259,11 @@ function updatePlayerModel(dt, moving, sprint) {
     m.position.set(player.x, player.y, player.z); m.rotation.set(0, player.yaw + Math.PI, 0);
     if (playerChar) { // walk, run or sprint forward, backpedal, side-step, wade: from the real movement (locomote)
       const slow = player.y < 1 && (lakeAt(player.x, player.z, player.y) || weather.flood > 0.3);
-      const lo = locomote(playerChar, myLoco, player.x, player.z, player.yaw, dt, slow, metro.riding());
-      const busy = playerChar.current() === 'Swing' || playerChar.current() === 'Death';
-      if (benchSit) { playerChar.play('Sit', 0.25); m.position.y = 0.04; } // on a stall bench
-      else if (!busy) playerChar.play(lo.clip, 0.2, lo.ts);
-      playerChar.twist = busy ? 0 : clamp(lo.off, -1.1, 1.1); m.rotation.y = player.yaw + Math.PI - lo.off;
-      if (playerChar.bat) playerChar.bat.visible = !metro.riding();
+      const lo = locomote(playerChar, myLoco, player.x, player.z, player.yaw, dt, slow, metro.riding(), sneaking);
+      const busy = footClip(playerChar, lo, dt); playerChar.twist = busy ? 0 : clamp(lo.off, -1.1, 1.1);
+      m.rotation.y = player.yaw + Math.PI - lo.off; if (benchSit) m.rotation.y = benchSit.face; // (the head turns with the view, the body stays on the bench)
+      if (exitAnim) exitStep(playerChar, m, dt);
+      if (playerChar.bat) { wearBat(playerChar, !!game.armed); playerChar.bat.visible = !game.armed || (!metro.riding() && !benchSit && batInHand(playerChar)); }
       playerChar.update(dt);
     } else { walkPh += dt * (sprint ? 11 : 7) * (moving ? 1 : 0); animatePerson(m, walkPh, moving ? (sprint ? 1.2 : 0.8) : 0); }
   }
@@ -3194,7 +3318,7 @@ function renderPreview() {
   if (prevModel) {
     prevModel.rotation.y += 0.012;
     const now = performance.now(), dt = Math.min(0.05, (now - (renderPreview.t || now)) / 1000); renderPreview.t = now;
-    if (prevChar) { prevChar.play(Math.floor(now / 4000) % 3 === 1 ? 'Walk' : Math.floor(now / 4000) % 3 === 2 ? 'Talk' : 'Idle', 0.4); prevChar.update(dt); }
+    if (prevChar) { { const k = Math.floor(now / 4000) % 5, w = ['Idle', 'Walk', 'Talk', 'BatIdle', 'Wave'][k]; if (prevChar.info && isOnce(prevChar, w)) { if (prevChar.waved !== Math.floor(now / 4000)) { prevChar.waved = Math.floor(now / 4000); prevChar.once(w, 0.3, { then: 'Idle' }); } } else prevChar.play(prevChar.has(w) ? w : 'Idle', 0.4); } prevChar.update(dt); }
     else animatePerson(prevModel, now / 260, 0.5);
   }
   prevR.render(prevScene, prevCam);
@@ -3248,7 +3372,7 @@ function storyDeath() {
   if (storyDead) return true;
   const revive = director.revivalOn();
   if (!revive && !coop()) return false; // alone and before the Mufti: the run ends (the death screen)
-  metro.cancelRide(); leaveVehicles(); giveClose?.(); playerChar?.once('Death'); sfx('die'); document.exitPointerLock?.();
+  metro.cancelRide(); leaveVehicles(); giveClose?.(); benchSit = null; exitAnim = null; playerChar?.once('Death'); sfx('die'); document.exitPointerLock?.();
   game.downed = true; coopNoInput();
   const at = revive ? director.nextAzan(game.t) : 0;
   storyDead = { revive, left: revive ? (at - game.t + 24) % 24 || 24 : Infinity, at };
@@ -3264,7 +3388,7 @@ function storyDeadUpdate(hours) {
   storyDead = null; game.downed = false; netUI.downed(null);
   Object.assign(inv, { food: 0, water: 0, med: 0, scrap: 0, fuel: 0 }); renderInv(); S.hp = 50; S.stam = 100;
   const p = { x: 750 + (Math.random() - 0.5) * 6, z: 1134.2 + (Math.random() - 0.5) * 10 };
-  placePlayer(p.x, 1.2, p.z); pc.teleport(p.x, 1.25, p.z); player.yaw = Math.PI / 2; playerChar?.play('Idle', 0.1);
+  placePlayer(p.x, 1.2, p.z); pc.teleport(p.x, 1.25, p.z); player.yaw = Math.PI / 2; standUp();
   scape.azan?.(game.t < 6 ? 'fajr' : game.t < 15 ? 'dhuhr' : game.t < 17.5 ? 'asr' : game.t < 19 ? 'maghrib' : 'isha');
   cine.blink({ open: true, ms: 2600 }); // the eyes open on the carpet
   say(pick('The azan. You wake on the carpet of the prayer hall, weak but alive.', 'আজান। নামাজের ঘরের কার্পেটে জেগে ওঠেন: দুর্বল, কিন্তু বেঁচে আছেন।'));
@@ -3283,7 +3407,7 @@ function storySeat(n) {
   const used = new Set(g.children.filter(c => c.userData.npcSeat != null).map(c => c.userData.npcSeat)), k = NPC_SEATS.findIndex((_, i) => !used.has(i)); if (k < 0) return false;
   const root = n.g || n.root; if (n.aid != null) { ai.removeAgent(n.aid); n.aid = null; }
   g.add(root); root.userData.npcSeat = k; const o = NPC_SEATS[k]; root.position.set(o[0], o[1], o[2]); root.rotation.set(0, Math.PI / 2, 0);
-  if (root.userData.tag) root.userData.tag.visible = false; n.seated = true; n.ch?.play('Sit', 0.2); return true;
+  if (root.userData.tag) root.userData.tag.visible = false; n.seated = true; acts.gear(n, null); n.ch?.play(RIDER(n.ch), 0.2); return true;
 }
 function storyUnseat(n, at) {
   const root = n.g || n.root; root.userData.npcSeat = null; n.seated = false;
@@ -3305,17 +3429,21 @@ function updateMufti(dt) {
     const n = muftiNpc, mp = metro.stalled.muftiPose();
     if (n.aid != null) { ai.removeAgent(n.aid); n.aid = null; } n.onTrain = true;
     n.x = mp.x; n.y = mp.y; n.z = mp.z; n.g.position.set(mp.x, mp.y, mp.z); n.g.rotation.y = mp.modelYaw;
-    if (n.ch) { n.ch.play('Idle', 0.4); n.ch.update(dt); } return;
+    if (n.ch) { n.ch.play(speaks('mufti') ? 'Talk3' : 'Idle', 0.4); n.ch.update(dt); } return;
   }
   if (muftiNpc?.onTrain && metro.stalled.arrived) { // Motijheel: down to the street, so he can walk to the mosque
     const n = muftiNpc; n.onTrain = false; const m = metro.stations.find(q => /motijheel/i.test(q.nameEn || q.name || ''));
     const p = freeSpot((m ? m.x : 1072.5) + 18, m ? m.z : 1212.5, 0.5) || { x: 1081.5, z: 1212.5 }; n.aid = ai.addAgent('survivor', { x: p.x, y: 0, z: p.z }, { camp: p, home: p }); n.x = p.x; n.y = 0; n.z = p.z; n.g.position.set(p.x, 0, p.z);
   }
   if (muftiNpc && muftiNpc.onLaunch) return; // on the launch (updateLaunchNpcs)
-  const n = muftiNpc; if (!n || n.seated) { if (n && n.seated && (!n.g.parent || !n.g.parent.parent)) storyUnseat(n, player); else if (n && n.ch) { n.ch.play('Sit', 0.3); n.ch.update(dt); } return; }
+  const n = muftiNpc; if (!n || n.seated) { if (n && n.seated && (!n.g.parent || !n.g.parent.parent)) storyUnseat(n, player); else if (n && n.ch) { n.ch.play(RIDER(n.ch), 0.3); n.ch.update(dt); } return; }
   const a = n.aid != null ? ai.agent(n.aid) : null;
   if (a && a.state !== 'wait') { n.x = a.x; n.y = a.y; n.z = a.z; n.g.position.set(a.x, a.y, a.z); n.g.rotation.y = a.yaw; }
-  if (n.ch) { n.ch.play(a && Math.hypot(a.vx, a.vz) > 0.2 ? 'Walk' : 'Idle', 0.4); n.ch.update(dt); }
+  if (n.ch) { // in the prayer hall he prays, and gives the azan while it is heard; elsewhere he listens and talks
+    const v = a ? Math.hypot(a.vx, a.vz) : 0, dp = Math.hypot(n.x - player.x, n.z - player.z), hall = Math.hypot(n.x - 750, n.z - 1134.2) < 26, talking = speaks('mufti');
+    if (hall && v < 0.25 && !talking && n.ch.info && (dp > 4 || scape.azanPlaying)) n.ch.play(scape.azanPlaying ? 'Azan' : 'Pray', 0.6); else acts.survivor(n, dt, { v, dp, talking, night: dayNow < 0.2 });
+    n.ch.update(dt);
+  }
   n.g.userData.tag.visible = Math.hypot(n.x - player.x, n.z - player.z) > 3.5;
 }
 // ---- on the river (WP8): attackers that climb over the launch's rails (no navmesh on a moving deck: they live in the
@@ -3337,18 +3465,18 @@ function updateDeckFoes(dt) {
   const me = Lc.L(player.x, player.z);
   for (let i = deckFoes.length - 1; i >= 0; i--) {
     const f = deckFoes[i];
-    if (f.hp <= 0) { f.fade -= dt; f.g.scale.setScalar(Math.max(0.01, f.fade)); if (f.fade <= 0) { scene.remove(f.g); deckFoes.splice(i, 1); } continue; }
+    if (f.hp <= 0) { f.ch?.update(dt); f.fade -= dt; f.g.scale.setScalar(Math.max(0.01, f.fade)); if (f.fade <= 0) { scene.remove(f.g); deckFoes.splice(i, 1); } continue; }
     const du = me.u - f.u, dv = me.v - f.v, d = Math.hypot(du, dv), sameDeck = onLowerDeck() && Math.abs(player.y - f.y) < 1.6 && !game.downed && !game.dead; // only who is on the lower deck
     if (sameDeck && d > 1.0) { const sp = 2.4 * dt / (d || 1); f.u += du * sp; f.v += dv * sp; }
     f.u = clamp(f.u, -29, 35); f.v = clamp(f.v, 11.3, 22.7);
     const w = Lc.W(f.u, f.v); f.x = w.x; f.z = w.z; f.g.position.set(w.x, f.y, w.z); f.g.rotation.y = Math.atan2(player.x - w.x, player.z - w.z);
-    if (f.ch) { if (f.ch.current() !== 'Attack') f.ch.play('Float', 0.3); f.ch.update(dt); }
+    if (f.ch) { if (!f.ch.busy()) f.ch.play('Float', 0.3); f.ch.update(dt); }
     if (sameDeck && d < 1.3 && (f.hitT -= dt) <= 0) { f.hitT = 1.3; f.ch?.once('Attack'); S.hp -= 8; hurtT = 0.4; sfx('hurt'); }
   }
 }
 function clearDeckFoes() { for (const f of deckFoes) scene.remove(f.g); deckFoes.length = 0; }
-function hitDeckFoes(fx, fz) { // from swing()
-  for (const f of deckFoes) { if (f.hp <= 0) continue; const dx = f.x - player.x, dz = f.z - player.z, d = Math.hypot(dx, dz); if (d < 2.7 && Math.abs(f.y - player.y) < 1.6 && (dx * fx + dz * fz) / (d || 1) > 0.4) { f.hp -= game.bat + (perk('cricketer') ? 1 : 0); sfx('hit'); if (f.hp <= 0) { game.kills++; say(t(NISHI_KIND.chaya.killed)); } } }
+function hitDeckFoes(fx, fz, mult = 1) { // from swing()
+  for (const f of deckFoes) { if (f.hp <= 0) continue; const dx = f.x - player.x, dz = f.z - player.z, d = Math.hypot(dx, dz); if (d < 2.7 && Math.abs(f.y - player.y) < 1.6 && (dx * fx + dz * fz) / (d || 1) > 0.4) { f.hp -= (game.bat + (perk('cricketer') ? 1 : 0)) * mult; sfx('hit'); if (f.hp > 0) struck(f.ch); else { f.ch?.once('Death'); game.kills++; say(t(NISHI_KIND.chaya.killed)); } } }
 }
 let subtitleEl = null;
 function storySubtitle(bn, en) { // the betrayal line (index.html .ui-subtitle): always Bangla, with the English below in English mode
@@ -3391,7 +3519,7 @@ function updateTunnelGuide(dt) {
   if (!waiting) G.s = Math.min(want, G.s + 1.45 * dt);
   const q = tunnel.guideAt(G.s, _gq); ay.x = q.x; ay.z = q.z; ay.g.position.set(q.x, q.y, q.z);
   ay.g.rotation.y = waiting ? Math.atan2(player.x - q.x, player.z - q.z) : q.yaw;
-  if (ay.ch) { ay.ch.play(waiting ? 'Idle' : 'Walk', 0.35); ay.ch.update(dt); }
+  if (ay.ch) { const dp = Math.hypot(player.x - q.x, player.z - q.z); acts.survivor(ay, dt, { v: waiting ? 0 : 1.45, dp, talking: speaks('ayesha'), beckon: dp > 5, works: false }); ay.ch.update(dt); }
   if (G.s > 3) director.tunnelCue?.('enter');
   if (G.s > 14) director.tunnelCue?.('answered');
   if (G.s > tunnel.pathLen * 0.5) director.tunnelCue?.('middle');
@@ -3425,7 +3553,7 @@ function updateLaunchNpcs(dt) {
     const o = n.onLaunch; if (!o) continue;
     if (o.target) { const du = o.target.u - o.u, dv = o.target.v - o.v, d = Math.hypot(du, dv); if (d > 0.3) { o.u += du / d * 1.1 * dt; o.v += dv / d * 1.1 * dt; } }
     const w = Lc.W(o.u, o.v); n.x = w.x; n.z = w.z; n.g.position.set(w.x, 1.8, w.z); n.g.rotation.y = (Lc.a || 0) + Math.PI / 2;
-    if (n.ch) { n.ch.play(o.target ? 'Walk' : 'Idle', 0.4); n.ch.update(dt); }
+    if (n.ch) { acts.survivor(n, dt, { v: o.target ? 1.1 : 0, dp: Math.hypot(n.x - player.x, n.z - player.z), talking: speaks(n.id), works: false }); n.ch.update(dt); }
   }
 }
 const storySnd = {};
@@ -3452,7 +3580,7 @@ const director = createDirector({
   async placeAtFire() { // day 1: everyone wakes around Rahim's fire (a step apart by character)
     const f = { x: npcObjs.rahim.fx, z: npcObjs.rahim.fz }, k = ROLES.indexOf(game.char?.role), a = (k < 0 ? 0 : k) * 1.25;
     const p = freeSpot(f.x + Math.cos(a) * 2.6, f.z + Math.sin(a) * 2.6, 0.5) || f;
-    leaveVehicles(); placePlayer(p.x, 0, p.z); player.yaw = Math.atan2(-(f.x - p.x), -(f.z - p.z)); await prepareArea(p.x, p.z);
+    leaveVehicles(); placePlayer(p.x, 0, p.z); player.yaw = Math.atan2(-(f.x - p.x), -(f.z - p.z)); await prepareArea(p.x, p.z); standUp();
   },
   setRoomClock: (t, day) => net.transport?.room?.setClock?.(net.code, t, day),
   roomRoles: () => roomRoles(), botRoles: () => coop() ? botRoles() : [], mayDrive: kind => mayDrive(kind, myRole(), roomRoles()),
@@ -3470,7 +3598,11 @@ const director = createDirector({
   npc: id => npcObjs[id], nearNpc: r => nearestNpc(r),
   peacockBack: n => !!peacock && Math.hypot(peacock.x - n.x, peacock.z - n.z) < 12, peacockPos: () => peacock,
   petniKills: () => petniKilled,
-  npcFollow(d, P) { const a = ai.agent(d.aid); if (!a) return; d.x = a.x; d.z = a.z; d.y = a.y; if (Math.hypot(a.x - P.x, a.z - P.z) > 3 && (d.fT = (d.fT || 0) - 1) < 0) { d.fT = 20; ai.setGoal(d.aid, P.x + 1.2, P.z + 1.2); } d.root.position.set(a.x, a.y, a.z); d.root.rotation.y = a.yaw; if (d.ch) { d.ch.play(Math.hypot(a.vx, a.vz) > 0.2 ? 'Walk' : 'Idle', 0.3); d.ch.update(0.016); } },
+  npcFollow(d, P) { const a = ai.agent(d.aid); if (!a) return; d.x = a.x; d.z = a.z; d.y = a.y; if (Math.hypot(a.x - P.x, a.z - P.z) > 3 && (d.fT = (d.fT || 0) - 1) < 0) { d.fT = 20; ai.setGoal(d.aid, P.x + 1.2, P.z + 1.2); } d.root.position.set(a.x, a.y, a.z); d.root.rotation.y = a.yaw; if (d.ch) { acts.passer(d, 0.016, { v: Math.hypot(a.vx, a.vz) }); d.ch.update(0.016); } },
+  passer(c, dt, v) { // a passer-by's clips; a vehicle bearing down on them sends them running
+    const D = drive, car = D && Math.abs(D.speed) > 5 && Math.hypot(player.x - c.root.position.x, player.z - c.root.position.z) < 9;
+    if (acts.passer(c, dt, { v, car })) { const x = c.root.position.x - player.x, z = c.root.position.z - player.z, d = Math.hypot(x, z) || 1; ai.hurry(c.aid, 3.4, c.root.position.x + x / d * 16, c.root.position.z + z / d * 16); c.next = 8; c.hurried = true; } else if (c.hurried && c.act.run < 0) { c.hurried = false; ai.hurry(c.aid, 1.15); }
+  },
   choice: storyChoice,
   enterTunnel: () => enterTunnel(),
   // the cellar under Ayesha's bakery: the way into the tunnel (stalls.js buildBakery)
@@ -3489,7 +3621,7 @@ const director = createDirector({
   unseatAll(at) { for (const n of [...Object.values(npcObjs), muftiNpc, ...director.dazedList()].filter(Boolean)) if (n.seated) storyUnseat(n, at); },
   get launch() { return marks.launch && marks.launch.depart ? marks.launch : null; }, // landmarks.js: the launch's voyage API
   launchGate: () => marks.launchGate || GHAT,
-  allAboard() { if (!marks.aboard(player.x, player.y, player.z)) return false; for (const R of remotes.values()) if (R.has && R.s.anim !== 'Death' && !marks.aboard(R.s.x, R.s.y, R.s.z)) return false; return true; },
+  allAboard() { if (!marks.aboard(player.x, player.y, player.z)) return false; for (const R of remotes.values()) if (R.has && !DOWN.has(R.s.anim) && !marks.aboard(R.s.x, R.s.y, R.s.z)) return false; return true; },
   boardNpcs() { const Lc = marks.launch; if (!Lc) return; let k = 0; for (const n of [...Object.values(npcObjs), muftiNpc].filter(Boolean)) { if (n.id === 'rahim' && game.story.flags.rahimLeft) continue; if (n.id !== 'rahim' && n.id !== 'mufti' && n.id !== 'ayesha' && !game.story.flags['mentor' + n.id[0].toUpperCase() + n.id.slice(1)]) continue; if (Math.hypot(n.x - player.x, n.z - player.z) > 120) continue; if (n.aid != null) { ai.removeAgent(n.aid); n.aid = null; } n.seated = false; n.onLaunch = { u: -10 + (k % 5) * 3.2, v: 13 + Math.floor(k / 5) * 2 }; k++; if (n.id === 'rahim') rahimOnLaunch = true; } },
   aboardNames: () => [game.char?.name, ...[...remotes.values()].filter(R => R.has && marks.aboard(R.s.x, R.s.y, R.s.z)).map(R => R.name)].filter(Boolean),
   voice: (who, bn, l) => voPlay(who, bn, l), hasVoice: (who, bn) => !!voEntry(who, bn), stopVoice: voStop, prefetchVoice: voPrefetch, voiceReady: voReady, talkDone: talkDone,
@@ -3504,9 +3636,9 @@ const director = createDirector({
   rahimGone() { const n = npcObjs.rahim; if (n) { n.g.visible = false; n.onLaunch = null; n.gone = true; } rahimOnLaunch = false; },
   subtitle: storySubtitle,
   deckFoes: n => spawnDeckFoes(n), clearDeckFoes,
-  allDown: () => (game.dead || game.downed) && ![...remotes.values()].some(R => R.has && R.s.anim !== 'Death'),
-  anyAlive: () => !(game.dead || game.downed) || [...remotes.values()].some(R => R.has && R.s.anim !== 'Death'),
-  lostNames: () => [...(storyDead && !storyDead.revive ? [game.char?.name] : []), ...[...remotes.values()].filter(R => R.has && R.s.anim === 'Death').map(R => R.name)].filter(Boolean),
+  allDown: () => (game.dead || game.downed) && ![...remotes.values()].some(R => R.has && !DOWN.has(R.s.anim)),
+  anyAlive: () => !(game.dead || game.downed) || [...remotes.values()].some(R => R.has && !DOWN.has(R.s.anim)),
+  lostNames: () => [...(storyDead && !storyDead.revive ? [game.char?.name] : []), ...[...remotes.values()].filter(R => R.has && DOWN.has(R.s.anim)).map(R => R.name)].filter(Boolean),
   ending: storyEnding,
   onStadium() { safeList.push({ x: -1775, z: -3075, r: 45 }); },
   fx: {
@@ -3716,7 +3848,7 @@ async function coopEnterWorld() {
   begin(); if (!resumed) director.arrive();
   if (resumed) say(pick('Welcome back: you are where you left off.', 'আবার স্বাগতম: যেখানে ছিলেন সেখান থেকেই শুরু।'));
   say(tpl(pick('Room {c}: share this code with your friends (pause menu: Copy).', 'রুম {c}: কোডটি বন্ধুদের পাঠান (বিরতি মেনুতে কপি)।'), { c: net.code }));
-  say(pick('Enter: chat · B: push to talk · the room keeps running while you are in a menu.', 'Enter: চ্যাট · B: চেপে কথা বলুন · মেনু খোলা থাকলেও রুম চলতে থাকে।'));
+  say(pick('Enter: chat · hold B: talk · the room keeps running while you are in a menu.', 'Enter: চ্যাট · B: চেপে কথা বলুন · মেনু খোলা থাকলেও রুম চলতে থাকে।'));
   if (!net.isHost && !resumed) say(pick('Find Rahim Chacha with your team: follow the gold light.', 'দলের সাথে রহিম চাচাকে খুঁজুন: সোনালি আলো ধরে এগোন।'));
   coopRoomUI();
 }
@@ -3832,7 +3964,7 @@ function coopEndLocal() {
   for (const id of [...remotes.keys()]) remoteDrop(id);
   for (const r of rNishi.values()) scene.remove(r.g); rNishi.clear(); for (const r of rDogs.values()) scene.remove(r.g); rDogs.clear();
   vchat.closeAll(); coopAITgt = null; botsClear(); for (const v of rBots.values()) scene.remove(v.root); rBots.clear();
-  if (game.downed) { game.downed = false; S.hp = Math.max(S.hp, 30); playerChar?.play('Idle', 0.1); }
+  if (game.downed) { game.downed = false; S.hp = Math.max(S.hp, 30); standUp(); }
   netUI.downed(null); netUI.chip('', false); coopRoomUI();
 }
 // p2p: the host's browser closed the room; host a new one from what this player last saw
@@ -3870,7 +4002,8 @@ function coopError(msg) {
 // ---- input, chat, voice
 function coopKey(e) {
   if (e.code === 'Enter' || e.code === 'NumpadEnter') { e.preventDefault(); keys[e.code] = false; netUI.openChat(); return true; }
-  if (e.code === 'KeyB') { keys.KeyB = false; if (!e.repeat) { if (!vchat.enabled) coopVoiceToggle(); else vchat.setPTT(true); } return true; }
+  if (e.code === 'Talk') { if (!e.repeat) talkOn(); return true; }
+  if (e.code === 'KeyB') { keys.KeyB = false; if (!e.repeat && !bTimer) bTimer = setTimeout(talkOn, 220); return true; }
   return false;
 }
 function coopNoInput() { touch.releaseAll(); for (const k in keys) keys[k] = false; if (GP) { GP.mx = GP.mz = GP.throttle = GP.brake = GP.lookX = GP.lookY = 0; GP.sprint = false; } }
@@ -3916,12 +4049,12 @@ function coopAITarget(P) { // the host's Nishi take turns hunting each player ne
   if (n > coopAITgtT) {
     coopAITgtT = n + 4000;
     const c = game.downed || game.dead ? [] : [null];
-    for (const [id, R] of remotes) if (R.has && R.s.anim !== 'Death' && Math.hypot(R.s.x - player.x, R.s.z - player.z) < 140) c.push(id);
+    for (const [id, R] of remotes) if (R.has && !DOWN.has(R.s.anim) && Math.hypot(R.s.x - player.x, R.s.z - player.z) < 140) c.push(id);
     coopAITgt = c.length ? c[coopAIIdx++ % c.length] : null;
   }
   if (coopAITgt === null) return;
   const R = remotes.get(coopAITgt);
-  if (!R || !R.has || R.s.anim === 'Death') { coopAITgt = null; coopAITgtT = 0; return; }
+  if (!R || !R.has || DOWN.has(R.s.anim)) { coopAITgt = null; coopAITgtT = 0; return; }
   const v = R.s.veh; P.x = R.s.x; P.z = R.s.z; P.y = v ? v.y : R.s.y; P.reach = v && VT[v.t] ? VT[v.t].hw + 1.1 : 1.4;
 }
 function coopAISnapshot() {
@@ -3935,18 +4068,19 @@ function coopHit(m) { // a teammate's bat or bumper on one of our Nishi
   const e = enemyOf(m.nishi); if (!e || e.hp <= 0) return;
   e.hp -= Math.max(0, +m.dmg || 0);
   if (e.hp <= 0) { e.hp = 0; ai.kill(e.aid); e.ch?.once('Death'); nishiSound(e, 'death'); return; }
+  struck(e.ch);
   const R = remotes.get(m.from);
   if (R && R.has) { const dx = e.x - R.s.x, dz = e.z - R.s.z, d = Math.hypot(dx, dz) || 1; ai.nudge(e.aid, dx / d * 2.2, dz / d * 2.2); }
 }
 // ---- the AI: everyone else draws the host's Nishi, hits them (the host applies it) and takes their blows
 function coopEnemies() { return coop() && !net.isHost ? [...rNishi.values()] : enemies; }
-function coopSwing(fx, fz) {
+function coopSwing(fx, fz, mult = 1) {
   const n = performance.now();
   for (const r of rNishi.values()) {
     if (r.hpPred <= 0) continue;
     const dx = r.x - player.x, dz = r.z - player.z, d = Math.hypot(dx, dz);
     if (d < 2.7 && (dx * fx + dz * fz) / (d || 1) > 0.45) {
-      const dmg = game.bat + (perk('cricketer') ? 1 : 0); net.hit(r.id, dmg); sfx('hit'); r.hpPred -= dmg; r.predT = n;
+      const dmg = (game.bat + (perk('cricketer') ? 1 : 0)) * mult; net.hit(r.id, dmg); sfx('hit'); r.hpPred -= dmg; r.predT = n; if (r.hpPred > 0) struck(r.ch);
       if (r.hpPred <= 0) { game.kills++; if (r.v === 'petni') petniKilled++; r.ch?.once('Death'); say(t((NISHI_KIND[r.v] || NISHI_KIND.nishi).killed)); if (Math.random() < (r.v === 'daanob' ? 1 : .5)) { inv.scrap++; renderInv(); } }
     }
   }
@@ -3973,7 +4107,7 @@ function coopRenderNishi(now, dt) {
     r.x = s.x; r.y = s.y; r.z = s.z;
     const dist = Math.hypot(player.x - r.x, player.z - r.z);
     if (NISHI_KIND[r.v].hint && !nishiHinted.has(r.v) && r.v !== 'petni' && dist < 80) { nishiHinted.add(r.v); say(t(NISHI_KIND[r.v].hint)); }
-    if (now - r.predT > 1500 || e.hp < r.hpPred) r.hpPred = e.hp;
+    if (e.hp < r.hpPred && e.hp > 0) struck(r.ch); if (now - r.predT > 1500 || e.hp < r.hpPred) r.hpPred = e.hp;
     if (e.anim !== r.anim) {
       if (e.anim === 'Attack') { r.ch?.once('Attack'); nishiSound(r, 'start'); r.dmgAt = now + (NISHI_TYPES[r.v]?.windup || 0) * 1000 + 60; if (Math.hypot(r.x - player.x, r.z - player.z) < 14) scape.stinger(); }
       else if (e.anim === 'Wail') { if (r.ch?.hasClip('Wail')) r.ch.play('Wail', 0.25); nishiSound(r, 'wail'); if (!nishiHinted.has('petni')) { nishiHinted.add('petni'); say(t(NISHI_KIND.petni.hint)); } }
@@ -4020,7 +4154,7 @@ function remoteAdd(p) {
   const spk = new THREE.Sprite(spkMat); spk.scale.set(0.42, 0.42, 1); spk.position.y = 2.9; spk.renderOrder = 11; spk.visible = false; root.add(spk);
   root.visible = false; scene.add(root);
   const ids = [...net.players.keys()].sort((a, b) => a - b);
-  const R = { id: p.id, name: p.name, root, ch: made.ch, tag: ud.tag, spk, s: {}, has: false, anim: '', veh: null, px: 0, pz: 0, spd: 0, sub: null, bodyOn: true, ph: 0, col: PCOL[Math.max(0, ids.indexOf(p.id)) % PCOL.length] };
+  giveBat(made.ch); const R = { id: p.id, name: p.name, root, ch: made.ch, tag: ud.tag, spk, s: {}, has: false, anim: '', veh: null, px: 0, pz: 0, spd: 0, sub: null, bodyOn: true, ph: 0, col: PCOL[Math.max(0, ids.indexOf(p.id)) % PCOL.length] };
   remotes.set(p.id, R); return R;
 }
 function remoteDrop(id) {
@@ -4094,23 +4228,27 @@ function remoteUpdate(R, now, dt) {
   const sp = Math.hypot(s.x - R.px, s.z - R.pz) / Math.max(dt, 1e-3); R.px = s.x; R.pz = s.z; R.spd += (Math.min(sp, 25) - R.spd) * Math.min(1, dt * 6);
   const anim = s.anim;
   if (R.ch) {
-    if (anim !== R.anim) { if (anim === 'Swing') R.ch.once('Swing'); else if (anim === 'Death') R.ch.once('Death'); R.anim = anim; }
-    const L = R.L || (R.L = { spd: 0, lx: s.x, lz: s.z });
-    if (!R.veh && !seatO && (anim === 'Idle' || anim === 'Run' || anim === 'Walk')) { // on foot: the same directional clips as the local player
-      const lo = locomote(R.ch, L, s.x, s.z, s.yaw, dt, anim === 'Walk' && R.spd < 2.5);
-      if (R.ch.current() !== 'Swing') R.ch.play(lo.clip, 0.2, lo.ts);
-      R.ch.twist = R.ch.current() === 'Swing' ? 0 : clamp(lo.off, -1.1, 1.1); R.root.rotation.y = s.yaw + Math.PI - lo.off;
+    const L = R.L || (R.L = { spd: 0, lx: s.x, lz: s.z }), C = R.ch, one = C.info ? isOnce(C, anim) : anim === 'Swing' || anim === 'Death';
+    if (anim !== R.anim) {
+      if (!C.has(anim) && isOnce({ info: playerChar?.info }, anim)) { /* (a body without the owner's clips) */ }
+      else if (one) { if (L.spd > 0.6 && C.info && !DOWN.has(anim) && anim !== 'JumpStart') C.act(anim); else C.once(anim, 0.1, anim in NEXT ? { then: NEXT[anim] } : {}); }
+      else C.endAct?.(); R.anim = anim;
+    }
+    if (!R.veh && !seatO && (one ? !DOWN.has(anim) && !anim.startsWith('Bench') : ['Idle', 'Run', 'Walk', 'Sneak', 'Fall'].includes(anim))) { // on foot: the same directional clips as the local player
+      const lo = locomote(C, L, s.x, s.z, s.yaw, dt, anim === 'Walk' && R.spd < 2.5, false, anim === 'Sneak');
+      const all = whole(C, L.spd > 0.45); if (!all) { if (anim === 'Fall') C.play('Fall', 0.18); else if (anim === 'Sneak' && lo.clip === 'Idle') C.play('Sneak', 0.2, 0); else C.play(lo.clip, 0.2, lo.ts); }
+      C.twist = all ? 0 : clamp(lo.off, -1.1, 1.1); R.root.rotation.y = s.yaw + Math.PI - lo.off;
     } else {
-      R.ch.twist = 0; L.lx = s.x; L.lz = s.z;
-      if (anim !== 'Swing' && anim !== 'Death' && R.ch.current() !== 'Swing') R.ch.play(anim, 0.2, anim === 'Run' ? clamp(R.spd / 5.2, 0.6, 1.5) : anim === 'Pedal' ? clamp(Math.abs(sv ? sv.speed : 0) / 4, 0.05, 1.6) : 1);
+      C.twist = 0; L.lx = s.x; L.lz = s.z; L.spd = 0;
+      if (!one && !C.busy()) C.play(anim, 0.2, anim === 'Pedal' ? clamp(Math.abs(sv ? sv.speed : 0) / 4, 0.05, 1.6) : 1);
     }
     if (d < 150) {
-      R.ch.update(dt);
+      R.ch.update(dt); if (R.ch.bat) { const armed = R.s.bat !== 0; wearBat(R.ch, armed); R.ch.bat.visible = !R.veh && !seatO && (!armed || batInHand(R.ch)); }
       if (R.veh) { if (R.ch.seatFor !== R.veh.m) { seatIK.attach(R.ch, R.veh.m, sv.t); R.ch.seatFor = R.veh.m; } seatIK.apply(R.ch); } // a teammate at the wheel: hands and feet as the local driver's (seatik.js)
       else if (R.ch.seatFor) { seatIK.detach(R.ch); R.ch.seatFor = null; }
     }
   } else { R.ph += dt * 7; animatePerson(R.root, R.ph, anim === 'Run' || anim === 'Walk' ? 0.8 : 0); }
-  const sub = anim === 'Death' ? pick('down: help!', 'পড়ে গেছে: সাহায্য!') : pick('teammate', 'সঙ্গী');
+  const sub = DOWN.has(anim) ? pick('down: help!', 'পড়ে গেছে: সাহায্য!') : pick('teammate', 'সঙ্গী');
   if (sub !== R.sub) { R.sub = sub; drawLabel(R.tag, R.name, sub); }
   R.tag.visible = d > 2.5;
   R.spk.visible = vchat.speaking(R.id);
@@ -4119,7 +4257,7 @@ function remoteUpdate(R, now, dt) {
 }
 function coopMapPlayers() {
   const out = [];
-  for (const R of remotes.values()) if (R.has) { const s = R.s, v = s.veh; out.push({ x: s.x, z: s.z, name: R.name, color: R.col, down: s.anim === 'Death', dir: v ? { x: Math.cos(v.a), z: -Math.sin(v.a) } : { x: -Math.sin(s.yaw), z: -Math.cos(s.yaw) } }); }
+  for (const R of remotes.values()) if (R.has) { const s = R.s, v = s.veh; out.push({ x: s.x, z: s.z, name: R.name, color: R.col, down: DOWN.has(s.anim), dir: v ? { x: Math.cos(v.a), z: -Math.sin(v.a) } : { x: -Math.sin(s.yaw), z: -Math.cos(s.yaw) } }); }
   return out;
 }
 
@@ -4130,10 +4268,14 @@ function coopDown() {
   game.downed = true; coopDownT = 10; metro.cancelRide();
   if (player.veh && drive) { drive.speed = 0; exitVehicle(); }
   if (ride) leaveRide(false); giveClose();
-  playerChar?.once('Death'); sfx('die');
+  benchSit = null; exitAnim = null; reviveT = 0; playerChar?.once('Death', 0.1, playerChar.has('Downed') ? { then: 'Downed' } : {}); sfx('die');
   say(pick('You are down! A teammate has 10 seconds… you will get back up beside them.', 'আপনি পড়ে গেছেন! ১০ সেকেন্ড পরে কোনো সঙ্গীর পাশে আবার উঠে দাঁড়াবেন।'));
 }
-function coopAlive() { const a = []; for (const R of remotes.values()) if (R.has && R.s.anim !== 'Death') a.push(R); return a; }
+const standUp = () => { if (!playerChar) return; if (!playerChar.has('GetUp') || !playerChar.once('GetUp', 0.05, { speed: 1.35, then: 'Idle' })) playerChar.play('Idle', 0.1); };
+let reviveT = 0; // s a teammate has been kneeling by me (their clip Revive): at 2 s I am up again, where I fell
+const downMate = r => { let m = null, bd = r; for (const R of remotes.values()) if (R.has && !R.s.veh && DOWN.has(R.s.anim)) { const d = Math.hypot(R.s.x - player.x, R.s.z - player.z); if (d < bd && Math.abs(R.s.y - player.y) < 1.5) { bd = d; m = R; } } return m; };
+function coopRevived() { game.downed = false; netUI.downed(null); Object.assign(S, { hp: 50, food: Math.max(S.food, 40), water: Math.max(S.water, 40), stam: 100 }); standUp(); hurtT = 0; reviveT = 0; say(pick('Your teammate helps you up.', 'সঙ্গী আপনাকে টেনে তুললেন।')); }
+function coopAlive() { const a = []; for (const R of remotes.values()) if (R.has && !DOWN.has(R.s.anim)) a.push(R); return a; }
 function coopRespawn(fresh) {
   let at = null;
   if (!fresh) { let bd = Infinity; for (const R of coopAlive()) { const d = Math.hypot(R.s.x - player.x, R.s.z - player.z); if (d < bd) { bd = d; at = { x: R.s.x + 1.4, z: R.s.z + 1.2, y: R.s.veh ? R.s.veh.y || 0 : R.s.y }; } } }
@@ -4142,7 +4284,7 @@ function coopRespawn(fresh) {
   placePlayer(fp.x, groundAt(fp.x, fp.z, at.y), fp.z);
   game.downed = false; game.dead = false; $('dead').style.display = 'none'; netUI.downed(null);
   Object.assign(S, { hp: fresh ? 100 : 50, food: Math.max(S.food, fresh ? 85 : 40), water: Math.max(S.water, fresh ? 80 : 40), stam: 100 });
-  playerChar?.play('Idle', 0.1); hurtT = 0;
+  standUp(); hurtT = 0;
   if (fresh) { game.paused = false; tryLock(); }
   say(fresh ? pick('Back on your feet at Rahim Chacha\'s tea stall.', 'রহিম চাচার চায়ের দোকানে আবার উঠে দাঁড়ালেন।') : pick('Back on your feet. Stay close to your team.', 'আবার উঠে দাঁড়ালেন। দলের কাছাকাছি থাকুন।'));
 }
@@ -4170,7 +4312,7 @@ net.on('joined', p => { if (net.isHost && p && BOT_BIT[p.role] && roomBotMask & 
 const bots = new Map(); // role -> { role, root, ch, aid, x, y, z, yaw, anim, shown, atk, gT, waitT }
 function botModel(role) {
   const made = makePerson(personOpts(presetChar(role)), botName(role), ''); if (made.root.userData.bang) made.root.userData.bang.visible = made.root.userData.ask.visible = false;
-  scene.add(made.root); return made;
+  giveBat(made.ch); scene.add(made.root); return made;
 }
 function botDrop(b) { if (b.aid != null) ai.removeAgent(b.aid); b.aid = null; if (b.root) scene.remove(b.root); }
 function botsClear() { for (const b of bots.values()) botDrop(b); bots.clear(); }
@@ -4203,13 +4345,13 @@ function botsHost(dt) { // the host: bots in and out, following, fighting
     if (foe) {
       if (fd > 1.8) { if (b.gT <= 0) { b.gT = 0.25; ai.setGoal(b.aid, foe.x, foe.z); } }
       else { ai.setGoal(b.aid, null); b.yaw = Math.atan2(foe.x - b.x, foe.z - b.z);
-        if (b.atk <= 0) { b.atk = 1.0; b.ch?.once('Swing'); foe.hp -= 1; if (Math.hypot(b.x - player.x, b.z - player.z) < 25) sfx('hit');
+        if (b.atk <= 0) { b.atk = 1.0; b.n = !b.n; b.ch?.once(b.n && b.ch.has('Swing2') ? 'Swing2' : 'Swing'); foe.hp -= 1; if (Math.hypot(b.x - player.x, b.z - player.z) < 25) sfx('hit');
           if (foe.hp <= 0) { foe.hp = 0; ai.kill(foe.aid); foe.ch?.once('Death'); nishiSound(foe, 'death'); }
-          else { const dx = foe.x - b.x, dz = foe.z - b.z, d = Math.hypot(dx, dz) || 1; ai.nudge(foe.aid, dx / d * 2.2, dz / d * 2.2); } } }
+          else { struck(foe.ch); const dx = foe.x - b.x, dz = foe.z - b.z, d = Math.hypot(dx, dz) || 1; ai.nudge(foe.aid, dx / d * 2.2, dz / d * 2.2); } } }
     } else if (b.gT <= 0) { b.gT = 0.35; // a step behind its player
       if (dl > 4.5) { const k = ROLES.indexOf(r), an = L.yaw + Math.PI + (k - 2) * 0.45; ai.setGoal(b.aid, L.x + Math.sin(an) * 2.4, L.z + Math.cos(an) * 2.4); } else if (dl < 2.8) ai.setGoal(b.aid, null); // (a little slack: no jogging on the spot)
     }
-    b.anim = b.ch && b.ch.current() === 'Swing' ? 'Swing' : a.anim;
+    { const c = b.ch?.current(); b.anim = b.ch?.busy() && (c === 'Swing' || c === 'Swing2') ? c : a.anim === 'Idle' && foe && b.ch?.has('BatIdle') ? 'BatIdle' : a.anim === 'Idle' && speaks(b.role) ? 'Talk' : a.anim; }
   }
 }
 const rBots = new Map(); // a teammate's view of the host's bots: role -> { root, ch }
@@ -4221,10 +4363,10 @@ function botsRender(dt) {
     v.root.visible = !!shown; if (!shown) return;
     v.root.position.set(s.x, s.y, s.z); v.root.rotation.y = s.yaw;
     if (v.root.userData.tag) v.root.userData.tag.visible = Math.hypot(s.x - player.x, s.z - player.z) > 4; // (up close the name would fill the screen)
-    if (v.ch) { if (anim !== 'Swing' && v.ch.current() !== 'Swing') v.ch.play(anim, 0.25); if (Math.hypot(s.x - player.x, s.z - player.z) < 90) v.ch.update(dt); }
+    if (v.ch) { const lo = locomote(v.ch, v.L ||= { spd: 0, lx: s.x, lz: s.z }, s.x, s.z, s.yaw - Math.PI, dt), all = whole(v.ch, v.L.spd > 0.45); if (v.ch.bat) v.ch.bat.visible = batInHand(v.ch); if (anim === 'Sit') v.ch.play('Sit', 0.2); else if (!all) v.ch.play(lo.clip === 'Idle' && anim !== 'Run' && anim !== 'Walk' && !anim.startsWith('Swing') ? anim : lo.clip, 0.25, lo.ts); v.ch.twist = 0; if (Math.hypot(s.x - player.x, s.z - player.z) < 90) v.ch.update(dt); }
   };
   if (net.isHost) { for (const b of bots.values()) show(b.role, b, b.anim, b.shown); return; }
-  for (const [r, e] of net.ai.bots) { const s = e.buf.sample(now); if (!s) continue; seen.add(r); if (e.anim === 'Swing' && rBots.get(r)?.ch?.current() !== 'Swing') rBots.get(r)?.ch?.once('Swing'); show(r, s, e.anim, e.shown); }
+  for (const [r, e] of net.ai.bots) { const s = e.buf.sample(now); if (!s) continue; seen.add(r); { const B = rBots.get(r); if (B?.ch && e.anim !== B.seen && (e.anim === 'Swing' || e.anim === 'Swing2')) B.ch.once(B.ch.has(e.anim) ? e.anim : 'Swing'); if (B) B.seen = e.anim; } show(r, s, e.anim, e.shown); }
   for (const [r, v] of rBots) if (!seen.has(r)) { scene.remove(v.root); rBots.delete(r); }
 }
 function botsFrame(dt) { if (net.isHost) { for (const v of rBots.values()) scene.remove(v.root); rBots.clear(); botsHost(dt); } botsRender(dt); }
@@ -4233,11 +4375,12 @@ function coopFrame(dt) {
   const now = performance.now();
   { // my pose (net.sendPose keeps it to 15 Hz)
     const v = player.veh, P = coopPose;
-    P.anim = game.downed || game.dead ? 'Death' : v ? (PEDAL.has(v.t) ? 'Pedal' : 'Sit') : swingT > 0.15 ? 'Swing' : myMove.moving ? (player.y < 1 && (lakeAt(player.x, player.z, player.y) || weather.flood > 0.3) ? 'Walk' : 'Run') : 'Idle';
-    P.x = player.x; P.y = player.y; P.z = player.z; P.yaw = player.yaw; P.pitch = player.pitch; P.veh = null; P.ride = null;
-    if (ride && !game.downed && !game.dead) { P.anim = 'Sit'; P.ride = ride.id + ':' + ride.seat; }
-    else if (benchSit && !game.downed && !game.dead) { P.anim = 'Sit'; P.yaw = benchSit.face - Math.PI; }
-    else if (seatIn && !game.downed && !game.dead) { P.anim = 'Sit'; P.ride = 'v' + seatIn.v.id + ':' + seatIn.seat; P.yaw = seatIn.v.a - Math.PI / 2; }
+    const now1 = playerChar?.info && !v ? playerChar.doing() : '';
+    P.anim = game.downed || game.dead ? (now1 === 'Downed' ? 'Downed' : 'Death') : SOLO.has(now1) ? now1 : v ? (PEDAL.has(v.t) ? 'Pedal' : 'Sit') : swingT > 0.15 ? 'Swing' : myMove.moving ? (player.y < 1 && (lakeAt(player.x, player.z, player.y) || weather.flood > 0.3) ? 'Walk' : 'Run') : 'Idle';
+    P.x = player.x; P.y = player.y; P.z = player.z; P.yaw = player.yaw; P.pitch = player.pitch; P.veh = null; P.ride = null; P.bat = game.armed ? 1 : 0;
+    if (ride && !game.downed && !game.dead) { P.anim = RIDER(playerChar || {}); P.ride = ride.id + ':' + ride.seat; }
+    else if (benchSit && !game.downed && !game.dead) { if (!SOLO.has(P.anim)) P.anim = 'Sit'; P.yaw = benchSit.face - Math.PI; }
+    else if (seatIn && !game.downed && !game.dead) { P.anim = RIDER(playerChar || {}); P.ride = 'v' + seatIn.v.id + ':' + seatIn.seat; P.yaw = seatIn.v.a - Math.PI / 2; }
     if (v && drive) { const q = drive.pv.pose(); P.veh = { id: v.id, t: v.t, x: q.x, y: q.y, z: q.z, a: q.a, pitch: q.pitch, roll: q.roll, speed: drive.speed, lights: drive.lightsOn }; }
     net.sendPose(P);
   }
@@ -4250,9 +4393,11 @@ function coopFrame(dt) {
   if (!net.isHost) { coopRenderNishi(now, dt); coopRenderDogs(now, dt); }
   botsFrame(dt);
   if (game.downed && !game.dead && !storyDead) { // (a story death waits for the azan instead: storyDeadUpdate)
-    coopDownT -= dt;
+    const by = [...remotes.values()].some(R => R.has && R.s.anim === 'Revive' && Math.hypot(R.s.x - player.x, R.s.z - player.z) < 2.6);
+    reviveT = by ? reviveT + dt : 0; if (!by) coopDownT -= dt;
     const alive = coopAlive();
-    if (!alive.length && coopDownT < 9.4) coopAllDown();
+    if (reviveT > 2) coopRevived();
+    else if (!alive.length && coopDownT < 9.4) coopAllDown();
     else if (coopDownT <= 0) coopRespawn(false);
     else {
       let nm = '', bd = Infinity; for (const R of alive) { const d = Math.hypot(R.s.x - player.x, R.s.z - player.z); if (d < bd) { bd = d; nm = R.name; } }
@@ -4342,7 +4487,7 @@ function updateSeat(dt) {
   if (m) {
     if (m.parent !== seatAnchor) seatAnchor.add(m);
     m.visible = game.tp; m.position.set(o[0], o[1], o[2]); m.rotation.set(0, Math.PI / 2, 0);
-    if (playerChar) { playerChar.play('Sit', 0.25); if (playerChar.bat) playerChar.bat.visible = false; playerChar.update(dt); }
+    if (playerChar) { playerChar.play(RIDER(playerChar), 0.25); if (playerChar.bat) playerChar.bat.visible = false; playerChar.update(dt); }
   }
   if (!game.tp) {
     camera.position.copy(_v.set(o[0] - 0.05, o[1] + 1.12, o[2]).applyMatrix4(seatAnchor.matrixWorld));
@@ -4415,7 +4560,7 @@ function updateRide(dt) {
   if (m) {
     if (m.parent !== g) g.add(m);
     m.visible = game.tp && (ride.t !== 'sedan' || !!MOD.sedan.fromGLB); m.position.set(o[0], o[1], o[2]); m.rotation.set(0, Math.PI / 2, 0);
-    if (playerChar) { playerChar.play('Sit', 0.25); if (playerChar.bat) playerChar.bat.visible = false; playerChar.update(dt); }
+    if (playerChar) { playerChar.play(RIDER(playerChar), 0.25); if (playerChar.bat) playerChar.bat.visible = false; playerChar.update(dt); }
   }
   camState.yaw *= 1 - Math.min(1, 0.3 * dt);
   if (!game.tp) {
@@ -4726,7 +4871,7 @@ let fpsT = 0, tuned = false, slowWins = 0, fastWins = 0, upWait = 0, upPause = 1
 renderer.shadowMap.autoUpdate = false; renderer.shadowMap.needsUpdate = true;
 // grass, weeds, leaves, stones and litter round the player (scatter.js)
 const stallSpots = Object.values(stalls).filter(Boolean).map(s => s.W(0, -0.5));
-scatter = createScatter({ THREE, scene, M, roads: GROUND_ROADS, trees: scatterTrees, inWater, groundAt, time: windTime, wind: windPower, solid: (x, z) => insideBuilding(x, z) || monuments.blocks(x, z, 0.2) || stallSpots.some(p => Math.hypot(p.x - x, p.z - z) < 2.7) });
+scatter = createScatter({ THREE, scene, M, roads: GROUND_ROADS, trees: scatterTrees, inWater, groundAt, time: windTime, wind: windPower, solid: (x, z) => insideBuilding(x, z) || monuments.blocks(x, z, 0.2) || onFootbridge(x, z, 0, 5.5) || stallSpots.some(p => Math.hypot(p.x - x, p.z - z) < 2.7) });
 world.onTileLoaded(() => { scatterStale = true; });
 setQuality(gfx, false);
 // three's own compileAsync never ends if a material is thrown away while it waits (the loading screen then stayed for ever):
@@ -4962,7 +5107,7 @@ for (const b of document.querySelectorAll('.langBtn')) b.onclick = () => { setLa
 refreshLang();
 $('prog').firstChild.style.width = '100%';
 $('go').disabled = false; $('dev').disabled = false;
-window.__game = { roadside, navRoute, NAVG, placePlayer, groundAt, insideBuilding, vo: VO, voPlay, traffic, stalls, addaStage, director, marks, monuments, tunnel, get storyTrain() { return storyTrain; }, head, voices, scape, barks, botsMap: bots, get AC() { return AC; }, mix: { get BUS() { return BUS; }, get engine() { return engine; }, get drive() { return drive; }, pause, VOL, MIX_TRIM, SND_TRIM, SND, mixLevels, sfx, playSnd, tone, noiseBurst, hornStart: () => hornStart(), hornStop: () => hornStop() }, get dayNow() { return dayNow; }, player, S, inv, get game() { return game; }, get gfx() { return gfx; }, setQuality, get resScale() { return resScale; }, camera, renderer, scene, composer, bloom, sun, planTiles: (x, z) => world.update(x, z), world, prepareArea, weather, veh, enemies, dogs, ai, get aiMs() { return aiMs; }, spawnNishi: (variant, x = player.x + 30, z = player.z) => spawnNishi(variant || 'nishi', x, z), loot, npcObjs, setTime: t => { game.t = t; }, recull() { for (const p of fleet.pools) p.stale = true; cullTrees?.(camera, true); fleet.cull(); cullFolk(); }, setRes: k => { resScale = k; applyRes(); }, fxaa, fleet, easeTo, easeSteps, get easeAt() { return easeAt; }, get cityMap() { return cityMap; }, water, MIRROR_Q, scatter, fires, folk, bodies, skyProbe, shimmer, barrels, finish, trails, swing: () => swing(), get roadWet() { return roadWet; }, set roadWet(v) { roadWet = v; }, aoPass, volPass, torch, lightPool, bump, ROAD_BUMP, roads, props, rigProps, metro, moveVehicle(v, x, z, y, a) {
+window.__game = { batToggle, doAct, get muftiNpc() { return muftiNpc; }, S, holdAct: hold, heavySwing, dodge, benchSitDown, benchSeat, benchStand, acts, get benchSit() { return benchSit; }, get exitAnim() { return exitAnim; }, speaker, sneak: on => { sneaking = on; }, npcObjs, get airTea() { return airTea; }, roadside, navRoute, NAVG, placePlayer, groundAt, insideBuilding, vo: VO, voPlay, traffic, stalls, addaStage, director, marks, monuments, tunnel, get storyTrain() { return storyTrain; }, head, voices, scape, barks, botsMap: bots, get AC() { return AC; }, mix: { get BUS() { return BUS; }, get engine() { return engine; }, get drive() { return drive; }, pause, VOL, MIX_TRIM, SND_TRIM, SND, mixLevels, sfx, playSnd, tone, noiseBurst, hornStart: () => hornStart(), hornStop: () => hornStop() }, get dayNow() { return dayNow; }, player, S, inv, get game() { return game; }, get gfx() { return gfx; }, setQuality, get resScale() { return resScale; }, camera, renderer, scene, composer, bloom, sun, planTiles: (x, z) => world.update(x, z), world, prepareArea, weather, veh, enemies, dogs, ai, get aiMs() { return aiMs; }, spawnNishi: (variant, x = player.x + 30, z = player.z) => spawnNishi(variant || 'nishi', x, z), loot, npcObjs, setTime: t => { game.t = t; }, recull() { for (const p of fleet.pools) p.stale = true; cullTrees?.(camera, true); fleet.cull(); cullFolk(); }, setRes: k => { resScale = k; applyRes(); }, fxaa, fleet, easeTo, easeSteps, get easeAt() { return easeAt; }, get cityMap() { return cityMap; }, water, MIRROR_Q, scatter, fires, folk, bodies, skyProbe, shimmer, barrels, finish, trails, swing: () => swing(), get roadWet() { return roadWet; }, set roadWet(v) { roadWet = v; }, aoPass, volPass, torch, lightPool, bump, ROAD_BUMP, roads, props, rigProps, metro, moveVehicle(v, x, z, y, a) {
   if (v.driven && drive && drive.v === v) { Object.assign(v, { x, z, y: y || 0, a }); drive.pv.teleport(x, y || 0, z, a); drive.dry = { x, y: y || 0, z, a }; player.x = x; player.z = z; player.y = y || 0; return; }
   gDel(vehGrid, v.id, v.x, v.z); Object.assign(v, { x, z, y, a, pitch: 0, roll: 0 }); gAdd(vehGrid, v.id, x, z);
   if (physParked.has(v.id)) phys.addParked(v.id, v.t, x, y || 0, z, a); // addParked replaces the old body

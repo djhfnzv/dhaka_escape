@@ -1855,7 +1855,7 @@ function* build({ THREE, scene, M, createCanvas = () => document.createElement('
         strip(n, 1, -hw, -hw, -FB_T, 0.05, 2, 0, RIGHT, C.steel, BI.solid, STEEL, 2, 3);
         // banners over the road
         for (let s = s0 + 1.5; s + 4 <= s1 - 1; s += 5.5) {
-          const p0 = Object.assign({}, sample(R, s)), p1 = sample(R, s + 4); if (Math.min(p0.h, p1.h) < 4) continue;
+          const p0 = Object.assign({}, sample(R, s)), p1 = sample(R, s + 4); if (Math.min(p0.h, p1.h) < 4 || Math.hypot(p1.x - p0.x, p1.z - p0.z) < 3.97) continue; /* (round a bend it would cut across the deck) */
           const cell = [C.bannerA, C.bannerB, C.bannerC][(rnd() * 3) | 0];
           for (const sg of [1, -1]) {
             const o = (hw + 0.05) * sg, l0x = p0.uz, l0z = -p0.ux, l1x = p1.uz, l1z = -p1.ux, y0 = 0.25, y1 = 1.45;

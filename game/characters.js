@@ -6,9 +6,11 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { retargetClips } from './retarget.js';
 import { dressPerson, lookFromOld, isPart } from './people.js';
+import { loadClips } from './clips.js';
+import { handProp } from './handprops.js';
 
 let THREE = null, assets = null;
-const ONE_SHOT = new Set(['Swing', 'Death', 'Attack']);
+const ONE_SHOT = new Set(['Swing', 'Death', 'Attack', 'Hit']); // (the owner's people: from their clips' own notes)
 const HITCHED = new Set(['Run', 'Sprint', 'Jog', 'RunBack']); // clips that hitch a lungi up to the knee
 
 export async function loadCharacterAssets(three, base = 'assets/characters/') {
@@ -21,8 +23,10 @@ export async function loadCharacterAssets(three, base = 'assets/characters/') {
   const pplP = Promise.all(Object.entries(PEOPLE).map(([k, P]) => loader.loadAsync(base + P.file).then(g => [k, g]).catch(e => { console.warn(P.file + ' unavailable, using the dressed rig', e); return [k, null]; })));
   // the owner's ghosts (each optional: a missing one falls back to the shrouded Nishi models)
   const ghP = Promise.all(Object.entries(GHOSTS).map(([k, f]) => loader.loadAsync(base + 'ghosts/' + f).then(g => [k, g]).catch(e => { console.warn(f + ' unavailable', e); return [k, null]; })));
-  const [m, f, nishi, dog, nv, ppl, gh] = await Promise.all([...['human_m.glb', 'human_f.glb', 'nishi.glb'].map(n => loader.loadAsync(base + n)), dogP, nvP, pplP, ghP]);
-  assets = { m, f, nishi, dog, nv: Object.fromEntries(NISHI_VARIANTS.map((v, i) => [v, nv[i]])), people: Object.fromEntries(ppl.filter(x => x[1])), ghosts: Object.fromEntries(gh.filter(x => x[1])), rt: {} };
+  // the owner's clips for each of them, 66 a person (clips.js; without them: the game rig's clips, retargeted), and the ghosts' Hit and Death
+  const clP = Promise.all([...Object.keys(PEOPLE), ...Object.values(GHOSTS).map(f => f.replace('.glb', ''))].map(k => loadClips(THREE, `${base}anims/${k}.clips`).then(c => [k, c]).catch(e => { console.warn(k + '.clips unavailable', e); return [k, null]; })));
+  const [m, f, nishi, dog, nv, ppl, gh, cl] = await Promise.all([...['human_m.glb', 'human_f.glb', 'nishi.glb'].map(n => loader.loadAsync(base + n)), dogP, nvP, pplP, ghP, clP]);
+  assets = { clips: Object.fromEntries(cl.filter(x => x[1])), m, f, nishi, dog, nv: Object.fromEntries(NISHI_VARIANTS.map((v, i) => [v, nv[i]])), people: Object.fromEntries(ppl.filter(x => x[1])), ghosts: Object.fromEntries(gh.filter(x => x[1])), rt: {} };
   return assets;
 }
 export const charactersReady = () => !!assets;
@@ -30,8 +34,8 @@ export const hasPerson = kind => !!assets?.people?.[kind];
 
 // ---------------------------------------------------------------------------------------------- the owner's people
 // Made by the project owner (2026-12-26): the player character and three of the cast, each with its own textures and a
-// Mixamo-named skeleton with five clips of its own (Idle Walk Run Sneak Wave). The game's other clips (Sit, Pedal,
-// EnterCar, StirTea, Swing, Death, ...) are retargeted onto it from the game rig (retarget.js). The player is seen up
+// Mixamo-named skeleton. Their 66 clips each (2026-12-30, assets/characters/anims) were made by the owner for these
+// bodies; should a file be missing, the game rig's clips are retargeted onto the person (retarget.js). The player is seen up
 // close, so it uses the full model; the cast use the _low ones. look.model picks one: makeCharacter({ model: 'rahim' }).
 export const PEOPLE = {
   player: { file: 'player.glb', rig: 'm' }, rahim: { file: 'rahim_low.glb', rig: 'm' },
@@ -43,6 +47,11 @@ const OWN_CLIPS = ['Idle', 'Sneak', 'Wave']; // the model's own clips kept over 
 function personClips(kind) {
   if (assets.rt[kind]) return assets.rt[kind];
   const g = assets.people[kind], src = PEOPLE[kind].rig === 'f' ? assets.f : assets.m;
+  const N = assets.clips?.[kind];
+  if (N) { // (no clips to retarget: only how things sit in the hand)
+    const speeds = {}; for (const [k, i] of Object.entries(N.info)) if (i.speed) speeds[k] = i.speed;
+    return (assets.rt[kind] = { clips: N.clips, info: N.info, sockets: N.sockets, fix: retargetClips(THREE, src.scene, [], g.scene).fix, speeds });
+  }
   const t0 = performance.now(), R = retargetClips(THREE, src.scene, src.animations, g.scene, undefined, { skip: OWN_CLIPS });
   const own = g.animations.filter(c => OWN_CLIPS.includes(c.name));
   const speeds = {}; for (const [k, v] of Object.entries(src.scene.userData?.clips || {})) if (Array.isArray(v.speed)) speeds[k] = v.speed.map(x => x * R.ratio);
@@ -53,6 +62,7 @@ function makePersonModel(kind) {
   const g = assets.people[kind], P = personClips(kind), root = SkeletonUtils.clone(g.scene), mats = new Map();
   let hand = null, spine = null, chest = null;
   root.traverse(o => {
+    if (o.isBone) o.userData.rest = o.quaternion.clone(); // (before any clip: the open hand, for seatik.js)
     if (o.isBone && o.name === 'mixamorigRightHand') hand = o;
     if (o.isBone && o.name === 'mixamorigSpine') spine = o;
     if (o.isBone && o.name === 'mixamorigSpine2') chest = o;
@@ -65,7 +75,7 @@ function makePersonModel(kind) {
   // a socket in the right hand that holds things as the game rig's Hand.R does (the cricket bat)
   let handR = null;
   if (hand) { handR = new THREE.Object3D(); handR.name = 'HandRSocket'; handR.quaternion.copy(P.fix('mixamorigRightHand')); hand.add(handR); }
-  return wrapAnimated(root, P.clips, { handR, mats, spine, chest, speeds: P.speeds, person: kind });
+  return wrapAnimated(root, P.clips, { handR, mats, spine, chest, speeds: P.speeds, person: kind, info: P.info, sockets: P.sockets });
 }
 // a townsperson (people.js): look.custom is one of its looks (randomLook), else the older look is turned into one
 // (lookFromOld, the same person on every client). ch.look is the look worn; ch.setLook(change) changes it later.
@@ -438,6 +448,7 @@ function makeGhost(variant, rnd) {
   for (const [, m] of mats) if (shadow) { m.transparent = true; m.opacity = 0.62; m.depthWrite = false; }
   const clips = [...src.animations];
   for (const [alias, name] of Object.entries(GHOST_ALIAS)) { const c = src.animations.find(a => a.name === name); if (c && !clips.some(a => a.name === alias)) { const k = c.clone(); k.name = alias; clips.push(k); } }
+  for (const c of assets.clips?.[GHOSTS[variant].replace('.glb', '')]?.clips || []) if (!clips.some(a => a.name === c.name)) clips.push(c); // Hit and Death
   const size = 0.95 + rnd() * 0.1;
   model.scale.setScalar(size);
   const root = new THREE.Group(); root.add(model);
@@ -500,46 +511,78 @@ export function makeDog(coatHex, patchHex) {
   return wrapAnimated(root, assets.dog.animations, { mats });
 }
 
+// The clip player. A clip fades in while whatever was playing fades out, from the weights they have at that moment (so a
+// fade can be broken off without a jump); a one-shot clip (Swing, PickUp, ...) goes back to the looping clip it broke into.
+//   play(name, fade, speed)            a looping clip
+//   once(name, fade, { speed, then })  a one-shot; then: the clip that follows (null: hold the last pose). false: no such clip
+//   act(name, { speed, fade })         the same with the upper body only, over whatever the legs do (walking and drinking);
+//                                      a looping clip goes on until endAct(). It also takes over a once() of that name
+//   current() the clip of the whole body · acting() the upper body's · doing() what one would say the person does
+//   busy()    a one-shot has the whole body and is not over
+const UPPER = /Spine|Neck|Head|Shoulder|Arm|Hand|Chest/;
 function wrapAnimated(root, clips, extra) {
-  const mixer = new THREE.AnimationMixer(root), actions = {};
-  for (const c of clips) {
-    const a = mixer.clipAction(c);
-    if (ONE_SHOT.has(c.name)) { a.setLoop(THREE.LoopOnce, 1); a.clampWhenFinished = true; }
-    actions[c.name] = a;
+  const mixer = new THREE.AnimationMixer(root), actions = {}, info = extra.info, live = new Map(), uppers = {};
+  const isOnce = n => info?.[n] ? !info[n].loop : ONE_SHOT.has(n);
+  for (const c of clips) Object.defineProperty(actions, c.name, { enumerable: true, configurable: true, get() { // (made when first used: a person has 66 clips and plays a few)
+    const a = mixer.clipAction(c); if (isOnce(c.name)) { a.setLoop(THREE.LoopOnce, 1); a.clampWhenFinished = true; }
+    Object.defineProperty(actions, c.name, { enumerable: true, value: a }); return a;
+  } });
+  const has = n => n in actions, nameOf = a => a && a.getClip().name;
+  let current = null, base = null, k = 1, fadeT = 0, over = false, then, layer = null, shown = null, held = [];
+  function go(a, fade, speed) { // a takes over within `fade` seconds
+    let e = live.get(a); a.timeScale = speed;
+    for (const x of live.values()) x.w0 = x.w;
+    if (!e) { a.reset().play(); live.set(a, e = { w: 0, w0: 0 }); } else if (a.loop === THREE.LoopOnce) a.reset().play();
+    current = a; over = false; fadeT = fade; k = fade > 0 && live.size > 1 ? 0 : 1; weigh();
   }
-  let current = null, base = null;
+  function weigh() {
+    for (const [a, x] of live) { x.w = a === current ? x.w0 + (1 - x.w0) * k : x.w0 * (1 - k); if (k >= 1 && a !== current) { a.stop(); live.delete(a); } else a.setEffectiveWeight(x.w); }
+  }
+  // the layer's weight against the 1 of the clips below it: the mixer shares each bone out by weight
+  const lay = () => { const s = Math.min(0.985, layer.k * layer.k * (3 - 2 * layer.k)); layer.a.setEffectiveWeight(s / (1 - s)); };
+  function dropLayer() { if (layer) { layer.a.stop(); layer = null; } }
+  mixer.addEventListener('finished', e => {
+    if (layer && e.action === layer.a) layer.out = true;
+    if (e.action !== current) return; over = true;
+    if (then !== null) { const n = then || base || 'Idle'; api.play(n, 0.22, n === base ? api.baseSpeed : 1); }
+  });
+  function props(name) { // what the clip holds (the bat is hung in the hand by main.js)
+    if (name === shown) return; shown = name; for (const o of held) o.parent?.remove(o); held.length = 0;
+    const H = info?.[name]?.hold; if (!H || !extra.sockets) return;
+    for (const s of ['L', 'R']) { if (!H[s] || H[s] === 'bat') continue; const b = root.getObjectByName('mixamorig' + (s === 'L' ? 'Left' : 'Right') + 'Hand'), S = extra.sockets[s]; if (!b) continue; const o = handProp(THREE, H[s]); o.position.fromArray(S.p); o.quaternion.fromArray(S.q); b.add(o); held.push(o); }
+  }
   const api = root.person = { // (root.person: from the model back to its driver, for the feet, main.js cullFolk)
-    root, mixer, actions, ...extra,
-    // play a looping clip, cross-fading from the current one
+    root, mixer, actions, ...extra, baseSpeed: 1, has,
     play(name, fade = 0.25, speed = 1) {
-      const a = actions[name]; if (!a) return;
-      a.timeScale = speed;
-      if (current === a) return;
-      a.reset().setEffectiveWeight(1).fadeIn(fade).play();
-      if (current) current.fadeOut(fade);
-      current = a; if (!ONE_SHOT.has(name)) base = name;
+      const a = has(name) && actions[name]; if (!a) return;
+      if (!isOnce(name)) { base = name; api.baseSpeed = speed; }
+      if (current === a) { a.timeScale = speed; return; }
+      then = undefined; go(a, current ? fade : 0, speed);
       // running in a lungi: it is hitched up to the knee (LungiShort), as people do to run; down again otherwise
       if (extra.lungi && extra.lungiShort && extra.lungi.visible !== extra.lungiShort.visible) {
         const up = HITCHED.has(name); extra.lungi.visible = !up; extra.lungiShort.visible = up;
         if (extra.legs) extra.legs.body.geometry = up ? extra.legs.full : extra.legs.slim;
       }
     },
-    // play a one-shot clip, then return to the last looping clip
-    once(name, fade = 0.08) {
-      const a = actions[name]; if (!a) return;
-      a.reset().setEffectiveWeight(1).fadeIn(fade).play();
-      if (current && current !== a) current.fadeOut(fade);
-      current = a;
-      if (name !== 'Death') {
-        const back = base || 'Idle';
-        const onDone = e => { if (e.action === a) { mixer.removeEventListener('finished', onDone); current = null; api.play(back, 0.15); } };
-        mixer.addEventListener('finished', onDone);
-      }
+    once(name, fade = 0.1, o = {}) {
+      const a = has(name) && actions[name]; if (!a) return false;
+      dropLayer(); then = o.then !== undefined ? o.then : name === 'Death' ? null : undefined; go(a, current ? fade : 0, o.speed || 1); return true;
     },
-    current: () => current && current.getClip().name,
+    act(name, { speed = 1, fade = 0.14 } = {}) {
+      if (!has(name)) return false;
+      let u = uppers[name]; if (!u) { const c = actions[name].getClip(); u = uppers[name] = mixer.clipAction(new THREE.AnimationClip(name + '|upper', c.duration, c.tracks.filter(t => UPPER.test(t.name)))); if (isOnce(name)) { u.setLoop(THREE.LoopOnce, 1); u.clampWhenFinished = true; } }
+      if (layer?.name === name && !layer.out && !isOnce(name)) return true;
+      const whole = nameOf(current) === name && !over ? current : null; if (layer && layer.a !== u) dropLayer(); // (the whole body is at it: the arms go on from there, the legs are free)
+      u.reset().play(); u.timeScale = speed; layer = { a: u, name, k: whole ? 1 : layer ? layer.k : 0, fade, out: false }; if (whole) { u.time = whole.time; u.timeScale = whole.timeScale; } lay(); return true;
+    },
+    endAct(fade = 0.25) { if (layer) { layer.out = true; layer.fade = fade; } },
+    current: () => nameOf(current), acting: () => layer && !layer.out ? layer.name : null, busy: () => !!current && !over && isOnce(nameOf(current)),
+    doing: () => (layer && !layer.out ? layer.name : nameOf(current)), over: () => over, time: () => (layer ? layer.a : current)?.time || 0,
     twist: 0, // radians: the upper body turns back by this much over Spine and Chest (legs face the movement, the chest the view)
     update(dt) {
-      mixer.update(dt);
+      if (k < 1) { k = Math.min(1, k + dt / fadeT); weigh(); }
+      if (layer) { layer.k = Math.min(1, Math.max(0, layer.k + (layer.out ? -dt : dt) / layer.fade)); if (layer.out && !layer.k) dropLayer(); else lay(); }
+      mixer.update(dt); if (info) props(api.doing());
       if (api.twist) for (const b of [api.spine, api.chest]) { // only on top of a pose the mixer just wrote (never piling up)
         if (!b || (b.userData.tw && b.quaternion.equals(b.userData.tw))) continue;
         b.rotateY(api.twist * 0.45); (b.userData.tw ||= b.quaternion.clone()).copy(b.quaternion);

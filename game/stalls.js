@@ -34,7 +34,7 @@ function kit(THREE, skin = null) { // skin(colour): a textured material for that
     const b = new THREE.Group(); b.position.set(x, 0, z); b.rotation.y = a; g.add(b);
     box(b, -len / 2, 0.42, -0.18, len / 2, 0.47, 0.18, wood);
     for (const sx of [-1, 1]) for (const sz of [-1, 1]) box(b, sx * (len / 2 - 0.08) - 0.03, 0, sz * 0.13 - 0.03, sx * (len / 2 - 0.08) + 0.03, 0.42, sz * 0.13 + 0.03, woodDark);
-    return { x, z, a, len };
+    return { x, z, a, len, y: 0, g: b }; // (y: main.js stands it on the ground it is over)
   };
   return { mat, box, cyl, sign, bench };
 }
@@ -117,7 +117,7 @@ export function buildTeaStall(THREE, o = {}) {
   solid(-1.5, 0, 1.37, 0.3, 0.47, 1.73); solid(-2.63, 0, -1.1, -2.27, 0.47, 0.5);
   const flames = [{ x: 0.85, y: 1.128, z: -0.4, h: 0.20, w: 0.17, coal: 0.15, smoke: 2, embers: 2 }, { x: 0.85, y: 0.915, z: -0.15, h: 0.10, w: 0.065, coal: 0, smoke: 0, embers: 1 }]; // round the kettle, and in the mouth
   return { group: g, boxes, kettle, steam, stove, fire, mouth, benches, flames,
-    post: { x: 0.85, z: -1.05, yaw: 0, anim: 'StirTea' },           // Rahim: behind the table, beside the stove, facing the road
+    post: { x: 0.85, y: 0.08, z: -1.05, yaw: 0, anim: 'StirTea' },           // Rahim: behind the table, beside the stove, facing the road
     stoveTop: new THREE.Vector3(0.85, 1.124, -0.4), radioSpot: new THREE.Vector3(-0.2, 0.884, -0.45),
     firePos: { x: 2.6, z: 1.0 } };                                     // the night fire barrel, beside the stall
 }
@@ -164,6 +164,6 @@ export function buildBakery(THREE, o = {}) {
   cyl(g, CX1 - 0.12, 0.95, CZ0 - 0.13, 0.05, 0.05, 0.12, 0x2a2a2a, 8); // a ring handle
   const flames = [{ x: -1.3, y: 0.968, z: -1.9, h: 0.26, w: 0.22, coal: 0.29, smoke: 2, embers: 4 }]; // the tandoor's mouth
   return { group: g, boxes, benches, glow, flames, cellar: { x: (CX0 + CX1) / 2, z: (CZ0 + CZ1) / 2 }, cellarStand: { x: -0.55, z: -0.85 },
-    post: { x: 0.0, z: -1.25, yaw: Math.PI, anim: 'Knead' }, // Ayesha: kneeling at the dough board (facing it, her back to the street)
+    post: { x: 0.0, y: 0.1, z: -1.25, yaw: Math.PI, anim: 'Knead' }, // Ayesha: kneeling at the dough board (facing it, her back to the street)
     firePos: { x: 2.9, z: 1.2 } };
 }

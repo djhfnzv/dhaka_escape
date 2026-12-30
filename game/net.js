@@ -65,7 +65,10 @@ export function createLimiter(rate = MSG_RATE * 0.85, burst = 20, now = () => Da
 }
 
 export const STORY_ROLES = ['asif', 'saadad', 'shihab', 'mueen', 'nowshad']; // netroom.js ROLES
-export const ANIMS = ['Idle', 'Walk', 'Run', 'Swing', 'Pedal', 'Sit', 'Death', 'Talk'];
+export const ANIMS = ['Idle', 'Walk', 'Run', 'Swing', 'Pedal', 'Sit', 'Death', 'Talk',
+  // the owner's clips (2026-12-30; acts.js SOLO): what a teammate is seen doing
+  'Swing2', 'BatHeavy', 'HitReact', 'Eat', 'Drink', 'Bandage', 'Interact', 'Beckon', 'Wave', 'WipeSweat', 'LookAround', 'Downed', 'JumpStart', 'Fall', 'Land', 'LandHard', 'Dodge', 'GetUp', 'Revive', 'PickUp', 'Search',
+  'BatIdle', 'Tired', 'Stretch', 'Sneak', 'Listen', 'Talk2', 'Talk3', 'BenchSitDown', 'BenchSit', 'BenchTea', 'BenchTalk', 'BenchStandUp', 'PassengerSit'];
 export const RIDE_RE = /^v?\d{1,10}:[0-9]$/; // 'v<vehicle id>:seat': sitting in a parked vehicle; // a passenger's seat in a teammate's vehicle: 'driverId:seat'
 export const GIVE_ITEMS = ['food', 'water', 'med', 'fuel', 'scrap'], GIVE_MAX = 50;
 const LOWER = ['lungi', 'pants', 'salwar', 'saree'], HATS = ['none', 'tupi', 'gamchha', 'cap', 'hijab', 'orna'];
@@ -156,7 +159,7 @@ export const msg = {
   host: () => ({ t: 'host' }),
   join: code => ({ t: 'join', code: normCode(code) }),
   leave: () => ({ t: 'leave' }),
-  pose: p => ({ t: 'pose', x: r2(p.x), y: r2(p.y), z: r2(p.z), yaw: r3(p.yaw), pitch: r2(p.pitch), anim: ANIMS.includes(p.anim) ? p.anim : 'Idle',
+  pose: p => ({ t: 'pose', x: r2(p.x), y: r2(p.y), z: r2(p.z), yaw: r3(p.yaw), pitch: r2(p.pitch), anim: ANIMS.includes(p.anim) ? p.anim : 'Idle', ...(p.bat === 0 ? { bat: 0 } : {}),
     veh: p.veh ? { id: p.veh.id | 0, t: String(p.veh.t), x: r2(p.veh.x), y: r2(p.veh.y), z: r2(p.veh.z), a: r3(p.veh.a), pitch: r3(p.veh.pitch), roll: r3(p.veh.roll), speed: r2(p.veh.speed), lights: !!p.veh.lights } : null,
     ride: typeof p.ride === 'string' && RIDE_RE.test(p.ride) ? p.ride : null, // passenger seat 'driverId:seat'
     ts: Math.round(p.ts || 0) }),
@@ -574,7 +577,7 @@ export function createNet({ now = () => (globalThis.performance ? performance.no
       case 'pose': {
         if (m.id === net.id) break;
         const p = net.players.get(m.id) || addPlayer({ id: m.id, name: '?' }); if (!p) break;
-        const s = { x: +m.x || 0, y: +m.y || 0, z: +m.z || 0, yaw: +m.yaw || 0, pitch: +m.pitch || 0, anim: ANIMS.includes(m.anim) ? m.anim : 'Idle', veh: m.veh && typeof m.veh === 'object' ? m.veh : null, ride: typeof m.ride === 'string' && RIDE_RE.test(m.ride) ? m.ride : null };
+        const s = { x: +m.x || 0, y: +m.y || 0, z: +m.z || 0, yaw: +m.yaw || 0, pitch: +m.pitch || 0, anim: ANIMS.includes(m.anim) ? m.anim : 'Idle', bat: m.bat === 0 ? 0 : 1, veh: m.veh && typeof m.veh === 'object' ? m.veh : null, ride: typeof m.ride === 'string' && RIDE_RE.test(m.ride) ? m.ride : null };
         p.buf.push(s, t, Number.isFinite(m.ts) && m.ts > 0 ? m.ts : undefined); p.raw = s; p.lastT = t;
         break;
       }

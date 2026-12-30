@@ -40,11 +40,11 @@ body.cine-lb :is(#mates,#coords){opacity:0}
 `;
 const KEYS = [
   ['W A S D', 'Walk · arrow keys to look', 'হাঁটুন · অ্যারো কি দিয়ে দেখুন'], ['Shift / Space', 'Run / jump', 'দৌড় / লাফ'],
-  ['Click', 'Swing the bat', 'ব্যাট চালান'], ['E', 'Talk, search, use, have tea', 'কথা, খোঁজা, ব্যবহার, চা'],
+  ['Click', 'Swing the bat · hold: overhead smash', 'ব্যাট চালান · চেপে ধরে: জোরে মারুন'], ['B', 'Take out or put away the bat', 'ব্যাট বের করুন বা রাখুন'], ['S S / X', 'Step back / crouch', 'পেছনে সরুন / নিচু হয়ে হাঁটুন'], ['E', 'Talk, search, use, have tea', 'কথা, খোঁজা, ব্যবহার, চা'],
   ['F', 'Get in or out of a vehicle', 'গাড়িতে ওঠা-নামা'], ['1 2 3', 'Eat, drink, medkit', 'খাওয়া, পানি, মেডকিট'],
   ['M', 'City map (★ = your task)', 'শহরের ম্যাপ (★ = আপনার কাজ)'], ['T / H', 'Torch or headlights / horn', 'টর্চ বা হেডলাইট / হর্ন'],
   ['C / V', 'Fire barrel / upgrade the bat', 'আগুনের ড্রাম / ব্যাট আপগ্রেড'], ['Tab', 'First / third person', 'ফার্স্ট / থার্ড পারসন'],
-  ['Enter / B', 'Co-op chat / talk', 'কো-অপ চ্যাট / কথা'], ['Esc', 'Pause', 'বিরতি'],
+  ['Enter / hold B', 'Co-op chat / talk', 'কো-অপ চ্যাট / কথা (B চেপে)'], ['Esc', 'Pause', 'বিরতি'],
 ];
 const TOUCH = [
   ['◐', 'Left thumb: walk (in a vehicle: drive)', 'বাঁ আঙুল: হাঁটুন (গাড়িতে: চালান)'], ['↔', 'Right thumb: look around', 'ডান আঙুল: চারদিকে দেখুন'],

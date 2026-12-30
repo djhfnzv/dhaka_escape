@@ -66,7 +66,8 @@ const BTN = [
   ['hb', '⛔', 'Brake', 'হ্যান্ডব্রেক', 'w-veh', 'right:20px;bottom:20px', 'hold', 'Space', 'big'],
   ['horn', '📯', 'Horn', 'হর্ন', 'w-veh', 'right:30px;bottom:112px', 'hold', 'KeyH'],
   ['menu', '☰', 'Menu', 'মেনু', 'w-foot w-veh w-ride', 'right:10px;top:136px', 'tap', 'menu', 'sm'],
-  ['talk', '🎙', 'Talk', 'কথা', 'w-foot w-veh w-ride w-coop', 'right:58px;top:136px', 'hold', 'KeyB', 'sm'],
+  ['talk', '🎙', 'Talk', 'কথা', 'w-foot w-veh w-ride w-coop', 'right:58px;top:136px', 'hold', 'Talk', 'sm'],
+  ['bat', '🏏', 'Bat', 'ব্যাট', 'w-foot', 'menu', 'tap', 'KeyB'],
   ['map', '🗺', 'Map', 'ম্যাপ', 'w-foot w-veh w-ride', 'menu', 'tap', 'KeyM'],
   ['cam', '🎥', 'View', 'ক্যামেরা', 'w-foot w-veh w-ride', 'menu', 'tap', 'Tab'],
   ['lights', '💡', 'Light', 'আলো', 'w-foot w-veh', 'menu', 'tap', 'KeyT'],
@@ -134,7 +135,7 @@ export function createTouch({ onLook = () => {}, onSwing = () => {}, onPause = (
       const B = btns.get(el.dataset.id); el.classList.add('dn'); fingers.set(e.pointerId, { kind: 'btn', id: el.dataset.id });
       if (B.kind === 'hold') hold(B.act, true);
       else if (B.kind === 'toggle') { state.sprint = !state.sprint; el.classList.toggle('on', state.sprint); }
-      else if (B.act === 'swing') onSwing(); else if (B.act === 'pause') onPause(); else if (B.act === 'full') goFull(); else tap(B.act);
+      else if (B.act === 'swing') { state.swingHeld = true; onSwing(); } /* (held: the overhead blow) */ else if (B.act === 'pause') onPause(); else if (B.act === 'full') goFull(); else tap(B.act);
       return;
     }
     if (e.clientX < innerWidth * 0.42 && ![...fingers.values()].some(f => f.kind === 'joy')) {
@@ -151,12 +152,12 @@ export function createTouch({ onLook = () => {}, onSwing = () => {}, onPause = (
   const up = e => {
     const f = fingers.get(e.pointerId); if (!f) return; fingers.delete(e.pointerId);
     if (f.kind === 'joy') { joy.style.display = 'none'; hint.style.display = ''; setJoy(0, 0); } // letting go stops (and ends a run)
-    else if (f.kind === 'btn') { const B = btns.get(f.id); B.b.classList.remove('dn'); if (B.kind === 'hold') hold(B.act, false); }
+    else if (f.kind === 'btn') { const B = btns.get(f.id); B.b.classList.remove('dn'); if (B.kind === 'hold') hold(B.act, false); if (B.act === 'swing') state.swingHeld = false; }
   };
   root.addEventListener('pointerup', up); root.addEventListener('pointercancel', up); root.addEventListener('lostpointercapture', up);
   root.addEventListener('contextmenu', e => e.preventDefault());
 
-  function releaseAll() {
+  function releaseAll() { state.swingHeld = false;
     for (const c of [...held]) hold(c, false);
     for (const [id, f] of fingers) if (f.kind === 'btn') btns.get(f.id).b.classList.remove('dn');
     fingers.clear(); joy.style.display = 'none'; hint.style.display = ''; menuOpen(false);

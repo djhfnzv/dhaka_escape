@@ -35,7 +35,7 @@ export function createGamepad({ onConnect, onDisconnect } = {}) {
 
   const send = (code, down) => dispatchEvent(new KeyboardEvent(down ? 'keydown' : 'keyup', { code }));
   function hold(code, on) { if (on && !held.has(code)) { held.add(code); send(code, true); } else if (!on && held.has(code)) { held.delete(code); send(code, false); } }
-  function releaseAll() { for (const c of [...held]) hold(c, false); Object.assign(state, { mx: 0, mz: 0, lookX: 0, lookY: 0, throttle: 0, brake: 0, sprint: false }); }
+  function releaseAll() { for (const c of [...held]) hold(c, false); Object.assign(state, { mx: 0, mz: 0, lookX: 0, lookY: 0, throttle: 0, brake: 0, sprint: false, swingHeld: false }); }
 
   function pad() {
     const list = navigator.getGamepads ? navigator.getGamepads() : [];
@@ -95,7 +95,7 @@ export function createGamepad({ onConnect, onDisconnect } = {}) {
     if (!ctx.inVehicle) {
       const rt = val(STD.RT) > 0.5;
       if (down(STD.RB) || (rt && !rtWas)) ctx.swing();
-      rtWas = rt;
+      rtWas = rt; state.swingHeld = rt || b(STD.RB); // (held: the overhead blow)
     }
     prev = g.buttons.map((x, i) => b(i));
   }

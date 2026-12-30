@@ -179,3 +179,9 @@ in the voice-over notes rebuild manifest.json), or replace them with recorded ac
 
 The customisable man and woman (outfits, hair, beards, hijab, tupi, colours; game/people.js, from the owner's customize.js)
 were made by the project owner for this game (2026-12-26, models/man*.glb, woman*.glb); no downloaded assets.
+
+## People's and ghosts' animations (characters/anims/*.clips)
+
+Made by the project owner for these characters (2026-12-30), packed by `tools/pack_anims.mjs`. The walks, runs, side steps
+and Talk2 are cut from the CMU Graphics Lab Motion Capture Database (mocap.cs.cmu.edu; created with funding from NSF
+EIA-0196217), free to use, commercial products included. Everything else was animated by hand for them.
