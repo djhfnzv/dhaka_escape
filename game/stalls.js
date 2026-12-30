@@ -5,10 +5,11 @@
 
 const wood = 0x7a5432, woodDark = 0x553a22, bamboo = 0xb59a5a, tin = 0x8c9196, rust = 0x8a5a3c, clay = 0x9a5236, alu = 0xc9ced3;
 
-function kit(THREE) {
+import { bevelBox } from './hardsurface.js';
+function kit(THREE, skin = null) { // skin(colour): a textured material for that part, or null (main.js)
   const mats = new Map();
-  const mat = (color, o = {}) => { const k = color + JSON.stringify(o); if (!mats.has(k)) mats.set(k, new THREE.MeshLambertMaterial({ color, ...o })); return mats.get(k); };
-  const box = (g, x0, y0, z0, x1, y1, z1, color, o) => { const m = new THREE.Mesh(new THREE.BoxGeometry(x1 - x0, y1 - y0, z1 - z0), mat(color, o)); m.position.set((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2); g.add(m); return m; };
+  const mat = (color, o = {}) => { const k = color + JSON.stringify(o); if (!mats.has(k)) mats.set(k, (!o.transparent && skin && skin(color)) || new THREE.MeshLambertMaterial({ color, ...o })); return mats.get(k); };
+  const box = (g, x0, y0, z0, x1, y1, z1, color, o) => { const m = new THREE.Mesh(bevelBox(THREE, x1 - x0, y1 - y0, z1 - z0, undefined, mat(color, o).userData.upright ? -0.8 : 0.8), mat(color, o)); m.position.set((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2); g.add(m); return m; };
   const cyl = (g, x, y, z, r0, r1, h, color, seg = 12, o) => { const m = new THREE.Mesh(new THREE.CylinderGeometry(r0, r1, h, seg), mat(color, o)); m.position.set(x, y + h / 2, z); g.add(m); return m; };
   // a painted sign: Bangla on a board (the page's Baloo Da 2 font when it has loaded, else the system's)
   const sign = (g, text, w, h, x, y, z, bg = '#f2c14e', fg = '#3a1d0c') => {
@@ -52,7 +53,7 @@ export function makeKettle(THREE, shine = false) {
 // a small battery radio (Saadad's gift)
 export function makeRadio(THREE) {
   const r = new THREE.Group();
-  const b = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.14, 0.07), new THREE.MeshLambertMaterial({ color: 0x2c3e50 })); b.position.y = 0.07; r.add(b);
+  const b = new THREE.Mesh(bevelBox(THREE, 0.24, 0.14, 0.07, 0.012), new THREE.MeshLambertMaterial({ color: 0x2c3e50 })); b.position.y = 0.07; r.add(b);
   const grill = new THREE.Mesh(new THREE.CircleGeometry(0.045, 14), new THREE.MeshLambertMaterial({ color: 0x95a5a6 })); grill.position.set(-0.05, 0.07, 0.036); r.add(grill);
   const dial = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.035, 0.005), new THREE.MeshBasicMaterial({ color: 0xf6c453 })); dial.position.set(0.065, 0.09, 0.036); r.add(dial);
   const ant = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.004, 0.32, 5), new THREE.MeshLambertMaterial({ color: 0xbfc5ca })); ant.position.set(0.1, 0.3, 0); ant.rotation.z = -0.35; r.add(ant);
@@ -88,7 +89,7 @@ export function makeSteam(THREE) {
 
 // ---- Rahim Chacha's tea stall: a tin-roofed booth, a table with the clay stove and the kettle, jars, two benches
 export function buildTeaStall(THREE, o = {}) {
-  const { box, cyl, sign, bench } = kit(THREE), g = new THREE.Group(), boxes = [];
+  const { box, cyl, sign, bench } = kit(THREE, o.skin), g = new THREE.Group(), boxes = [];
   const solid = (x0, y0, z0, x1, y1, z1) => boxes.push({ cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, cz: (z0 + z1) / 2, hx: (x1 - x0) / 2, hy: (y1 - y0) / 2, hz: (z1 - z0) / 2 });
   box(g, -1.7, 0, -2.3, 1.7, 0.08, 0.3, 0x8d8a83); // the slab
   box(g, -1.6, 0.08, -2.3, 1.6, 2.4, -2.2, 0x6f7a6c); solid(-1.6, 0, -2.3, 1.6, 2.4, -2.2); // back wall (painted tin)
@@ -108,21 +109,22 @@ export function buildTeaStall(THREE, o = {}) {
   for (let i = 0; i < 3; i++) cyl(g, -1.05 + i * 0.28, 0.884, -0.55, 0.08, 0.08, 0.22, 0xd9c9a0, 10, { transparent: true, opacity: 0.85 }); // biscuit jars
   for (let i = 0; i < 5; i++) cyl(g, -0.95 + i * 0.16, 0.884, -0.2, 0.03, 0.025, 0.08, 0xf5f5f0, 8); // glass cups
   const stove = cyl(g, 0.85, 0.884, -0.4, 0.2, 0.24, 0.24, clay, 14); // the clay stove
-  const fire = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.15, 0.02, 12), new THREE.MeshBasicMaterial({ color: 0xff7a1a })); fire.position.set(0.85, 1.135, -0.4); g.add(fire);
-  const mouth = new THREE.Mesh(new THREE.PlaneGeometry(0.16, 0.1), new THREE.MeshBasicMaterial({ color: 0xff8a2a })); mouth.position.set(0.85, 0.97, -0.155); g.add(mouth); // the glowing mouth
+  const fire = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.15, 0.02, 12), new THREE.MeshLambertMaterial({ color: 0x15100d })); fire.position.set(0.85, 1.115, -0.4); g.add(fire); // the coal bed (its glow and flames: fire.js, from `flames`)
+  const mouth = new THREE.Mesh(new THREE.PlaneGeometry(0.16, 0.1), new THREE.MeshBasicMaterial({ color: 0x3a0d04 })); mouth.position.set(0.85, 0.955, -0.165); mouth.rotation.x = -0.16; g.add(mouth); // the dark mouth, a small flame in it
   const kettle = makeKettle(THREE); kettle.position.set(0.85, 1.124, -0.4); kettle.rotation.y = -Math.PI / 2; g.add(kettle); // the old kettle on the stove
   const steam = makeSteam(THREE); steam.group.position.set(0.85, 1.3, -0.22); g.add(steam.group); // at the spout (the kettle faces the road)
   const benches = [bench(g, -0.6, 1.55, 0, 1.8), bench(g, -2.45, -0.3, Math.PI / 2, 1.6)]; // in front, and at the side
   solid(-1.5, 0, 1.37, 0.3, 0.47, 1.73); solid(-2.63, 0, -1.1, -2.27, 0.47, 0.5);
-  return { group: g, boxes, kettle, steam, stove, fire, mouth, benches,
+  const flames = [{ x: 0.85, y: 1.128, z: -0.4, h: 0.20, w: 0.17, coal: 0.15, smoke: 2, embers: 2 }, { x: 0.85, y: 0.915, z: -0.15, h: 0.10, w: 0.065, coal: 0, smoke: 0, embers: 1 }]; // round the kettle, and in the mouth
+  return { group: g, boxes, kettle, steam, stove, fire, mouth, benches, flames,
     post: { x: 0.85, z: -1.05, yaw: 0, anim: 'StirTea' },           // Rahim: behind the table, beside the stove, facing the road
     stoveTop: new THREE.Vector3(0.85, 1.124, -0.4), radioSpot: new THREE.Vector3(-0.2, 0.884, -0.45),
     firePos: { x: 2.6, z: 1.0 } };                                     // the night fire barrel, beside the stall
 }
 
 // ---- Ayesha's bakery in Old Dhaka: a brick shop with an awning, a tandoor, a counter stacked with bakarkhani
-export function buildBakery(THREE) {
-  const { box, cyl, sign, bench } = kit(THREE), g = new THREE.Group(), boxes = [];
+export function buildBakery(THREE, o = {}) {
+  const { box, cyl, sign, bench } = kit(THREE, o.skin), g = new THREE.Group(), boxes = [];
   const solid = (x0, y0, z0, x1, y1, z1) => boxes.push({ cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, cz: (z0 + z1) / 2, hx: (x1 - x0) / 2, hy: (y1 - y0) / 2, hz: (z1 - z0) / 2 });
   const brick = 0x9c4a2e;
   box(g, -2.2, 0, -3.0, 2.2, 0.1, 0.4, 0x8a8178);
@@ -133,7 +135,7 @@ export function buildBakery(THREE) {
   sign(g, 'আয়েশার বেকারি · বাকরখানি', 3.6, 0.5, 0, 2.95, -0.22, '#fff4dc', '#7a2e12');
   // the tandoor: a clay drum with a glowing mouth on top, on the left inside
   cyl(g, -1.3, 0.1, -1.9, 0.48, 0.55, 0.85, clay, 16); solid(-1.8, 0, -2.4, -0.8, 0.95, -1.4);
-  const glow = new THREE.Mesh(new THREE.CircleGeometry(0.3, 16), new THREE.MeshBasicMaterial({ color: 0xff6a1a })); glow.rotation.x = -Math.PI / 2; glow.position.set(-1.3, 0.96, -1.9); g.add(glow);
+  const glow = new THREE.Mesh(new THREE.CircleGeometry(0.3, 16), new THREE.MeshLambertMaterial({ color: 0x15100d })); glow.rotation.x = -Math.PI / 2; glow.position.set(-1.3, 0.96, -1.9); g.add(glow);
   // the counter on the right of the front (the doorway beside it shows Ayesha at her board), bakarkhani on trays, a scale
   box(g, 0.55, 0.1, -0.85, 1.95, 0.95, -0.35, 0x8a6a48); solid(0.55, 0, -0.85, 1.95, 0.95, -0.35);
   box(g, 0.55, 0.95, -0.9, 1.95, 0.99, -0.3, 0xd8c8a8);
@@ -160,7 +162,8 @@ export function buildBakery(THREE) {
   box(g, CX0, 0.12, CZ0 - 0.16, CX1, 0.95, CZ0 - 0.1, woodDark); // the open leaf, upright against the tandoor
   for (const y of [0.3, 0.75]) box(g, CX0 + 0.02, y, CZ0 - 0.17, CX1 - 0.02, y + 0.05, CZ0 - 0.165, 0x2a2a2a); // its iron straps
   cyl(g, CX1 - 0.12, 0.95, CZ0 - 0.13, 0.05, 0.05, 0.12, 0x2a2a2a, 8); // a ring handle
-  return { group: g, boxes, benches, glow, cellar: { x: (CX0 + CX1) / 2, z: (CZ0 + CZ1) / 2 }, cellarStand: { x: -0.55, z: -0.85 },
+  const flames = [{ x: -1.3, y: 0.968, z: -1.9, h: 0.26, w: 0.22, coal: 0.29, smoke: 2, embers: 4 }]; // the tandoor's mouth
+  return { group: g, boxes, benches, glow, flames, cellar: { x: (CX0 + CX1) / 2, z: (CZ0 + CZ1) / 2 }, cellarStand: { x: -0.55, z: -0.85 },
     post: { x: 0.0, z: -1.25, yaw: Math.PI, anim: 'Knead' }, // Ayesha: kneeling at the dough board (facing it, her back to the street)
     firePos: { x: 2.9, z: 1.2 } };
 }

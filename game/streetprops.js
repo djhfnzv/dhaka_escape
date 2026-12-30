@@ -6,6 +6,8 @@
 // Definitions for the whole map live in typed arrays plus CSR spatial grids. Only props near the player
 // are drawn, through InstancedMesh pools (one per prop part) refilled every ~0.3 s.
 import { lang, pick, digits } from './i18n.js';
+import { bevelBox } from './hardsurface.js';
+let THREE_ = null; // set by createStreetProps, for the bevelled boxes
 
 const TAU = Math.PI * 2;
 
@@ -483,7 +485,12 @@ const BOXF = [[0, 2, 6, 4], [1, 3, 7, 5], [0, 1, 5, 4], [2, 3, 7, 6], [0, 1, 3, 
 function box(g, cx, y0, cz, sx, sy, sz, col, tsx = 1, tsz = 1) { // y0 = bottom; tsx/tsz taper the top
   const P = [];
   for (let k = 0; k < 8; k++) { const top = k >> 1 & 1; P.push([cx + ((k & 1) - 0.5) * sx * (top ? tsx : 1), y0 + top * sy, cz + ((k >> 2 & 1) - 0.5) * sz * (top ? tsz : 1)]); }
-  const ox = cx, oy = y0 + sy / 2, oz = cz;
+  const ox = cx, oy = y0 + sy / 2, oz = cz, m = Math.min(sx, sy, sz);
+  if (m >= 0.09) { // bevelled edges on what is thick enough to show them (hardsurface.js bevelBox, with a taper)
+    const b = Math.min(0.03, m * 0.16), B = bevelBox(THREE_, sx, sy, sz, b), p = B.attributes.position, n = B.attributes.normal;
+    for (const i of B.index.array) { const y = p.getY(i) + sy / 2, t = y / sy; g.p.push(cx + p.getX(i) * (1 + (tsx - 1) * t), y0 + y, cz + p.getZ(i) * (1 + (tsz - 1) * t)); g.n.push(n.getX(i), n.getY(i), n.getZ(i)); g.c.push(col[0], col[1], col[2]); }
+    return;
+  }
   for (const f of BOXF) { const a = P[f[0]], b = P[f[1]], c = P[f[2]], d = P[f[3]]; tri(g, ...a, ...b, ...c, col, ox, oy, oz); tri(g, ...a, ...c, ...d, col, ox, oy, oz); }
 }
 function cyl(g, bx, by, bz, r0, r1, h, seg, col, axis = 'y', colFn = null) { // base centre, extends +h along axis
@@ -701,6 +708,7 @@ function drawBoard(g, X, Y, W, H, lines, nm) {
 
 // ================================================================ runtime: pools, animation, collision, interaction
 export function createStreetProps({ THREE, scene, M, insideBuilding, heightAt = () => 0, createCanvas = () => document.createElement('canvas') }) {
+  THREE_ = THREE;
   const D = buildStreetPropData(M, insideBuilding), P = D.P;
 
   // ---- textures: one static atlas (signs, ads, banners, decals) and one slot atlas for direction boards
@@ -780,7 +788,7 @@ export function createStreetProps({ THREE, scene, M, insideBuilding, heightAt = 
     const im = new THREE.InstancedMesh(geo, mat, cap);
     im.count = 0; im.frustumCulled = false; im.castShadow = shadow; im.receiveShadow = true; im.name = 'streetprops:' + name;
     if (color) im.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3), 3);
-    scene.add(im); pools.push(im); return im;
+    im.userData.noMirror = true; scene.add(im); pools.push(im); return im; // (too small to mirror in the water)
   }
   const pSig = pool('signal', toGeo(geoSignal()), matV, CAP.signal, true);
   const pLamp = [0, 1, 2].map(r => pool('lamp' + r, toGeo(geoLamp(r)), lampMat, CAP.signal, false, true));

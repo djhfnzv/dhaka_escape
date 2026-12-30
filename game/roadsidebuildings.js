@@ -15,7 +15,7 @@ const NEAR = 140, CAP = { near: 2600, far: 9000 };
 // wall paint (the "Paint" material): Dhaka's pastels, plus a few plain whites and greys
 const PAINTS = [0xe9d8a6, 0xa8d5c8, 0xf2c9a0, 0xc9d9a7, 0xf0b8a8, 0xbfd3e6, 0xf3e3c3, 0xd8c3e0, 0xeeeeea, 0xd7d2c6, 0xf6d47a, 0x9fc9c1];
 
-export async function createRoadsideBuildings({ THREE, scene, world, url = 'assets/buildings/', shadows = true }) {
+export async function createRoadsideBuildings({ THREE, scene, world, url = 'assets/buildings/', shadows = true, bump = null, pbr = null }) {
   const gl = new GLTFLoader();
   const [gN, gF] = await Promise.all([gl.loadAsync(url + 'buildings.glb'), gl.loadAsync(url + 'buildings_far.glb')]);
   const names = gN.scene.children.map(c => c.name); // the order is the model index (as roadside_buildings.mjs numbers them)
@@ -29,6 +29,8 @@ export async function createRoadsideBuildings({ THREE, scene, world, url = 'asse
     if (m.name === 'Paint') m.color.setHex(0xffffff); // the instance colour paints it
     m.vertexColors = true;
     if (m.name === 'Facade') { m.emissive.setHex(0x000000); facade.push(m); }
+    if (pbr && lvl === 'near') { pbr.auto(m); if (m.name === 'Facade') { m.onBeforeCompile = sh => { sh.fragmentShader = sh.fragmentShader.replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(0.10, 0.75, smoothstep(0.03, 0.30, max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b))));'); }; m.customProgramCacheKey = () => 'facadeGloss'; } } // dark panes are glass
+    if (bump && lvl === 'near') bump(m); // brick courses, plaster, slats (normals.js); too fine to see on the far models
     mats.set(key, m); return m;
   };
   // one geometry form for every part (a batch needs the same attributes in the same layout): indexed, float position,

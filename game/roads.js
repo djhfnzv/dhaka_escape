@@ -284,6 +284,7 @@ const FRAG = `#ifdef USE_MAP
   if (lY > mg) gY *= mg / lY;
   vec4 sampledDiffuseColor = textureGrad(map, aUv, gX, gY);
   if (sampledDiffuseColor.a < 0.5) discard;
+  if (roadK > 0.0 && (cid < 8.5 || cid > 10.5 && cid < 11.5 || cid > 18.5)) roadS = (textureGrad(roadN, aUv, gX, gY).xy * 2.0 - 1.0) * roadK * (cid < 2.5 || cid > 10.5 && cid < 11.5 ? 0.4 : 1.0); // relief of asphalt, paving, kerbs, boards
   diffuseColor *= sampledDiffuseColor;
   // large patches over world x/z on the asphalt and paving cells (not signs, posters or paint): resurfaced darker
   // stretches, dusty lighter ones, so a long road is not one repeated tile
@@ -294,22 +295,50 @@ const FRAG = `#ifdef USE_MAP
     float n = mix(mix(h00, h10, f0.x), mix(h01, h11, f0.x), f0.y);
     diffuseColor.rgb *= mix(0.82, 1.14, n);
   }
+  // the photographed surface over it (pbr.js packs: slope, roughness, brightness), laid out over the ground in metres
+  bool tar = cid < 2.5 || cid > 10.5 && cid < 11.5; vec2 wp = vRW.xz + vRW.y, wx = dFdx(wp), wy = dFdy(wp);
+  if (tar) { vec4 q = textureGrad(roadA, wp / 3.0, wx / 3.0, wy / 3.0); diffuseColor.rgb *= mix(1.0, q.a * 2.0, 0.75); roadR = q.b; if (roadK > 0.0) roadS += (q.xy * 2.0 - 1.0) * 0.8; }
+  else if (cid < 8.5) { vec4 q = textureGrad(roadC, wp / 2.2, wx / 2.2, wy / 2.2); diffuseColor.rgb *= mix(1.0, q.a * 2.0, 0.5); roadR = mix(0.7, q.b, 0.7); if (roadK > 0.0) roadS += (q.xy * 2.0 - 1.0) * 0.4; }
+  else roadR = cid < 10.5 || cid > 18.5 && cid < 19.5 ? 0.45 : 0.75; // metal; paint, boards, posters
+  if (roadW > 0.01) { // rain: a dark shining film, and standing water in the hollows
+    vec2 q = vRW.xz * 0.42, i0 = floor(q), f0 = fract(q); f0 = f0 * f0 * (3.0 - 2.0 * f0);
+    float k = mix(mix(rh(i0), rh(i0 + vec2(1, 0)), f0.x), mix(rh(i0 + vec2(0, 1)), rh(i0 + vec2(1, 1)), f0.x), f0.y) * 0.8 + roadR * 0.25;
+    float pool = (tar ? 1.0 : 0.75) * smoothstep(1.24 - 0.55 * roadW, 1.29 - 0.55 * roadW, k + 0.15) * step(cid, 11.5); 
+    diffuseColor.rgb *= mix(1.0, 0.48, roadW) * mix(1.0, 0.55, pool); roadR = mix(roadR, 0.5, roadW * 0.6); roadS *= 1.0 - 0.95 * pool; roadP = max(pool, 0.22 * roadW * step(cid, 11.5));
+  }
 }
 #endif`;
+// the relief (ROAD_BUMP, set by main.js from the atlas: normals.js) tips the normal along the texture's own axes
+const FRAG_N = `#include <normal_fragment_maps>
+if (roadS != vec2(0.0)) {
+  vec3 q0 = dFdx(-vViewPosition), q1 = dFdy(-vViewPosition); vec2 s0 = dFdx(vMapUv), s1 = dFdy(vMapUv);
+  vec3 p1 = cross(q1, normal), p0 = cross(normal, q0), T = p1 * s0.x + p0 * s1.x, B = p1 * s0.y + p0 * s1.y; float dt = max(dot(T, T), dot(B, B));
+  if (dt > 0.0) normal = normalize(normal + (T * roadS.x + B * roadS.y) * inversesqrt(dt) * faceDirection);
+}`;
+// puddles mirror the sky (main.js SKY_GLSL) and, where water.js draws its mirror picture, the street itself
+const POOL = `if (roadP > 0.01) {
+  vec3 V = normalize(cameraPosition - vRW), R = normalize(vec3(-V.x + roadS.x * 0.12, V.y + 0.01, -V.z + roadS.y * 0.12)); float F = 0.03 + 0.80 * pow(1.0 - clamp(V.y, 0.0, 1.0), 3.6);
+  vec3 seen = min(skyColor(R, true), vec3(1.4));
+  if (mirOn > 0.0) { vec4 q = mirM * vec4(vRW + R * 30.0, 1.0), m = texture2D(mirT, clamp(q.xy / q.w, 0.002, 0.998)); seen = mix(seen, m.rgb / max(m.a, 0.001), m.a); }
+  outgoingLight = mix(outgoingLight, seen * 0.9, F * roadP);
+}`;
 function makeMaterials(THREE, canvas) {
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace; tex.flipY = false; tex.anisotropy = 16; // (clamped to the GPU's maximum)
   const patch = sh => {
+    sh.uniforms.roadN = ROAD_BUMP.map; sh.uniforms.roadK = ROAD_BUMP.k; sh.uniforms.roadA = ROAD_BUMP.tar; sh.uniforms.roadC = ROAD_BUMP.stone; sh.uniforms.roadW = ROAD_BUMP.wet;
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', '#include <common>\nattribute vec2 aSurf;\nvarying float vCell;\nvarying vec3 vRW;')
       .replace('#include <project_vertex>', '#include <project_vertex>\nvCell = aSurf.x;\nvRW = (modelMatrix * vec4(transformed, 1.0)).xyz;\ngl_Position = projectionMatrix * vec4(mvPosition.xyz * (1.0 - aSurf.y * 0.0002), 1.0);');
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying float vCell;\nvarying vec3 vRW;')
-      .replace('#include <map_fragment>', FRAG);
+      .replace('#include <common>', '#include <common>\nvarying float vCell;\nvarying vec3 vRW;\nuniform sampler2D roadN; uniform float roadK, roadW; uniform sampler2D roadA, roadC; vec2 roadS = vec2(0.0); float roadR = 0.8, roadP = 0.0; ' + (ROAD_BUMP.sky ? ROAD_BUMP.sky.glsl + '\nuniform sampler2D mirT; uniform mat4 mirM; uniform float mirOn;' : '') + ' float rh(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }')
+      .replace('#include <map_fragment>', FRAG).replace('#include <normal_fragment_maps>', FRAG_N).replace('#include <roughnessmap_fragment>', 'float roughnessFactor = roadR;')
+      .replace('#include <opaque_fragment>', ROAD_BUMP.sky ? POOL + '\n#include <opaque_fragment>' : '#include <opaque_fragment>');
+    if (ROAD_BUMP.sky) Object.assign(sh.uniforms, ROAD_BUMP.sky.uniforms);
   };
   const mk = off => {
-    const m = new THREE.MeshLambertMaterial(Object.assign({ vertexColors: true, map: tex }, off ? { polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 } : {}));
-    m.onBeforeCompile = patch; m.customProgramCacheKey = () => 'dhakaRoadsAtlas4'; ROAD_MATS.push(m); return m;
+    const m = new (THREE.MeshStandardMaterial || THREE.MeshLambertMaterial)(Object.assign({ vertexColors: true, map: tex }, off ? { polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 } : {}));
+    m.onBeforeCompile = patch; m.customProgramCacheKey = () => 'dhakaRoadsAtlas7'; ROAD_MATS.push(m); return m;
   };
   return { flat: mk(true), solid: mk(false), atlas: tex };
 }
@@ -714,6 +743,7 @@ function* resolveClashes(L, log) { // a generator, so createRoadsAsync can breat
 // ================================================================== build
 // every road-surface material, so the game can darken them when the roads are wet
 export const ROAD_MATS = [];
+export const ROAD_BUMP = { map: { value: null }, k: { value: 0 }, tar: { value: null }, stone: { value: null }, wet: { value: 0 }, sky: null }; // sky: { glsl, uniforms } set by main.js before the roads are made // the atlas's normal map and its strength (0: flat)
 export function createRoads(opts) { const it = build(opts); let r = it.next(); while (!r.done) r = it.next(); return r.value; }
 export async function createRoadsAsync(opts) {
   const it = build(opts), now = () => (globalThis.performance ? performance.now() : Date.now());

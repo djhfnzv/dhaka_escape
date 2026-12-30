@@ -26,6 +26,11 @@ Each set was made from the 1K `diff`, `nor_gl` and `arm` JPGs and resized or re-
 | Game asset | Source page | Author | Licence |
 |---|---|---|---|
 | sky/kloofendal_misty_morning_puresky_2k.hdr | https://polyhaven.com/a/kloofendal_misty_morning_puresky | Greg Zaal | CC0 |
+| sky/sky_day.webp | https://polyhaven.com/a/kloofendal_48d_partly_cloudy_puresky | Greg Zaal, Jarod Guest | CC0 |
+| sky/sky_dusk.webp | https://polyhaven.com/a/belfast_sunset_puresky | Dimitrios Savva, Greg Zaal, Jarod Guest | CC0 |
+| sky/sky_night.webp | https://polyhaven.com/a/qwantani_night_puresky | Greg Zaal, Jarod Guest | CC0 |
+
+The three sky_*.webp pictures are the visible sky, made from the 4k .hdr files by tools/sky_hdri.mjs (the night one keeps only its stars).
 
 ## Models: Kenney (https://kenney.nl, author Kenney / Kenney Vleugels)
 

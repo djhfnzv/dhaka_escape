@@ -32,7 +32,7 @@ export function clearAirportBridges(M) {
   return n;
 }
 
-export async function createMonuments({ THREE, scene, loader, base = 'assets/monuments/', createCanvas = () => document.createElement('canvas') }) {
+export async function createMonuments({ THREE, scene, loader, base = 'assets/monuments/', water = null, bump = null, pbr = null, createCanvas = () => document.createElement('canvas') }) { // water: water.js material for the basins
   let list = [];
   try { list = await (await fetch(base + 'monuments.json')).json(); } catch (e) { console.warn('monuments: no data', e); }
   for (const m of list) { m.c = Math.cos(m.a); m.s = Math.sin(m.a); m.full = m.lod = null; m.state = 0; m.near = false; }
@@ -58,11 +58,11 @@ export async function createMonuments({ THREE, scene, loader, base = 'assets/mon
       o.castShadow = near && n !== 'Water' && n !== 'Jets' && n !== 'Flame' && n !== 'HallGlass' && !flat(n); o.receiveShadow = n !== 'Jets';
       if (n === 'Jets') { o.material = jetMat; o.visible = powered; o.renderOrder = 2; jets.push(o); }
       if (n === 'HallGlass') { o.material.depthWrite = false; o.renderOrder = 1; }
-      if (n === 'Water') { o.material.depthWrite = false; o.renderOrder = 1; }
+      if (n === 'Water') { o.renderOrder = 1; if (water) { o.material = water; return; } o.material.depthWrite = false; }
       if (flat(n)) { o.material.polygonOffset = true; o.material.polygonOffsetFactor = o.material.polygonOffsetUnits = -flat(n); if (flat(n) > 1) { o.material.depthWrite = false; o.renderOrder = 1; } }
       if (LAMP[n]) { o.material.emissiveIntensity = 0; lamps.push(o.material); }
       if (n === 'July' || n === 'Names' || n === 'Tower' || n === 'RoseGlass') { o.material.emissiveIntensity = 0; o.material.userData.glow = n === 'RoseGlass' ? 0.5 : 1.3; glow.push(o.material); }
-      if (!seen.has(o.material)) { seen.add(o.material); o.material.envMapIntensity = 0.45; if (o.material !== jetMat) { o.material.color.multiplyScalar(DIM[n] || 0.72); paints.set(o.material, o.material.color.clone()); if (lit >= 0) shadeOne(o.material, paints.get(o.material)); } } // tuned to the game's bright sun and sky
+      if (!seen.has(o.material)) { seen.add(o.material); if (pbr && near) pbr.auto(o.material); if (bump && near) bump(o.material); o.material.envMapIntensity = 0.45; if (o.material !== jetMat) { o.material.color.multiplyScalar(DIM[n] || 0.72); paints.set(o.material, o.material.color.clone()); if (lit >= 0) shadeOne(o.material, paints.get(o.material)); } } // tuned to the game's bright sun and sky
     });
     return root;
   }

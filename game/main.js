@@ -3,8 +3,6 @@
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { FXAAShader } from 'three/addons/shaders/FXAAShader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -24,7 +22,16 @@ import { buildTeaStall, buildBakery, makeKettle, makeRadio } from './stalls.js';
 import { createTraffic } from './traffic.js';
 import { createHeadTrack } from './headtrack.js';
 import { LINES, VOICES } from './survivor_lines.js';
-import { ROAD_MATS, createRoadsAsync } from './roads.js';
+import { ROAD_BUMP, ROAD_MATS, createRoadsAsync } from './roads.js';
+import { createBump } from './normals.js';
+import { createPBR } from './pbr.js';
+import { createVolumetric } from './volumetric.js';
+import { createFinish } from './finish.js';
+import { createTrails } from './trails.js';
+import { barrelGeo as drumGeo, createFires, shimmerPass, woodGeo } from './fire.js';
+import { createScatter } from './scatter.js';
+import { createAO, softShadows, sunSoftness } from './shading.js';
+import { bevelBox, lampHead, lampShell, makeBat, transformerGeo, trunkGeo } from './hardsurface.js';
 import { createAuditOverlay } from './auditoverlay.js';
 import { createRoadBuildingSkip, createSkipList } from './buildingskip.js';
 import { createMetroAsync } from './metro.js';
@@ -38,6 +45,7 @@ import { createLandmarks, inLalbaghFort } from './landmarks.js';
 import { clearAirportBridges, createMonuments } from './monuments.js';
 import { randomLook } from './people.js';
 import { createSeatIK } from './seatik.js';
+import { createWater, MIRROR } from './water.js';
 import { createTunnel } from './tunnel.js';
 import { ROLES, CAST, BACKGROUNDS, BIO, mayDrive, mapBg } from './story.js';
 import { createDirector, BEAT, MUFTI_STEPS } from './story_director.js';
@@ -172,6 +180,7 @@ try { await Promise.all([document.fonts.load('700 30px "Hind Siliguri"'), docume
 
 // ================================================================ renderer, sky, lights
 // MSAA multiplies the pixel work; only high quality pays for it (it can't change without a reload).
+softShadows(THREE); // before any material compiles
 const renderer = new THREE.WebGLRenderer({ canvas: $('c'), antialias: START_GFX >= 1, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
 renderer.setSize(innerWidth, innerHeight);
@@ -183,20 +192,52 @@ const auditOv = createAuditOverlay({ THREE, scene });
 const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.25, VR + 250);
 camera.rotation.order = 'YXZ'; scene.add(camera);
 
-const skyU = { top: { value: new THREE.Color() }, bot: { value: new THREE.Color() }, sunDir: { value: new THREE.Vector3(0, 1, 0) }, sunCol: { value: new THREE.Color(0, 0, 0) } };
+const skyU = { top: { value: new THREE.Color() }, bot: { value: new THREE.Color() }, sunDir: { value: new THREE.Vector3(0, 1, 0) }, sunCol: { value: new THREE.Color(0, 0, 0) },
+  dayT: { value: null }, duskT: { value: null }, nightT: { value: null }, // the HDRI skies (tools/sky_hdri.mjs), once loaded
+  mixW: { value: new THREE.Vector4(0, 0, 0, 0) }, // how much of the day, the sunset and the stars shows; w: all of it (rain clouds hide it)
+  yaw: { value: new THREE.Vector2(0, 0) } }; // turns the day and the sunset sky so their sun stands where the game's sun is
+// the sky's colour in direction d, for the dome and for the water that mirrors it (water.js; mirror: without the sun's disc)
+const SKY_GLSL = `uniform vec3 top, bot, sunDir, sunCol; uniform sampler2D dayT, duskT, nightT; uniform vec4 mixW; uniform vec2 yaw;
+    vec3 hdri(sampler2D t, vec3 d, float turn) { // stored as v / (1 + v), from the zenith down to 4.22 degrees under the horizon
+      vec3 e = texture2D(t, vec2(atan(d.z, d.x) * 0.15915494 + 0.5 - turn, 1.0 - (90.0 - degrees(asin(clamp(d.y, -1.0, 1.0)))) / 94.22)).rgb;
+      return e / (1.0 - min(e, vec3(0.9)));
+    }
+    vec3 skyColor(vec3 d, bool mirror) {
+      float h = clamp(d.y * 2.4, 0.0, 1.0); vec3 c = mix(bot, top, pow(h, 0.8));
+      float s = max(dot(d, sunDir), 0.0), pic = min(1.0, mixW.x + mixW.y) * mixW.w;
+      vec3 p = c * (1.0 - min(1.0, mixW.x + mixW.y));
+      if (mixW.x > 0.001) p += hdri(dayT, d, yaw.x) * mixW.x;
+      if (mixW.y > 0.001) { vec3 k = hdri(duskT, d, yaw.y) * 0.5; p += k / (1.0 + k) * vec3(0.88, 0.7, 0.68) * mixW.y; } // (its bright end rolled off: bloom would burn it white)
+      if (mixW.z > 0.001) p += hdri(nightT, d, 0.0) * vec3(0.10, 0.12, 0.17) * mixW.z;
+      c = mix(c, p, smoothstep(0.0, 0.2 - 0.09 * mixW.y, d.y) * mixW.w); // the horizon stays the fog's colour, so the city still fades into it
+      if (!mirror) c += sunCol * (pow(s, 1200.0) * 14.0 + pow(s, 40.0) * 0.5 + pow(s, 6.0) * 0.18) * (1.0 - pic); // the pictures have their own sun
+      return c + vec3(1.0, 0.3, 0.06) * (pow(s, 5.0) * 0.22 + pow(s, 60.0) * 0.25) * mixW.y * mixW.w * step(0.0, sunDir.y); // a low sun reddens the sky around it
+    }`;
+const bump = createBump({ THREE, renderer }); bump.on = START_GFX > 0; // (not on Low) normal maps for the buildings, monuments and roads, from their own textures
+const fires = createFires({ THREE, scene, time: windTime, wind: windPower }); fires.mesh.layers.enable(MIRROR); // fire.js: every flame, ember and wisp of smoke, one draw; mirrored in the water
+const water = createWater({ THREE, skyU, skyGLSL: SKY_GLSL, time: windTime, wind: windPower });
 const sky = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 12), new THREE.ShaderMaterial({ // unit sphere scaled to VR + 200 (inside camera.far)
   uniforms: skyU, side: THREE.BackSide, depthWrite: false, fog: false,
   vertexShader: 'varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-  fragmentShader: 'uniform vec3 top; uniform vec3 bot; uniform vec3 sunDir; uniform vec3 sunCol; varying vec3 vP; void main(){ vec3 d = normalize(vP); float h = clamp(d.y * 2.4, 0.0, 1.0); vec3 c = mix(bot, top, pow(h, 0.8)); float s = max(dot(d, sunDir), 0.0); c += sunCol * (pow(s, 1200.0) * 14.0 + pow(s, 40.0) * 0.5 + pow(s, 6.0) * 0.18); gl_FragColor = vec4(c, 1.0);\n#include <tonemapping_fragment>\n#include <colorspace_fragment>\n}',
+  fragmentShader: `varying vec3 vP;
+    ${SKY_GLSL}
+    void main() {
+      gl_FragColor = vec4(skyColor(normalize(vP), false), 1.0);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+    }`,
 }));
 sky.frustumCulled = false; sky.renderOrder = -10; sky.scale.setScalar(VR + 200); scene.add(sky);
 
 const hemi = new THREE.HemisphereLight(0xdfe8ff, 0x6b5a45, 1.2); scene.add(hemi);
 // bloom makes lit windows, fires, headlights and Nishi eyes glow at night
-const composer = new EffectComposer(renderer);
+// (its targets keep the scene's depth for the ambient occlusion; samples: MSAA on High, set in setQuality)
+const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, depthTexture: new THREE.DepthTexture(4, 4), samples: START_GFX === 2 ? 4 : 0 }));
+composer.renderTarget2.depthTexture = new THREE.DepthTexture(4, 4); // (its own: a cloned one shares the picture, and a pass may not read what it draws into)
 composer.addPass(new RenderPass(scene, camera));
-const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.6, 0.55, 0.78);
-composer.addPass(bloom); composer.addPass(new OutputPass());
+const aoPass = createAO({ THREE, camera }); composer.addPass(aoPass); // shading.js
+const finish = createFinish({ THREE }), bloom = finish.bloom; composer.addPass(finish); // bloom, tone mapping and the colour grade (finish.js)
+const trails = createTrails({ THREE, scene }); // streaks behind moving lights, the bat's arc (trails.js)
 // FXAA smooths edges on Low and Medium, which have no MSAA (one cheap full-screen pass, after the sRGB output)
 const fxaa = new ShaderPass(FXAAShader); fxaa.enabled = false; composer.addPass(fxaa);
 // a soft hazy sky as the reflection environment for glass and car paint
@@ -208,6 +249,12 @@ const envTex = (() => {
   const t = pm.fromScene(es, 0.03).texture; pm.dispose(); return t;
 })();
 scene.environment = envTex;
+// the visible sky: three HDRIs (CC0 Poly Haven) made into pictures; each shows once it has loaded, the plain colours until then
+for (const [key, f] of [['dayT', 'sky_day'], ['duskT', 'sky_dusk'], ['nightT', 'sky_night']]) new THREE.TextureLoader().loadAsync(`assets/sky/${f}.webp`).then(t => {
+  t.colorSpace = THREE.SRGBColorSpace; t.wrapS = THREE.RepeatWrapping; t.minFilter = THREE.LinearFilter; t.generateMipmaps = false;
+  renderer.initTexture(t); skyU[key].value = t;
+}).catch(e => console.warn(f + '.webp unavailable, keeping the plain sky', e));
+const SKY_SUN = [0.5951, 0.6046]; // where the sun is in the day and the sunset picture (0..1 across)
 // reflections: a misty-morning sky by day, a city rooftop at night (both CC0 Poly Haven); swapped in the lighting update
 const envSky = { day: envTex, night: null };
 const loadEnv = (file, key) => new RGBELoader().loadAsync(`assets/sky/${file}`).then(hdr => {
@@ -216,7 +263,9 @@ const loadEnv = (file, key) => new RGBELoader().loadAsync(`assets/sky/${file}`).
 }).catch(e => console.warn(`HDRI ${file} unavailable, keeping the procedural sky reflections`, e));
 loadEnv('kloofendal_misty_morning_puresky_2k.hdr', 'day'); loadEnv('rooftop_night_2k.hdr', 'night');
 // CC0 PBR texture sets (Poly Haven), tiling in world metres
-const texLoader = new THREE.TextureLoader();
+const texLoader = new THREE.TextureLoader(), pbr = createPBR({ THREE, renderer, loader: texLoader }); // pbr.js: the sets as detail on roads, buildings and monuments
+ROAD_BUMP.sky = { glsl: SKY_GLSL, uniforms: { ...skyU, ...water.mirrorUniforms } };
+ROAD_BUMP.tar = pbr.pack('asphalt_worn'); ROAD_BUMP.stone = pbr.pack('concrete');
 function pbrSet(name, repeat) {
   const load = (f, srgb) => { const t = texLoader.load(`assets/textures/${name}/${f}.jpg`); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 8; if (srgb) t.colorSpace = THREE.SRGBColorSpace; if (repeat) t.repeat.set(repeat, repeat); return t; };
   return { map: load('color', true), normalMap: load('normal'), roughnessMap: load('rough') };
@@ -226,10 +275,12 @@ const sunDir = new THREE.Vector3(), sunR = new THREE.Vector3(), sunU = new THREE
 const sun = new THREE.DirectionalLight(0xfff1dc, 2.4);
 sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
 Object.assign(sun.shadow.camera, { left: -90, right: 90, top: 90, bottom: -90, near: 1, far: 500 });
-sun.shadow.bias = -0.0008; scene.add(sun, sun.target);
+sun.shadow.bias = -0.00012; sunSoftness(sun); scene.add(sun, sun.target);
+const volPass = createVolumetric({ THREE, camera, sun, ao: aoPass }); composer.insertPass(volPass, 1); // light in the air (volumetric.js): right after the scene
+const shimmer = shimmerPass({ THREE, ShaderPass, camera, fires, time: windTime, blocked: f => { for (let k = 1; k < 6; k++) if (insideBuilding(lerp(camera.position.x, f.x, k / 6), lerp(camera.position.z, f.z, k / 6))) return true; return false; } }); composer.insertPass(shimmer, 3); // hot air over the fires (High)
 const torch = new THREE.SpotLight(0xfff2d0, 0, 45, 0.45, 0.5, 1);
 torch.position.set(0.3, -0.2, 0); camera.add(torch, torch.target); torch.target.position.set(0, -0.3, -5);
-const campLight = new THREE.PointLight(0xff9a3c, 0, 22, 1); scene.add(campLight);
+const FIRE_LIGHT = 7, campLight = new THREE.PointLight(0xffa050, 0, 20, 1.7); scene.add(campLight);
 
 // ================================================================ helpers
 const col = new THREE.Color();
@@ -322,7 +373,7 @@ await stage('Laying roads and lakes…', 38);
   groundTex.repeat.set(W / 30, H / 30);
   const dirt = pbrSet('dirt', W / 12); // bare packed earth between buildings and roads
   for (const t of [dirt.map, dirt.normalMap, dirt.roughnessMap]) t.repeat.set(W / 12, H / 12);
-  const ground = new THREE.Mesh(g, macroTint(new THREE.MeshStandardMaterial({ color: 0xb4a991, ...dirt, roughness: 1, metalness: 0 }), 0xe2d8c6, 0x9a938a, 0x8e9466, 34, 'ground')); ground.receiveShadow = true; scene.add(ground); // dusty earth, grey packed patches, olive weedy ones
+  const ground = new THREE.Mesh(g, macroTint(new THREE.MeshStandardMaterial({ color: 0xb4a991, ...dirt, roughness: 1, metalness: 0 }), 0xe2d8c6, 0x9a938a, 0x8e9466, 34, 'ground')); ground.receiveShadow = true; ground.userData.noMirror = true; scene.add(ground); // dusty earth, grey packed patches, olive weedy ones
 }
 const FT = 600, flatTiles = new Map();
 function layerAt(x, z, name) {
@@ -333,7 +384,7 @@ function layerAt(x, z, name) {
 const texMat = (map, n) => new THREE.MeshLambertMaterial({ vertexColors: true, map, polygonOffset: true, polygonOffsetFactor: -n, polygonOffsetUnits: -n });
 const LMAT = {
   green: macroTint(new THREE.MeshStandardMaterial({ vertexColors: true, ...pbrSet('grass'), roughness: 1, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }), 0x9fc26a, 0x5f8a3a, 0xc9b878, 18, 'grass'), /* lush, darker, and dry yellowed patches */ side: texMat(pavingTex, 2), road: texMat(asphaltTex, 3), foot: texMat(pavingTex, 4), paint: layerMat(5), rail: layerMat(3),
-  water: new THREE.MeshPhongMaterial({ vertexColors: true, shininess: 90, specular: 0x88aacc, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
+  water: water.material('lake'),
 };
 const LUV = { green: 5, side: 2.4, road: 9, foot: 2.4 }; // metres per texture repeat
 const LY = { green: 0.008, water: 0.012, side: 0.1, road: 0.12, rail: 0.14, foot: 0.16, paint: 0.18 }; // green and water under the roads (roads.js Y: 0.02 and up)
@@ -345,8 +396,10 @@ function fillPoly(f, name, hex) {
 M.green.forEach(f => fillPoly(f, 'green', 0xd8e6c8));
 M.water.forEach(f => fillPoly(f, 'water', 0x3d6f86));
 for (const t of flatTiles.values()) for (const [name, L] of Object.entries(t.L)) if (L.P.length) { const m = flatMesh(L.P, L.C, LMAT[name], LUV[name] || 0); t.meshes.push(m); scene.add(m); delete t.L[name]; }
+for (const m of water.shores(M.water)) { const c = m.geometry.boundingSphere.center; m.userData.noMirror = true; layerAt(c.x, c.z, 'water').P; flatTiles.get(k2(Math.floor(c.x / FT), Math.floor(c.z / FT))).meshes.push(m); scene.add(m); } // the muddy edge and foam along the banks
 // roads, pavements, medians, flyovers, the elevated expressway, footbridges and rail (roads.js)
 const roads = await createRoadsAsync({ THREE, scene, M, lazy: true }); // tile meshes are built on demand: setVisibleAround() every frame
+ROAD_BUMP.map.value = bump.from(ROAD_MATS[0].map, { strength: 1.1, size: 1536 }); ROAD_BUMP.k.value = 2.8;
 // Dhaka Metro Rail MRT Line 6: viaduct, stations with walkable stairs, running trains you can ride (metro.js)
 const metro = await createMetroAsync({ THREE, scene, M, roads, insideBuilding });
 const groundAt = (x, z, y = 0) => Math.max(roads.heightAt (x, z, y), metro.heightAt(x, z, y));
@@ -473,9 +526,9 @@ function fillCan(st) {
 // launch lies along the Buriganga bank nearest the ghat (base.json water): heading = the bank's direction, +v = the river
 // the tunnel under Lalbagh Fort (tunnel.js, WP7): a closed interior on empty land south of the river, reached by a fade
 const tunnel = createTunnel({ THREE, scene, createCanvas: () => document.createElement('canvas') });
-const marks = createLandmarks({ THREE, scene, inWater, launchAt: { x: 560.8, z: 2445.85, a: Math.atan2(-0.5121, 0.8589) } });
+const marks = createLandmarks({ THREE, scene, inWater, water: water.material('pool'), launchAt: { x: 560.8, z: 2445.85, a: Math.atan2(-0.5121, 0.8589) } });
 // monuments.js: Dhaka's monuments and roundabouts (the owner's GLB models, assets/monuments/; docs/integration/monuments.md)
-const monuments = await createMonuments({ THREE, scene, loader: new GLTFLoader() });
+const monuments = await createMonuments({ THREE, scene, loader: new GLTFLoader(), water: water.material('pool'), bump, pbr });
 // a building on a monument's ground is left out: the OSM outline it replaces (by its middle), or a roadside building
 // touching it (any corner, with a metre to spare)
 const onMonument = ring => { if (monuments.skipRing(ring)) return true; for (let k = 0; k < ring.length; k += 2) if (monuments.blocks(ring[k], ring[k + 1], 1)) return true; return false; };
@@ -485,7 +538,7 @@ world = createWorldStream({
   skipBuilding: (ring, h, id) => BMODE === 'none' || (BMODE === 'osm' && skipListed.has(ring, id)) || metro.skipRing(ring, h) || roadInBuilding(ring, h) || fuel.skipRing(ring) || marks.skipRing(ring) || onMonument(ring), // metro stations, buildings the viaduct cuts through, buildings on a road: not drawn, no collision
   radius: VIEW_MAX + 60, dropRadius: VIEW_MAX + 180, readyRadius: VIEW_MAX + 40, // the radius is fixed here, so it covers the largest view (high quality)
 });
-const roadside = BMODE === 'roadside' ? await createRoadsideBuildings({ THREE, scene, world }) : null; // the owner's building models along the roads
+const roadside = BMODE === 'roadside' ? await createRoadsideBuildings({ THREE, scene, world, bump, pbr }) : null; // the owner's building models along the roads
 let streamBusy = true; // tiles still loading near the player (keeps the frame-rate auto-tuner from judging a loading spike)
 
 // Lazy placement. Crates, trees, lamps, poles and parked vehicles are generated for the whole city at load, but buildings
@@ -537,9 +590,10 @@ function nearestRoadPoint(x, z, minW = 4, maxD = 400) {
 
 // ================================================================ trees
 await stage('Planting trees…', 55);
+const scatterTrees = []; // [x, z, size, seed]: also where leaves fall (scatter.js)
 let refreshTrees = () => {};
 {
-  const trees = [];
+  const trees = scatterTrees;
   for (const f of M.green) {
     let a = 1e9, b = -1e9, c = 1e9, d = -1e9;
     for (let i = 0; i < f.length; i += 2) { a = Math.min(a, f[i]); b = Math.max(b, f[i]); c = Math.min(c, f[i + 1]); d = Math.max(d, f[i + 1]); }
@@ -624,13 +678,13 @@ for (const r of GROUND_ROADS) {
 }
 const lampGrid = makeGrid(60), poleGrid = makeGrid(60);
 lamps.forEach((l, i) => gAdd(lampGrid, i, l.x, l.z)); poles.forEach((p, i) => gAdd(poleGrid, i, p.x, p.z));
-const lampBodyGeo = (() => { const a = new THREE.CylinderGeometry(0.07, 0.1, 7, 6).translate(0, 3.5, 0), b = new THREE.BoxGeometry(0.08, 0.08, 1.6).translate(0, 6.9, 0.75); return mergeG([a, b]); })();
+const lampBodyGeo = (() => { const a = new THREE.CylinderGeometry(0.07, 0.1, 7, 6).translate(0, 3.5, 0), b = new THREE.BoxGeometry(0.08, 0.08, 1.6).translate(0, 6.9, 0.75); return mergeG([a, b, ...lampShell(THREE)]); })();
 function mergeG(list) { // tiny merge for plain geometries (position+normal only)
   const P = [], N = [];
   for (let g of list) { g = g.index ? g.toNonIndexed() : g; P.push(...g.attributes.position.array); N.push(...g.attributes.normal.array); }
   const out = new THREE.BufferGeometry(); out.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); out.setAttribute('normal', new THREE.Float32BufferAttribute(N, 3)); return out;
 }
-const lampHeadGeo = new THREE.BoxGeometry(0.28, 0.12, 0.5).translate(0, 6.84, 1.45);
+const lampHeadGeo = lampHead(THREE);
 const glowTex = canvasTex(128, (g, S) => { const gr = g.createRadialGradient(S / 2, S / 2, 0, S / 2, S / 2, S / 2); gr.addColorStop(0, 'rgba(255,214,150,1)'); gr.addColorStop(0.45, 'rgba(255,190,110,.45)'); gr.addColorStop(1, 'rgba(255,170,90,0)'); g.fillStyle = gr; g.fillRect(0, 0, S, S); }, false);
 const glowMat = new THREE.MeshBasicMaterial({ map: glowTex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0, polygonOffset: true, polygonOffsetFactor: -9, polygonOffsetUnits: -9 });
 const lampGlowIM = new THREE.InstancedMesh(new THREE.PlaneGeometry(13, 13).rotateX(-Math.PI / 2).translate(0, 0.27, 1.6), glowMat, 260);
@@ -647,7 +701,7 @@ const posterTex = (() => {
 const posterMat = new THREE.MeshLambertMaterial({ map: posterTex, side: THREE.DoubleSide });
 const posterIMs = [0, 1, 2, 3].map(k => { const g = new THREE.PlaneGeometry(0.5, 0.75); const uv = g.attributes.uv; for (let i = 0; i < uv.count; i++) uv.setX(i, (k + uv.getX(i)) / 4); g.translate(0, 2.6, 0.13); return new THREE.InstancedMesh(g, posterMat, 120); });
 const poleGeo = mergeG([new THREE.CylinderGeometry(0.1, 0.16, 9, 6).translate(0, 4.5, 0), new THREE.BoxGeometry(0.1, 0.1, 1.8).translate(0, 8.4, 0), new THREE.BoxGeometry(0.1, 0.1, 1.2).translate(0, 7.6, 0)]);
-const trGeo = new THREE.BoxGeometry(0.7, 0.9, 0.6).translate(0, 6.2, 0.45);
+const trGeo = transformerGeo(THREE);
 const headMat = new THREE.MeshLambertMaterial({ color: 0xfff3d0, emissive: 0xffd9a0, emissiveIntensity: 0 });
 const LAMP_CAP = 260, POLE_CAP = 420;
 const lampIM = new THREE.InstancedMesh(lampBodyGeo, new THREE.MeshLambertMaterial({ color: 0x8a8f94 }), LAMP_CAP);
@@ -946,19 +1000,22 @@ const lootLive = l => l.placed && !l.gone;
 const shopName = l => pick(l.name, l.bn) || t(KIND[l.k].name);
 const vehName = v => t(v.t === 'sedan' ? (v.color === 0xf2f2ef ? 'White sedan' : 'Sedan') : VT[v.t].name);
 const lootGrid = makeGrid(CELL); loot.forEach((l, i) => gAdd(lootGrid, i, l.x, l.z));
-const crateGeo = mergeGeometries([new THREE.BoxGeometry(0.9, 0.7, 0.9).translate(0, 0.35, 0), new THREE.BoxGeometry(1.1, 0.12, 1.1).translate(0, 0.76, 0)]);
 // painted tin trunks (CC0 ambientCG), drawn from a pool: only full crates within VR + 40 m (refreshCrates every 0.3 s, and
 // at once when one empties or refills: setCrate marks the pool dirty)
-const CRATE_CAP = 1500, crates = new THREE.InstancedMesh(crateGeo, new THREE.MeshStandardMaterial({ ...pbrMetal('tin_rust'), metalness: 0.55, color: 0xffffff, emissive: 0x262626 }), CRATE_CAP);
+const CRATE_CAP = 1500, crates = new THREE.InstancedMesh(trunkGeo(THREE, false), new THREE.MeshStandardMaterial({ ...pbrMetal('tin_rust'), metalness: 0.55, color: 0xffffff, emissive: 0x262626 }), CRATE_CAP);
+const CRATE_NEAR = 40, cratesNear = new THREE.InstancedMesh(trunkGeo(THREE), crates.material, 160); // the modelled trunk (hardsurface.js) close by, plain boxes further off
+cratesNear.count = 0; cratesNear.frustumCulled = false; cratesNear.castShadow = cratesNear.receiveShadow = true; cratesNear.setColorAt(0, col.setHex(0xffffff)); scene.add(cratesNear);
 crates.count = 0; crates.frustumCulled = false;
 let cratesDirty = true, crateAt = { x: 0, z: 0 };
 function setCrate() { cratesDirty = true; }
 function refreshCrates(x, z) {
-  cratesDirty = false; crateAt = { x, z }; let n = 0; const R = VR + 40;
+  cratesDirty = false; crateAt = { x, z }; let n = 0, k = 0; const R = VR + 40;
   gQuery(lootGrid, x, z, R, i => {
     const l = loot[i]; if (n >= CRATE_CAP || !lootLive(l) || l.empty > 0 || (l.x - x) ** 2 + (l.z - z) ** 2 > R * R) return;
-    _q.setFromAxisAngle(UP, i * 1.7); _m.compose(_v.set(l.x, groundAt(l.x, l.z), l.z), _q, _s); crates.setMatrixAt(n, _m); crates.setColorAt(n, col.setHex(KIND[l.k].c)); n++;
+    _q.setFromAxisAngle(UP, i * 1.7); _m.compose(_v.set(l.x, groundAt(l.x, l.z), l.z), _q, _s); col.setHex(KIND[l.k].c);
+    if (k < 160 && (l.x - x) ** 2 + (l.z - z) ** 2 < CRATE_NEAR * CRATE_NEAR) { cratesNear.setMatrixAt(k, _m); cratesNear.setColorAt(k++, col); } else { crates.setMatrixAt(n, _m); crates.setColorAt(n++, col); }
   });
+  cratesNear.count = k; cratesNear.instanceMatrix.needsUpdate = cratesNear.instanceColor.needsUpdate = true;
   crates.count = n; crates.instanceMatrix.needsUpdate = true; if (crates.instanceColor) crates.instanceColor.needsUpdate = true;
 }
 function placeLoot(i) {
@@ -1048,6 +1105,14 @@ function placeStarter(r) { // the player's own white sedan, parked on a road nea
 const storyT0 = performance.now();
 // ---- Rahim's tea stall and Ayesha's bakery stand at the roadside (stalls.js), facing the road; the keeper works at a
 // post (the stove, the dough board) until the story moves them
+// what the stalls are made of, by the colours stalls.js names (null: that part stays plain)
+const stallSkin = (() => {
+  const wood = canvasTex(256, (g, S) => { g.fillStyle = '#c9a06e'; g.fillRect(0, 0, S, S); for (let i = 0; i < 90; i++) { const x = Math.random() * S; g.strokeStyle = `rgba(${Math.random() < 0.6 ? '86,52,24' : '236,206,160'},${0.10 + Math.random() * 0.22})`; g.lineWidth = 0.6 + Math.random() * 2; g.beginPath(); g.moveTo(x, 0); g.bezierCurveTo(x + 6, S * 0.33, x - 6, S * 0.66, x, S); g.stroke(); } for (let i = 0; i < 5; i++) { const x = Math.random() * S, y = Math.random() * S; for (let k = 5; k > 0; k--) { g.strokeStyle = 'rgba(70,40,18,.35)'; g.lineWidth = 1.2; g.beginPath(); g.ellipse(x, y, k * 1.8, k * 3.4, 0, 0, 7); g.stroke(); } } });
+  const n = bump.from(wood, { strength: 1.4, size: 256 }), W = c => new THREE.MeshStandardMaterial({ map: wood, normalMap: n, color: c, roughness: 0.72, metalness: 0 });
+  const tin = c => new THREE.MeshStandardMaterial({ ...pbrMetal('tin_green_rust'), metalness: 0.08, color: c }), rust = c => new THREE.MeshStandardMaterial({ ...pbrMetal('tin_rust'), metalness: 0.15, color: c }), stone = c => new THREE.MeshStandardMaterial({ ...pbrSet('concrete'), color: c }), brick = c => { const m = new THREE.MeshStandardMaterial({ ...pbrSet('brick_red'), color: c }); m.userData.upright = true; return m; };
+  const M = { 0x7a5432: () => W(0x8f7458), 0x553a22: () => W(0x66503c), 0x8a6a48: () => W(0xa88f70), 0xb59a5a: () => W(0xd8b56a), 0x6f7a6c: () => tin(0xc4cdbd), 0x8a5a3c: () => rust(0xb8876a), 0x6d4630: () => rust(0x94674e), 0x8d8a83: () => stone(0xffffff), 0x8a8178: () => stone(0xf0e6da), 0x9c4a2e: () => brick(0xd98a72), 0x7d3a24: () => brick(0xb87460) }, made = {};
+  return c => M[c] ? made[c] || (made[c] = M[c]()) : null;
+})();
 // the edge of the nearest road beside (x, z): a spot `back` metres off the kerb whose footprint is clear of buildings
 function roadsideSpot(x, z, minW = 4, maxD = 250, back = 2.6, foot = [[-2.4, -3.1], [2.4, -3.1], [-2.4, 1.9], [2.4, 1.9], [0, -1]]) {
   const segs = [];
@@ -1087,16 +1152,18 @@ function benchSitDown(b) {
   say(pick('You sit on the bench. E or walk to get up.', 'আপনি বেঞ্চে বসলেন। উঠতে E চাপুন বা হাঁটুন।'));
 }
 function benchStand(msgOn = true) { if (!benchSit) return; benchSit = null; pc.teleport(player.x, player.y, player.z); if (msgOn) say(pick('You get up.', 'আপনি উঠে দাঁড়ালেন।')); }
+const woodMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0 }), campWood = woodGeo(THREE, 'camp');
 function placeStall(id, s, build) {
   // Rahim's tea stall stands right beside the road (owner, 2026-12-26), on any road from 3 m wide: the half-size city holds
   // most lanes at 3.6 m, so the 4 m rule found no road near his spot by Dhanmondi Lake and he had no stall at all. Its
   // front edge (1.9 m from its centre) ends 0.3 m off the carriageway.
   const spot = id === 'rahim' ? (roadsideSpot(s[0], s[1], 3, 250, 2.2) || roadsideSpot(s[0], s[1])) : roadsideSpot(s[0], s[1]); if (!spot) return null;
-  const B = build ? build() : id === 'rahim' ? buildTeaStall(THREE) : buildBakery(THREE), a = spot.a, c = Math.cos(a), si = Math.sin(a);
+  const B = build ? build() : id === 'rahim' ? buildTeaStall(THREE, { skin: stallSkin }) : buildBakery(THREE, { skin: stallSkin }), a = spot.a, c = Math.cos(a), si = Math.sin(a);
   const W = (lx, lz) => ({ x: spot.x + lx * c + lz * si, z: spot.z - lx * si + lz * c });
-  B.group.position.set(spot.x, 0, spot.z); B.group.rotation.y = a; scene.add(B.group);
+  B.group.position.set(spot.x, 0, spot.z); B.group.rotation.y = a; B.group.traverse(o => { if (o.isMesh && !o.material.transparent) o.castShadow = o.receiveShadow = true; }); scene.add(B.group);
   B.boxes.forEach((b, k) => { const w = W(b.cx, b.cz); phys.addBox('stall_' + id + k, w.x, b.cy, w.z, b.hx, b.hy, b.hz, a); });
   const pw = W(B.post.x, B.post.z), post = { x: pw.x, z: pw.z, yaw: a + B.post.yaw, anim: B.post.anim };
+  for (const f of B.flames || []) { const p = W(f.x, f.z); fires.add({ ...f, x: p.x, z: p.z, roof: 1, old: true }); } // the stove, the tandoor
   return stalls[id] = { id, B, a, W, post, fire: W(B.firePos.x, B.firePos.z), x: spot.x, z: spot.z };
 }
 for (const [id, d] of Object.entries(NPCS)) {
@@ -1107,10 +1174,9 @@ for (const [id, d] of Object.entries(NPCS)) {
   const p = st0 ? st0.post : side || nearestRoadPoint(s[0], s[1], 4, 250);
   const made = makePerson(d.look, pick(d.name, d.nameBn), pick(d.role, d.roleBn)), g = made.root;
   g.position.set(p.x, 0, p.z); scene.add(g);
-  const fire = new THREE.Group();
-  fire.add(new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.35, 0.9, 10).translate(0, 0.45, 0), new THREE.MeshLambertMaterial({ color: 0x5b3b2a })));
-  const flame = new THREE.Mesh(new THREE.ConeGeometry(0.3, 0.7, 7).translate(0, 1.2, 0), new THREE.MeshBasicMaterial({ color: 0xffa23a })); fire.add(flame);
-  const fp = st0 ? st0.fire : side ? (freeSpot(p.x - Math.sin(side.a) * 2.2 + Math.cos(side.a) * 1.6, p.z - Math.cos(side.a) * 2.2 - Math.sin(side.a) * 1.6, 0.5) || p) : freeSpot(p.x + 1.6, p.z + 1.2, 0.5) || { x: p.x + 1.6, z: p.z }; // their fire behind them, off the road fire.position.set(fp.x, 0, fp.z); scene.add(fire);
+  const fp = st0 ? st0.fire : side ? (freeSpot(p.x - Math.sin(side.a) * 2.2 + Math.cos(side.a) * 1.6, p.z - Math.cos(side.a) * 2.2 - Math.sin(side.a) * 1.6, 0.5) || p) : freeSpot(p.x + 1.6, p.z + 1.2, 0.5) || { x: p.x + 1.6, z: p.z }; // their fire behind them, off the road
+  const fy = groundAt(fp.x, fp.z), wood = new THREE.Mesh(campWood, woodMat); wood.position.set(fp.x, fy, fp.z); wood.rotation.y = fp.x; wood.castShadow = wood.receiveShadow = true; scene.add(wood);
+  const flame = fires.add({ x: fp.x, y: fy + 0.055, z: fp.z, h: 0.74, w: 0.3, coal: 0.34, old: true }); // (fire.js)
   npcObjs[id] = { id, ...d, x: p.x, z: p.z, hx: p.x, hz: p.z, g, ch: made.ch, flame, fx: fp.x, fz: fp.z, post: st0 ? st0.post : null, atPost: !!st0 };
   if (st0) g.rotation.y = st0.post.yaw;
   // an AI agent: wanders within ~8 m of the fire by day, stands at it by night, talks when the player is near. Until the
@@ -1129,7 +1195,7 @@ let airTea = null;
 const atTeaCounter = () => { if (!airTea || player.veh) return false; const c = airTea.st.W(0.85, 0.15); return Math.hypot(player.x - c.x, player.z - c.z) < 1.4; }; // standing at the tea counter
 {
   const A = [400, -5475]; await world.ready(A[0], A[1]);
-  const st = placeStall('airport', A, () => buildTeaStall(THREE, { sign: 'চা-নাস্তা' }));
+  const st = placeStall('airport', A, () => buildTeaStall(THREE, { sign: 'চা-নাস্তা', skin: stallSkin }));
   if (st) {
     const look = { ...NPCS.sumon.look }, made = makePerson(look, pick('Tea seller', 'চা-ওয়ালা'), pick('Airport gate', 'এয়ারপোর্ট গেট'));
     made.root.position.set(st.post.x, 0, st.post.z); made.root.rotation.y = st.post.yaw; scene.add(made.root);
@@ -1259,17 +1325,42 @@ let game = { t: 8, day: 1, kills: 0, dead: false, paused: true, bat: 1, q: 0, qa
 const perk = k => !!game.char && mapBg(game.char.bg) === k; // (old saves: 'rickshaw' is now 'driver')
 const weather = { rain: 0, target: 0, left: 0, flood: 0, did1: false, flash: 0 };
 
-const batMesh = new THREE.Group();
-{
-  const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.03, 0.3, 8), new THREE.MeshLambertMaterial({ color: 0x222222 }));
-  const blade = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.42, 0.03), new THREE.MeshLambertMaterial({ color: 0xc8a06a }));
-  handle.position.y = -0.15; blade.position.y = 0.21; batMesh.add(handle, blade);
-  batMesh.position.set(0.34, -0.42, -0.8); batMesh.scale.setScalar(0.85); camera.add(batMesh);
-}
+const batMesh = makeBat(THREE); // hardsurface.js: [handle, blade]
+batMesh.position.set(0.34, -0.42, -0.8); batMesh.scale.setScalar(0.85); camera.add(batMesh);
 let swingT = 0;
+const poseBat = (m, t) => { const s = t > 0 ? Math.sin((1 - t / 0.45) * Math.PI) : 0; m.rotation.set(-0.5 - s * 1.3, s * 0.9, -0.35 - s * 0.6); };
+// ---- tracers (trails.js): called once a frame before drawing
+const trV = new THREE.Vector3(), trGhost = new THREE.Object3D(); trGhost.rotation.order = batMesh.rotation.order;
+const headOf = o => { if (o.userData.trHead === undefined) { let h = null, l = null; o.traverse(c => { if (/^(mixamorig:?)?Head$/.test(c.name)) h ||= c; if (c.name === 'Lantern') l = c; }); o.userData.trHead = h; o.userData.trLamp = l;
+  // each eye's middle in the head bone's own space, from the model's Eyes mesh (null: guessed from the head)
+  let E = null; if (h) o.traverse(c => { if (E || !c.isSkinnedMesh || !/eye|glow/i.test(c.name + ' ' + c.material.name)) return; const i = c.skeleton.bones.indexOf(h); if (i < 0) return; const P = c.geometry.attributes.position, S = [[0, 0, 0, 0], [0, 0, 0, 0]], v = new THREE.Vector3(); c.geometry.computeBoundingBox(); const mid = c.geometry.boundingBox.getCenter(v).x; for (let k = 0; k < P.count; k++) { const s = S[P.getX(k) > mid ? 1 : 0]; s[0] += P.getX(k); s[1] += P.getY(k); s[2] += P.getZ(k); s[3]++; } if (S[0][3] && S[1][3]) E = S.map(s => new THREE.Vector3(s[0] / s[3], s[1] / s[3], s[2] / s[3]).applyMatrix4(c.bindMatrix).applyMatrix4(c.skeleton.boneInverses[i])); });
+  o.userData.trEyes = E; } return o.userData; };
+const EYES = { nishi: [2.6, 0.42, 0.10], petni: [2.4, 0.16, 0.10], daanob: [2.8, 0.60, 0.08], chaya: [1.5, 0.12, 0.30] }, TAIL = [2.4, 0.10, 0.05];
+function drawTrails() {
+  const now = performance.now() / 1000, dark = 1 - dayNow;
+  if (swingT > 0.02 && batMesh.visible && !game.tp) { // the bat in the hand: where it was in the last tenth of a second, from the swing itself
+    const A = [], B = [], k = 14; trGhost.position.copy(batMesh.position); trGhost.scale.copy(batMesh.scale);
+    for (let i = 0; i < k; i++) { const t = swingT + i * 0.0085; if (t > 0.45) break; poseBat(trGhost, t); trGhost.updateMatrix(); A.push(new THREE.Vector3(0, 0.41, 0).applyMatrix4(trGhost.matrix).applyMatrix4(camera.matrixWorld)); B.push(new THREE.Vector3(0, 0.16, 0).applyMatrix4(trGhost.matrix).applyMatrix4(camera.matrixWorld)); }
+    const e = 0.45 + 0.75 * dayNow; trails.sheet('bat', A, B, { color: game.bat > 1 ? [e * 1.2, e * 1.05, e * 0.9] : [e, e * 1.05, e * 1.2] });
+  } else if (swingT > 0.02 && game.tp && playerChar?.bat) { playerChar.bat.localToWorld(trV.set(0, 0, 0.5)); const e = 0.45 + 0.75 * dayNow; trails.point('bat3', trV, { color: [e, e, e * 1.15], width: 0.07, life: 0.14 }); }
+  if (dark > 0.35) {
+    const tails = (key, g, t, speed, k) => { if (Math.abs(speed) < 5) return; (MOD[t]?.lights?.tail || []).slice(0, 2).forEach((p, i) => { trails.point(key + i, g.localToWorld(trV.set(p[0] - 0.05, p[1], p[2])), { color: TAIL.map(c => c * k * dark), width: 0.055, life: 0.34 }); }); };
+    if (drive?.lightsOn) tails('me', drive.g, drive.v.t, drive.speed, 1);
+    for (const R of remotes.values()) if (R.has && R.veh && R.s.veh?.lights) tails('r' + R.id, R.veh.m.g, R.s.veh.t, R.s.veh.speed || 0, 1);
+    const eye = (key, o, v, x, z) => {
+      if (Math.hypot(x - player.x, z - player.z) > 45) return; const H = headOf(o);
+      if (H.trLamp) return trails.point(key, H.trLamp.getWorldPosition(trV), { color: [1.5 * dark, 0.75 * dark, 0.22 * dark], width: 0.06, life: 0.5 });
+      if (!H.trHead) return; const c = EYES[v] || EYES.nishi, s = Math.sin(o.rotation.y), k = Math.cos(o.rotation.y); H.trHead.getWorldPosition(trV); const hx = trV.x + s * 0.12, hy = trV.y + 0.07, hz = trV.z + k * 0.12;
+      for (const e of [-1, 1]) trails.point(key + e, H.trEyes ? H.trHead.localToWorld(trV.copy(H.trEyes[e > 0 ? 1 : 0])).add(trGhost.position.set(s * 0.02, 0, k * 0.02)) : trV.set(hx + k * e * 0.035, hy, hz - s * e * 0.035), { color: c.map(q => q * dark), width: 0.014, life: 0.42, dot: 0.013 });
+    };
+    for (const e of enemies) if (e.hp > 0) eye('n' + e.aid, e.g, e.v, e.x, e.z);
+    for (const r of rNishi.values()) eye('c' + r.id, r.g, r.v, r.g.position.x, r.g.position.z);
+  }
+  trails.update(camera, now);
+}
 
 const barrels = [], lightPool = [];
-for (let i = 0; i < 4; i++) { const l = new THREE.PointLight(0xff9a3c, 0, 26, 1); scene.add(l); lightPool.push(l); }
+for (let i = 0; i < 4; i++) { const l = new THREE.PointLight(0xffa050, 0, 22, 1.7); scene.add(l); lightPool.push(l); }
 // Every light costs every lit pixel, even at intensity 0. The fire and torch lights only exist at night (and the torch
 // whenever it is on), so daytime frames skip them. Each material keeps a compiled shader per light setup, and both
 // setups are compiled while loading (warmShaders), so dusk and dawn do not stall.
@@ -1278,15 +1369,14 @@ function setNightLights(on) {
   if (on === lightsNight) return; lightsNight = on;
   campLight.visible = on; for (const l of lightPool) l.visible = on;
 }
-const barrelGeo = new THREE.CylinderGeometry(0.35, 0.35, 0.9, 14).translate(0, 0.45, 0);
-const barrelMat = new THREE.MeshStandardMaterial({ ...pbrSet('rust'), color: 0xc8b0a0, roughness: 1 }); // a rusted oil drum (CC0 ambientCG Rust009)
+const barrelGeo = drumGeo(THREE), barrelWood = woodGeo(THREE, 'drum');
+const barrelMat = new THREE.MeshStandardMaterial({ ...pbrSet('rust'), color: 0xc8b0a0, roughness: 1, side: THREE.DoubleSide }); // a rusted oil drum (CC0 ambientCG Rust009)
 function placeBarrel(x, z) {
   const g = new THREE.Group();
-  g.add(new THREE.Mesh(barrelGeo, barrelMat));
-  const fire = new THREE.Mesh(new THREE.ConeGeometry(0.3, 0.7, 7).translate(0, 1.2, 0), new THREE.MeshBasicMaterial({ color: 0xffa23a, fog: false }));
-  g.add(fire); g.position.set(x, 0, z); scene.add(g);
+  const y = groundAt(x, z), drum = new THREE.Mesh(barrelGeo, barrelMat), wood = new THREE.Mesh(barrelWood, woodMat); drum.castShadow = drum.receiveShadow = true; wood.rotation.y = x * 3; g.add(drum, wood);
+  const fire = fires.add({ x, y: y + 0.80, z, h: 1.0, w: 0.28, coal: 0.32 }); g.position.set(x, y, z); scene.add(g); // (fire.js)
   const light = lightPool.find(l => !barrels.some(b => b.light === l)) || null;
-  if (light) light.position.set(x, 2, z);
+  if (light) light.position.set(x, y + 1.7, z);
   barrels.push({ x, z, g, fire, light });
   refreshSafe();
 }
@@ -1304,7 +1394,7 @@ function buildBarrel() {
   if (player.veh) return say(t('Get out of the vehicle first.'));
   const cost = perk('mechanic') ? 3 : 4;
   if (inv.scrap < cost) return say(t('A fire barrel needs {c} scrap. You have {n}.', { c: cost, n: inv.scrap }));
-  if (!coop() && barrels.length >= 4) { const old = barrels.shift(); scene.remove(old.g); if (old.light) old.light.intensity = 0; refreshSafe(); say(t('Your oldest fire burned out.')); }
+  if (!coop() && barrels.length >= 4) { const old = barrels.shift(); fires.remove(old.fire); scene.remove(old.g); if (old.light) old.light.intensity = 0; refreshSafe(); say(t('Your oldest fire burned out.')); }
   const p = freeSpot(player.x - Math.sin(player.yaw) * 1.8, player.z - Math.cos(player.yaw) * 1.8, 0.6); if (!p) return say(t('No room here.'));
   inv.scrap -= cost; renderInv(); placeBarrel(p.x, p.z); if (coop()) { coopTrimBarrels(); net.barrel(p.x, p.z); }
   say(t('Fire barrel lit. Nishi will not come near it.')); sfx('pick');
@@ -1510,7 +1600,7 @@ function makeDriven(v) {
     wheels.push({ pivot, spin, front: i < m.steerWheels, flip: z < 0 ? -1 : 1 });
   });
   // headlamps: bright enough to light the road and kerbs some 40 m ahead (at 6 they lit almost nothing), aimed down the road
-  const heads = m.lights.head.map(([x, y, z]) => { const l = new THREE.SpotLight(0xfff1d6, 0, 90, 0.44, 0.5, 1.1); l.position.set(x + 0.12, y, z); l.target.position.set(x + 16, 0, z * 1.4); g.add(l, l.target); return l; });
+  const heads = m.lights.head.map(([x, y, z]) => { const l = new THREE.SpotLight(0xfff1d6, 0, 90, 0.44, 0.5, 1.1); l.position.set(x + 0.12, y, z); l.userData.air = 0.055; l.target.position.set(x + 16, 0, z * 1.4); g.add(l, l.target); return l; });
   // the headlamp beam on the road: a soft, warm pool reaching about 22 m ahead (light from a lamp just skims a flat road,
   // so the spotlights alone lit little asphalt); additive, shown with the lamps on, stronger at night
   let beam = null;
@@ -2083,7 +2173,7 @@ addEventListener('keydown', e => {
     if (drive && drive.heads.length) { drive.lightsOn = !drive.lightsOn; say(t(drive.lightsOn ? 'Headlights on.' : 'Headlights off.')); }
     else { torch.intensity = torch.intensity ? 0 : 3.2; say(t(torch.intensity ? 'Torch on.' : 'Torch off.')); }
   }
-  if (e.code === 'KeyV') { if (game.bat > 1) say(t('Your bat is already studded with nails.')); else if (inv.scrap < (perk('mechanic') ? 3 : 5)) say(t('Upgrading the bat needs {c} scrap.', { c: perk('mechanic') ? 3 : 5 })); else { inv.scrap -= perk('mechanic') ? 3 : 5; game.bat = 2; batMesh.children[1].material.color.setHex(0x8f8f95); renderInv(); say(t('Nail bat ready: hits twice as hard.')); sfx('pick'); } }
+  if (e.code === 'KeyV') { if (game.bat > 1) say(t('Your bat is already studded with nails.')); else if (inv.scrap < (perk('mechanic') ? 3 : 5)) say(t('Upgrading the bat needs {c} scrap.', { c: perk('mechanic') ? 3 : 5 })); else { inv.scrap -= perk('mechanic') ? 3 : 5; game.bat = 2; batMesh.studs(true); renderInv(); say(t('Nail bat ready: hits twice as hard.')); sfx('pick'); } }
 });
 addEventListener('keyup', e => { keys[e.code] = false; if (e.code === 'KeyH') hornStop(); if (e.code === 'KeyB') vchat?.setPTT(false); });
 // no mouse or trackpad look (the owner's choice): the arrow keys look around, on foot and in a vehicle. A click still
@@ -2210,8 +2300,8 @@ for (let i = 0; i < DROPS; i++) { dropOff[i * 3] = rand(-28, 28); dropOff[i * 3 
 const rainGeo = new THREE.BufferGeometry(); rainGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(DROPS * 6), 3));
 const rainMat = new THREE.LineBasicMaterial({ color: 0xb8c8d8, transparent: true, opacity: 0 });
 const rainLines = new THREE.LineSegments(rainGeo, rainMat); rainLines.frustumCulled = false; scene.add(rainLines);
-const floodMesh = new THREE.Mesh(new THREE.PlaneGeometry(2400, 2400).rotateX(-Math.PI / 2), new THREE.MeshPhongMaterial({ color: 0x6d6a4c, transparent: true, opacity: 0.84, shininess: 120, specular: 0x9a9a80 }));
-floodMesh.visible = false; floodMesh.receiveShadow = true; scene.add(floodMesh);
+const floodMesh = new THREE.Mesh(new THREE.PlaneGeometry(2400, 2400).rotateX(-Math.PI / 2), water.material('flood'));
+floodMesh.visible = false; scene.add(floodMesh);
 function updateWeather(dt, hours) {
   const W = weather;
   if (!coop() && game.day === 1 && game.t >= 14 && !W.did1) { W.did1 = true; W.target = 0.95; W.left = 2.6; say(t('The sky turns black over Dhaka. Monsoon rain is coming.')); }
@@ -2278,7 +2368,7 @@ function resetWorld() {
   if (player.veh) { scene.remove(drive.g); drive.g.traverse(o => { if (o.material && o.material.userData) o.material.userData.gone = true; }); drive.pv.destroy(); player.veh.driven = false; gAdd(vehGrid, player.veh.id, player.veh.x, player.veh.z); player.veh = null; drive = null; }
   enemies.splice(0).forEach(e => { scene.remove(e.g); ai.removeAgent(e.aid); });
   dogs.splice(0).forEach(dg => { scene.remove(dg.g); ai.removeAgent(dg.aid); });
-  barrels.splice(0).forEach(b => { scene.remove(b.g); if (b.light) b.light.intensity = 0; });
+  barrels.splice(0).forEach(b => { fires.remove(b.fire); scene.remove(b.g); if (b.light) b.light.intensity = 0; });
   refreshSafe();
   for (const n of Object.values(npcObjs)) { // survivors back at their stalls
     ai.removeAgent(n.aid); n.x = n.hx; n.z = n.hz; n.g.position.set(n.hx, 0, n.hz); n.atPost = !!n.post; n.holding = false;
@@ -2287,7 +2377,7 @@ function resetWorld() {
   addaStage.reset(false); // the old kettle back on the stove
   spawnT = 0; dogT = 0;
   loot.forEach((l, i) => { l.empty = 0; setCrate(i); }); crates.instanceMatrix.needsUpdate = true;
-  batMesh.visible = true; batMesh.children[1].material.color.setHex(0xc8a06a);
+  batMesh.visible = true; batMesh.studs(false);
 }
 function newGame(char, opts = {}) { // opts.story: false starts no story (dev mode)
   const wasStory = !!(game && game.story); // (the start screen's background game is not a story run)
@@ -2312,7 +2402,7 @@ function loadGame(d) {
   for (const [i, t] of d.loot || []) if (loot[i]) { loot[i].empty = t; setCrate(i); }
   crates.instanceMatrix.needsUpdate = true;
   for (const [x, z] of d.barrels || []) placeBarrel(x, z);
-  if (game.bat > 1) batMesh.children[1].material.color.setHex(0x8f8f95);
+  if (game.bat > 1) batMesh.studs(true);
   rebuildPlayerModel();
   { const esc = metro.escapeTrack(player.x, player.z, player.y); if (esc) placePlayer(esc.x, esc.y, esc.z); }
   if (d.driving >= 0 && veh[d.driving]) enterVehicle(veh[d.driving]);
@@ -2322,6 +2412,7 @@ function loadGame(d) {
 // ================================================================ graphics quality: 2 high, 1 medium, 0 low
 let gfx = START_GFX, roadWet = 0, roadWetShown = 0, dayNow = 1;
 // Adaptive resolution: the frame loop scales the pixel ratio (resScale x the quality's basePR) to hold about 60 fps.
+let scatter = null, scatterStale = false;
 let basePR = 1, resScale = 1;
 // It never drops below 0.7 of the screen's CSS pixels: lower looked blocky and jagged.
 const RES_MIN = 0.9; // (lower looked blurry and pixelated)
@@ -2330,8 +2421,47 @@ function applyRes() {
   renderer.setPixelRatio(pr); composer.setPixelRatio(pr); renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight);
   fxaa.material.uniforms.resolution.value.set(1 / (innerWidth * pr), 1 / (innerHeight * pr));
 }
+// ---- the city mirrored in the water (water.js mirror): what is worth mirroring goes on its layer as it joins the scene;
+// flat ground, small street props, lines and glows stay out. Drawn small, and not at all while no water is in view.
+const MIRROR_Q = [{ scale: 0.35, every: 2 }, { scale: 0.5, every: 2 }, { scale: 0.75, every: 2 }]; // Low, Medium, High
+const mirSeen = new WeakSet(), lakeBox = waterPolys.map(w => new THREE.Box3(new THREE.Vector3(w.minx, 0, w.minz), new THREE.Vector3(w.maxx, 0.1, w.maxz))), mirFr = new THREE.Frustum(), mirM4 = new THREE.Matrix4(); let mirT = 0, lakesNear = [];
+hemi.layers.enable(MIRROR); sun.layers.enable(MIRROR);
+for (const t of flatTiles.values()) for (const m of t.meshes) m.userData.noMirror = true;
+const mirFolk = [];
+// a road tile is nearly all flat ground: only what stands up from it (bridges, flyovers, railings) is mirrored, as a
+// child with the same vertices and a shorter index
+function raisedOnly(m) {
+  const g = m.geometry, I = g.index?.array, P = g.attributes.position; if (!I) return; const keep = [];
+  for (let i = 0; i < I.length; i += 3) if (Math.max(P.getY(I[i]), P.getY(I[i + 1]), P.getY(I[i + 2])) > 0.7) keep.push(I[i], I[i + 1], I[i + 2]);
+  if (!keep.length) return;
+  const h = new THREE.BufferGeometry(); for (const k in g.attributes) h.setAttribute(k, g.attributes[k]); h.setIndex(new THREE.BufferAttribute(I.constructor.from(keep), 1)); h.boundingSphere = g.boundingSphere;
+  const c = new THREE.Mesh(h, m.material); c.layers.set(MIRROR); c.matrixAutoUpdate = false; m.add(c); c.updateMatrixWorld(true); g.addEventListener('dispose', () => h.dispose());
+}
+function mirrorCity() {
+  if (performance.now() > mirT) {
+    mirT = performance.now() + 500; lakesNear = lakeBox.filter(b => b.distanceToPoint(camera.position) < 200);
+    for (const o of scene.children) {
+      if (mirSeen.has(o)) continue; mirSeen.add(o);
+      if (o === sky || o === floodMesh || o === camera || o.isLight || o.isLine || o.userData.noMirror || (o.isMesh && o.material.transparent)) continue;
+      if (o.isMesh && o.geometry.attributes.aSurf) { raisedOnly(o); continue; } // roads.js
+      let skin = false; o.traverse(c => { if (c.isSkinnedMesh) skin = true; if (!c.isLight && !c.isSprite && !c.isLine) c.layers.enable(MIRROR); });
+      if (skin) mirFolk.push([o, true]);
+    }
+    for (let i = mirFolk.length - 1; i >= 0; i--) { // people, dogs and Nishi: only those close by
+      const F = mirFolk[i], o = F[0]; if (!o.parent) { mirFolk.splice(i, 1); mirSeen.delete(o); continue; }
+      const on = o.getWorldPosition(_v).distanceTo(camera.position) < 30; if (on !== F[1]) { F[1] = on; o.traverse(c => { if (c.isMesh) on ? c.layers.enable(MIRROR) : c.layers.disable(MIRROR); }); }
+    }
+  }
+  const flood = floodMesh.visible; let near = flood;
+  if (!flood && lakesNear.length) { // a lake or river within 200 m and in view
+    mirFr.setFromProjectionMatrix(mirM4.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse.copy(camera.matrixWorld).invert()));
+    near = lakesNear.some(b => mirFr.intersectsBox(b));
+  }
+  if (!flood && gfx > 0 && roadWet > 0.25) near = true; // wet streets: the puddles use the picture too
+  water.mirror({ renderer, scene, camera, y: flood ? floodMesh.position.y : 0.012, kind: flood ? 'flood' : 'lake', near, ...MIRROR_Q[gfx] });
+}
 function setQuality(q, remember = true) {
-  gfx = q;
+  gfx = q; bump.set(q > 0); // walls: relief on Medium and High; the roads keep theirs
   VR = VIEW_R * VIEW_SCALE[q]; camera.far = VR + 250; camera.updateProjectionMatrix(); sky.scale.setScalar(VR + 200); // pools pick VR up on their next refresh
   wallMats = q === 2 ? wallStd : wallLam;
   world.setMaterials({ wall: wallMats }); // loaded tiles now, new tiles from here on
@@ -2340,7 +2470,8 @@ function setQuality(q, remember = true) {
   // per pixel, so the cheaper filter matters more than the map size); low has none.
   const st = q === 2 ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap, ext = q === 2 ? 90 : 55;
   if (renderer.shadowMap.type !== st) { renderer.shadowMap.type = st; scene.traverse(o => { const m = o.material; if (m) for (const x of Array.isArray(m) ? m : [m]) x.needsUpdate = true; }); }
-  Object.assign(sun.shadow.camera, { left: -ext, right: ext, top: ext, bottom: -ext }); sun.shadow.camera.updateProjectionMatrix();
+  Object.assign(sun.shadow.camera, { left: -ext, right: ext, top: ext, bottom: -ext }); sun.shadow.camera.updateProjectionMatrix(); sunSoftness(sun);
+  aoPass.set([0, 7, 12][q]); scatter?.set(q); volPass.set([0, 12, 20][q], [0.34, 0.4, 0.5][q]); finish.set([3, 4, 5][q], [0.25, 0.25, 0.5][q]); for (const t of [composer.renderTarget1, composer.renderTarget2]) { const n = q === 2 ? 4 : 0; if (t.samples !== n) { t.samples = n; t.dispose(); } }
   sun.castShadow = q > 0; sun.shadow.mapSize.set(q === 2 ? 2048 : 1024, q === 2 ? 2048 : 1024); sun.shadow.map?.dispose(); sun.shadow.map = null; renderer.shadowMap.needsUpdate = true;
   fxaa.enabled = q < 2;
   if (remember) try { localStorage.setItem('nishiGfx2', q); } catch { /* not saved */ } // (v2: an automatic drop used to be saved as the player's choice)
@@ -2445,7 +2576,21 @@ function update(dt) {
   headMat.emissiveIntensity = (1 - dayRaw) * 2.2; glowMat.opacity = (1 - dayRaw) * 0.55;
   skyU.sunDir.value.copy(sun.position).sub(sun.target.position).normalize();
   skyU.sunCol.value.setRGB(1.0, 0.82 + 0.15 * dayRaw, 0.55 + 0.35 * dayRaw).multiplyScalar(dayRaw * (1 - W.rain * 0.85));
-  bloom.enabled = gfx === 2 && (dayRaw < 0.6 || W.flash > 0); gps.setOpacity(0.8 + 0.2 * dayRaw); bloom.strength = 0.25 + (1 - dayRaw) * 0.55;
+  { // which sky shows: by the sun's height; the sunset picture at dawn and dusk
+    const d = smooth(0.12, 0.42, el), n = 1 - smooth(-0.2, 0.02, el), w = skyU.mixW.value;
+    w.set(skyU.dayT.value ? d : 0, skyU.duskT.value ? (1 - d) * (1 - n) : 0, skyU.nightT.value ? n : 0, (1 - W.rain * 0.9) * (1 - Math.min(1, W.flash * 3)));
+    const u = Math.atan2(skyU.sunDir.value.z, skyU.sunDir.value.x) / (2 * Math.PI) + 0.5; skyU.yaw.value.set(u - SKY_SUN[0], u - SKY_SUN[1]);
+  }
+  { const env = dayRaw < 0.2 && envSky.night ? envSky.night : envSky.day; for (const m of ROAD_MATS) { if (m.envMap !== env) { m.envMap = env; m.needsUpdate = true; } m.envMapIntensity = 0.2 * (0.12 + 0.88 * day); } } // the sky's light on the road
+  { // the air: strong shafts from a low sun and in the wet air after rain, a faint haze at noon, none under ground
+    const low = 1 - smooth(0.2, 0.8, el), k = inTunnel ? 0 : smooth(0.0, 0.12, el) * (0.14 + 0.95 * low) * (1 + 0.6 * roadWet) * (1 - W.rain * 0.8);
+    volPass.light({ sun: k, warm: low, color: sun.color, spots: drive ? [...drive.heads, torch] : [torch], points: [campLight, ...lightPool], time: windTime.value });
+  }
+  fires.update({ camera, dt, rain: W.rain, flood: W.flood > 0.13 ? W.flood : -9, day, height: renderer.domElement.height });
+  shimmer.place(gfx === 2);
+  water.update({ day, rain: W.rain, flood: floodMesh.visible });
+  bloom.enabled = gfx > 0; bloom.strength = 0.30 + (1 - dayRaw) * 0.55; bloom.threshold = lerp(0.85, 3.2, dayRaw); /* (by day only glints and fire: sunlit walls are far brighter than white) */ gps.setOpacity(0.8 + 0.2 * dayRaw);
+  finish.grade({ day: dayRaw, dusk, rain: W.rain });
   updateCrows(dt, dayRaw); auditOv.update(player.x, player.z);
   windTime.value += dt; windPower.value = 1 + 2 * weather.rain; // tree sway: a breeze, up to a storm in heavy rain
   rigProps.update(dt, player.x, player.z, weather.rain);
@@ -2475,9 +2620,9 @@ function update(dt) {
   const night = dayRaw < 0.15;
   if (drone) drone.gain.value = (1 - dayRaw) * 0.085;
   updateAmbience(dt, dayRaw);
-  { const env = dayRaw < 0.2 && envSky.night ? envSky.night : envSky.day; if (scene.environment !== env) scene.environment = env; }
+  { const env = dayRaw < 0.2 && envSky.night ? envSky.night : envSky.day; if (scene.environment !== env) scene.environment = env; scene.environmentIntensity = 0.38 + 0.62 * dayRaw; } // (dimmer at night: the picture is of a lit city, this one is dark)
   roadWet = clamp(roadWet + (weather.rain > 0.15 ? 0.25 * weather.rain : -0.012) * dt, 0, 1); // soaks fast, dries slowly
-  if (Math.abs(roadWet - roadWetShown) > 0.01) { roadWetShown = roadWet; for (const m of ROAD_MATS) m.color.setScalar(1 - 0.38 * roadWet); }
+  if (Math.abs(roadWet - roadWetShown) > 0.01) { roadWetShown = roadWet; ROAD_BUMP.wet.value = roadWet; } // (roads.js: darker, shining, with puddles)
 
   if (night) {
     if (!nightWarned) { nightWarned = true; say(t('Night falls. The Nishi are walking. Stay near fire, or keep moving.')); }
@@ -2583,14 +2728,12 @@ function update(dt) {
   let nearFire = false;
   for (const b of barrels) {
     if (Math.hypot(b.x - player.x, b.z - player.z) < 6) nearFire = true;
-    if (b.light) b.light.intensity = (2.6 + Math.sin(performance.now() / 70 + b.x) * 0.5) * lerp(1, 0.25, day) * (W.flood > 0.6 ? 0 : 1);
-    b.fire.scale.y = 1 + Math.sin(performance.now() / 90 + b.z) * 0.15;
+    if (b.light) b.light.intensity = FIRE_LIGHT * fires.light(b.fire) * lerp(1, 0.25, day); // beats with the flame
   }
   // survivor camps: one shared light follows the nearest camp
   let nc = null, ncd = 70;
   for (const n of Object.values(npcObjs)) {
     const d = Math.hypot(n.fx - player.x, n.fz - player.z); if (d < 6) nearFire = true; if (d < ncd) { ncd = d; nc = n; }
-    n.flame.scale.y = 1 + Math.sin(performance.now() / 90 + n.fx) * 0.15;
     if (n.onLaunch || n.gone || n.guide) continue; // on the launch (updateLaunchNpcs), gone into the river, or leading the way in the tunnel (updateTunnelGuide)
     if (n.cellar) { // Ayesha by the open cellar door, beckoning (until the tunnel)
       n.x = n.cellar.x; n.z = n.cellar.z; n.g.position.set(n.x, 0.1, n.z); n.g.rotation.y = Math.atan2(player.x - n.x, player.z - n.z);
@@ -2624,7 +2767,7 @@ function update(dt) {
       if (airTea.ch) { const talk = dv < 2.8; airTea.g.rotation.y = talk ? Math.atan2(player.x - P0.x, player.z - P0.z) : P0.yaw; airTea.ch.play(talk ? 'Talk' : 'StirTea', 0.4); airTea.ch.update(dt); }
     }
   }
-  if (nc) { campLight.position.set(nc.fx, 2, nc.fz); campLight.intensity = (2.4 + Math.sin(performance.now() / 70) * 0.4) * lerp(1, 0.2, day); } else campLight.intensity = 0;
+  if (nc) { campLight.position.set(nc.fx, nc.flame.y + 0.75, nc.fz); campLight.intensity = FIRE_LIGHT * 0.85 * fires.light(nc.flame) * lerp(1, 0.2, day); } else campLight.intensity = 0;
   if (S.food > 50 && S.water > 50) S.hp += dt * (nearFire ? 1.5 : 0.25) * (perk('doctor') ? 1.5 : 1);
   if (player.veh) updatePlayerModel(dt, false, false);
   batMesh.visible = !player.veh && !game.tp && !metro.riding();
@@ -2651,7 +2794,8 @@ function update(dt) {
       if (e.v === 'chaya') e.ch.setOpacity((0.45 + 0.2 * Math.sin(e.ph * 3.1) * Math.sin(e.ph * 7.3) + (Math.random() < 0.04 ? -0.3 : 0)) * a.fade); // a flickering shadow
       if (d < 120) e.ch.update(dt);
     }
-    e.ph += dt * (e.v === 'daanob' ? 1.6 : 3); e.g.position.set(e.x, e.y + (e.ch?.walker ? 0 : Math.sin(e.ph) * (e.v === 'daanob' ? 0.04 : 0.12) + 0.1) + (e.y < 1 ? W.flood * 0.5 : 0), e.z); // (the walking ghosts keep their feet down) e.g.rotation.y = a.yaw;
+    e.ph += dt * (e.v === 'daanob' ? 1.6 : 3); e.g.position.set(e.x, e.y + (e.ch?.walker ? 0 : Math.sin(e.ph) * (e.v === 'daanob' ? 0.04 : 0.12) + 0.1) + (e.y < 1 ? W.flood * 0.5 : 0), e.z); // (the walking ghosts keep their feet down)
+    e.g.rotation.y = a.yaw;
     // vehicles: one hit breaks a Nishi; a Daanob takes damage by speed (1 s between hits) and needs a fast ram
     e.hitT -= dt;
     if (e.hp > 0 && e.hitT <= 0 && v && D && Math.abs(D.speed) > 4 && d < VT[v.t].hl + 0.6 && Math.abs(e.y - (v.y || 0)) < 2) {
@@ -2665,8 +2809,7 @@ function update(dt) {
   for (let i = 0; i < loot.length; i++) if (loot[i].empty > 0) { loot[i].empty -= dt; if (loot[i].empty <= 0) { setCrate(i); crates.instanceMatrix.needsUpdate = true; } }
 
   swingT = Math.max(0, swingT - dt);
-  const sw = swingT > 0 ? Math.sin((1 - swingT / 0.45) * Math.PI) : 0;
-  batMesh.rotation.set(-0.5 - sw * 1.3, sw * 0.9, -0.35 - sw * 0.6);
+  poseBat(batMesh, swingT);
 
   if (airTea && director.pickupWait() && !player.veh && !ride && !seatIn) { // Saadad waits at the gate until Asif's car comes
     const c = airTea.st.W(0, 3), dx = player.x - c.x, dz = player.z - c.z, d = Math.hypot(dx, dz), R = 32;
@@ -2698,7 +2841,7 @@ function update(dt) {
   if (cratesDirty) refreshCrates(crateAt.x, crateAt.z); // a crate emptied or refilled
   monuments.tick(dt, !!game.story && game.story.beat < BEAT.DAY1 && !blackout); // the fountains run on the normal day, until the white light
   slowT -= dt;
-  if (slowT <= 0) { slowT = 0.3; updateRoute(false); world.update(player.x, player.z); streamBusy = world.stats().pending > 0; refreshVehicles(player.x, player.z); syncParked(player.x, player.z); syncAiVehicles(player.x, player.z); refreshFurniture(player.x, player.z); fuel.update(player.x, player.z, VR + 60, blackout ? 0 : 1 - dayNow); marks.update(player.x, player.z, VR + 60, blackout ? 0 : 1 - dayNow); monuments.update(player.x, player.z, VR + 60, blackout ? 0 : 1 - dayNow, dayNow); /* the white light: every lamp and sign dies */ refreshTrees(player.x, player.z); refreshCrates(player.x, player.z); for (const t of flatTiles.values()) for (const m of t.meshes) { const g = m.geometry; if (!g.boundingSphere) g.computeBoundingSphere(); const bs = g.boundingSphere; m.visible = Math.hypot(bs.center.x - player.x, bs.center.z - player.z) - bs.radius < VR + 100; } metro.setVisibleAround(player.x, player.z, VR + 150); updateBarks(); updateNightCall(0.3); }
+  if (slowT <= 0) { slowT = 0.3; updateRoute(false); world.update(player.x, player.z); streamBusy = world.stats().pending > 0; if (scatterStale && !streamBusy) { scatterStale = false; scatter.refresh(); } refreshVehicles(player.x, player.z); syncParked(player.x, player.z); syncAiVehicles(player.x, player.z); refreshFurniture(player.x, player.z); fuel.update(player.x, player.z, VR + 60, blackout ? 0 : 1 - dayNow); marks.update(player.x, player.z, VR + 60, blackout ? 0 : 1 - dayNow); monuments.update(player.x, player.z, VR + 60, blackout ? 0 : 1 - dayNow, dayNow); /* the white light: every lamp and sign dies */ refreshTrees(player.x, player.z); refreshCrates(player.x, player.z); for (const t of flatTiles.values()) for (const m of t.meshes) { const g = m.geometry; if (!g.boundingSphere) g.computeBoundingSphere(); const bs = g.boundingSphere; m.visible = Math.hypot(bs.center.x - player.x, bs.center.z - player.z) - bs.radius < VR + 100; } metro.setVisibleAround(player.x, player.z, VR + 150); updateBarks(); updateNightCall(0.3); }
 
   if (S.hp <= 0 && !game.dead) die();
 }
@@ -2812,10 +2955,8 @@ function rebuildPlayerModel() {
   playerChar = charOK ? makeCharacter({ ...personOpts(game.char), model: 'player' }) : null; // the owner's player model (characters.js PEOPLE), else the dressed rig
   playerModel = playerChar ? playerChar.root : buildPerson(personOpts(game.char)); playerModel.visible = false; scene.add(playerModel);
   if (playerChar && playerChar.handR) { // the cricket bat in the right fist (third-person view)
-    const bat = new THREE.Group(), wood = new THREE.MeshLambertMaterial({ color: game.bat > 1 ? 0x8f8f95 : 0xc8a06a });
-    const blade = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.03, 0.44), wood); blade.position.z = 0.34;
-    const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.02, 0.2, 8).rotateX(Math.PI / 2), new THREE.MeshLambertMaterial({ color: 0x222222 })); grip.position.z = 0.04;
-    bat.add(blade, grip); bat.position.y = 0.08; playerChar.handR.add(bat); playerChar.bat = bat;
+    const bat = new THREE.Group(), B = makeBat(THREE); B.studs(game.bat > 1); B.rotation.x = Math.PI / 2; B.position.z = 0.13; bat.add(B);
+    bat.position.y = 0.08; playerChar.handR.add(bat); playerChar.bat = bat;
   }
 }
 // ---- directional locomotion for the rigged characters: forward (Walk, Jog, Run, Sprint), backward (WalkBack, RunBack)
@@ -3360,7 +3501,7 @@ const addaStage = (() => {
       const S0 = st(), n = R(); if (!S0 || !n) return;
       if (game.story && game.story.beat > 2 && !done) set(true); // past the adda (a rejoin, a load): the props where it left them
       const near = Math.hypot(player.x - S0.x, player.z - S0.z) < 90;
-      if (near) { S0.B.steam.update(dt); const k = 1 + Math.sin(performance.now() / 80) * 0.12; S0.B.fire.scale.set(k, 1, k); S0.B.mouth.scale.y = k; }
+      if (near) { S0.B.steam.update(dt); }
       for (let i = fly.length - 1; i >= 0; i--) { // an arc into Rahim's hand
         const q = fly[i]; q.t = Math.min(1, q.t + dt / 0.9); { const y = n.g.rotation.y; V.set(n.x + Math.sin(y) * 0.42, 1.28, n.z + Math.cos(y) * 0.42); }
         q.obj.position.lerpVectors(q.from, V, q.t); q.obj.position.y += Math.sin(Math.PI * q.t) * 0.6; q.obj.rotation.y += dt * 4;
@@ -3490,7 +3631,7 @@ function coopApplyRoom(m) {
   const left = new Map((m.loot || []).map(r => [r[0], +r[1] || 0]));
   loot.forEach((l, i) => { const e = left.get(i) || 0, was = l.empty > 0; l.empty = e; if (was !== e > 0) setCrate(i); });
   crates.instanceMatrix.needsUpdate = true;
-  barrels.splice(0).forEach(b => { scene.remove(b.g); if (b.light) b.light.intensity = 0; });
+  barrels.splice(0).forEach(b => { fires.remove(b.fire); scene.remove(b.g); if (b.light) b.light.intensity = 0; });
   for (const b of m.barrels || []) placeBarrel(+b[0], +b[1]);
   refreshSafe();
   coopQuest(m.quest, false);
@@ -3548,7 +3689,7 @@ net.on('host', h => {
 net.on('loot', m => { const l = loot[m.i]; if (!l) return; const was = l.empty > 0; l.empty = +m.left || DAY_SECONDS * 1.5; if (!was) { setCrate(m.i); crates.instanceMatrix.needsUpdate = true; } });
 net.on('barrel', m => {
   const near = (x, z) => barrels.findIndex(b => Math.abs(b.x - x) < 0.35 && Math.abs(b.z - z) < 0.35);
-  for (const [x, z] of m.drop || []) { const i = near(x, z); if (i >= 0) { const b = barrels.splice(i, 1)[0]; scene.remove(b.g); if (b.light) b.light.intensity = 0; } }
+  for (const [x, z] of m.drop || []) { const i = near(x, z); if (i >= 0) { const b = barrels.splice(i, 1)[0]; fires.remove(b.fire); scene.remove(b.g); if (b.light) b.light.intensity = 0; } }
   if (near(m.x, m.z) < 0) placeBarrel(m.x, m.z); else refreshSafe();
   if (m.by !== net.id && Math.hypot(m.x - player.x, m.z - player.z) < 60) say(tpl(pick('{n} lit a fire barrel.', '{n} আগুনের ড্রাম জ্বালিয়েছেন।'), { n: net.players.get(m.by)?.name || '?' }));
 });
@@ -4429,7 +4570,7 @@ function conRun(line) {
   }
 }
 
-function coopTrimBarrels() { while (barrels.length > 32) { const b = barrels.shift(); scene.remove(b.g); if (b.light) b.light.intensity = 0; } refreshSafe(); }
+function coopTrimBarrels() { while (barrels.length > 32) { const b = barrels.shift(); fires.remove(b.fire); scene.remove(b.g); if (b.light) b.light.intensity = 0; } refreshSafe(); }
 
 // ================================================================ start
 await stage('Drawing the city map…', 90);
@@ -4465,6 +4606,10 @@ const clock = new THREE.Clock();
 const frameMs = [];
 let fpsN = 0, fpsT = 0, tuned = false, slowWins = 0, fastWins = 0, calm = 0, fxaaWait = 0, saveT = 20, shadowTick = 0, playT = 0;
 renderer.shadowMap.autoUpdate = false; renderer.shadowMap.needsUpdate = true;
+// grass, weeds, leaves, stones and litter round the player (scatter.js)
+const stallSpots = Object.values(stalls).filter(Boolean).map(s => s.W(0, -0.5));
+scatter = createScatter({ THREE, scene, M, roads: GROUND_ROADS, trees: scatterTrees, inWater, groundAt, time: windTime, wind: windPower, solid: (x, z) => insideBuilding(x, z) || monuments.blocks(x, z, 0.2) || stallSpots.some(p => Math.hypot(p.x - x, p.z - z) < 2.7) });
+world.onTileLoaded(() => { scatterStale = true; });
 setQuality(gfx, false);
 async function warmShaders() { // compile the night and day light setups up front (see setNightLights)
   for (const on of [true, false]) { setNightLights(on); torch.visible = on; try { await renderer.compileAsync(scene, camera); } catch { /* compiled on first use */ } }
@@ -4523,7 +4668,9 @@ function frame() {
     // beside the head were cut away)
     const inCab = !game.tp && !!(drive || ride || seatIn), nn = inCab ? 0.05 : 0.25, fov = inCab ? 62 : 70; // and a slightly narrower view: the windscreen fills more of it
     if (camera.near !== nn || camera.fov !== fov) { camera.near = nn; camera.fov = fov; camera.updateProjectionMatrix(); } }
-  if (bloom.enabled || fxaa.enabled) composer.render(); else renderer.render(scene, camera);
+  scatter?.update(camera, gfx ? 1.5 : 0.8);
+  mirrorCity();
+  drawTrails(); composer.render(); // (always: the colour grade is part of its last pass)
   requestAnimationFrame(frame);
 }
 frame();
@@ -4687,7 +4834,7 @@ for (const b of document.querySelectorAll('.langBtn')) b.onclick = () => { setLa
 refreshLang();
 $('prog').firstChild.style.width = '100%';
 $('go').disabled = false; $('dev').disabled = false;
-window.__game = { roadside, navRoute, NAVG, placePlayer, groundAt, insideBuilding, vo: VO, voPlay, traffic, stalls, addaStage, director, marks, monuments, tunnel, get storyTrain() { return storyTrain; }, head, voices, scape, barks, botsMap: bots, get AC() { return AC; }, mix: { get BUS() { return BUS; }, get engine() { return engine; }, get drive() { return drive; }, pause, VOL, MIX_TRIM, SND_TRIM, SND, mixLevels, sfx, playSnd, tone, noiseBurst, hornStart: () => hornStart(), hornStop: () => hornStop() }, get dayNow() { return dayNow; }, player, S, inv, get game() { return game; }, get gfx() { return gfx; }, setQuality, get resScale() { return resScale; }, camera, renderer, scene, composer, bloom, sun, planTiles: (x, z) => world.update(x, z), world, prepareArea, weather, veh, enemies, dogs, ai, get aiMs() { return aiMs; }, spawnNishi: (variant, x = player.x + 30, z = player.z) => spawnNishi(variant || 'nishi', x, z), loot, npcObjs, setTime: t => { game.t = t; }, get cityMap() { return cityMap; }, roads, props, rigProps, metro, moveVehicle(v, x, z, y, a) {
+window.__game = { roadside, navRoute, NAVG, placePlayer, groundAt, insideBuilding, vo: VO, voPlay, traffic, stalls, addaStage, director, marks, monuments, tunnel, get storyTrain() { return storyTrain; }, head, voices, scape, barks, botsMap: bots, get AC() { return AC; }, mix: { get BUS() { return BUS; }, get engine() { return engine; }, get drive() { return drive; }, pause, VOL, MIX_TRIM, SND_TRIM, SND, mixLevels, sfx, playSnd, tone, noiseBurst, hornStart: () => hornStart(), hornStop: () => hornStop() }, get dayNow() { return dayNow; }, player, S, inv, get game() { return game; }, get gfx() { return gfx; }, setQuality, get resScale() { return resScale; }, camera, renderer, scene, composer, bloom, sun, planTiles: (x, z) => world.update(x, z), world, prepareArea, weather, veh, enemies, dogs, ai, get aiMs() { return aiMs; }, spawnNishi: (variant, x = player.x + 30, z = player.z) => spawnNishi(variant || 'nishi', x, z), loot, npcObjs, setTime: t => { game.t = t; }, get cityMap() { return cityMap; }, water, MIRROR_Q, scatter, fires, shimmer, barrels, finish, trails, swing: () => swing(), get roadWet() { return roadWet; }, set roadWet(v) { roadWet = v; }, aoPass, volPass, torch, lightPool, bump, ROAD_BUMP, roads, props, rigProps, metro, moveVehicle(v, x, z, y, a) {
   if (v.driven && drive && drive.v === v) { Object.assign(v, { x, z, y: y || 0, a }); drive.pv.teleport(x, y || 0, z, a); drive.dry = { x, y: y || 0, z, a }; player.x = x; player.z = z; player.y = y || 0; return; }
   gDel(vehGrid, v.id, v.x, v.z); Object.assign(v, { x, z, y, a, pitch: 0, roll: 0 }); gAdd(vehGrid, v.id, x, z);
   if (physParked.has(v.id)) phys.addParked(v.id, v.t, x, y || 0, z, a); // addParked replaces the old body

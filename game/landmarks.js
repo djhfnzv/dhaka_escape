@@ -737,7 +737,7 @@ export function createVoyage({ x, z, a, river = RIVER, inWater = null, VC = LN.V
 }
 
 // ================================================================ the module
-export function createLandmarks({ THREE, scene, launchAt, createCanvas = () => document.createElement('canvas'), inWater = null }) {
+export function createLandmarks({ THREE, scene, launchAt, createCanvas = () => document.createElement('canvas'), inWater = null, water = null }) {
   const T = textures(THREE, createCanvas);
   const mats = {
     body: new THREE.MeshLambertMaterial({ vertexColors: true }),
@@ -751,7 +751,7 @@ export function createLandmarks({ THREE, scene, launchAt, createCanvas = () => d
     fort: new THREE.MeshLambertMaterial({ map: T.fort, vertexColors: true, emissive: 0xffffff, emissiveMap: T.fort, emissiveIntensity: 0.04 }),
     fortpath: new THREE.MeshLambertMaterial({ map: T.fortpath, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
     deck: new THREE.MeshLambertMaterial({ map: T.deck, vertexColors: true, emissive: 0xffffff, emissiveMap: T.deck, emissiveIntensity: 0.18 }),
-    water: new THREE.MeshPhongMaterial({ map: T.water, shininess: 80, specular: 0x88aacc }),
+    water: water || new THREE.MeshPhongMaterial({ map: T.water, shininess: 80, specular: 0x88aacc }), // water.js
     sign: new THREE.MeshLambertMaterial({ map: T.sign, emissive: 0xffffff, emissiveMap: T.sign, emissiveIntensity: 0.2 }),
     glow: new THREE.MeshBasicMaterial({ vertexColors: true }),
   };
