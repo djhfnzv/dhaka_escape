@@ -9,11 +9,3 @@ start-multiplayer.bat
 game/dev/
 game/world_test/
 game/dhaka.json
-# model files the game does not load (kept in the repo for later use)
-game/assets/characters/ayesha.glb
-game/assets/characters/mufti.glb
-game/assets/characters/rahim.glb
-game/assets/characters/player_low.glb
-game/assets/rigged/trees/
-game/assets/rigged/props/cable_span_rig.glb
-game/assets/rigged/props/utility_pole_rig.glb

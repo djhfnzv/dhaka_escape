@@ -508,7 +508,7 @@ function wrapAnimated(root, clips, extra) {
     actions[c.name] = a;
   }
   let current = null, base = null;
-  const api = {
+  const api = root.person = { // (root.person: from the model back to its driver, for the feet, main.js cullFolk)
     root, mixer, actions, ...extra,
     // play a looping clip, cross-fading from the current one
     play(name, fade = 0.25, speed = 1) {

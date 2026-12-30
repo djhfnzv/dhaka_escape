@@ -1,5 +1,7 @@
 # Asset download plan (CC0), awaiting approval
 
+(2026-12-30: `game/assets/props/`, `nature/plant.glb`, `radio_static.mp3` and `metro_brake.ogg` were removed because the game never loaded them. Git history has them, up to commit 1ce85e3.)
+
 Status: **approved and executed on 2026-12-10.** Trees use Option A (Kenney Nature Kit) and the furniture kit is included.
 All downloaded byte counts matched this plan (Poly Haven files were also md5-checked).
 The record of what was produced is `game/assets/LICENSES.md`. How the final picks differ from the planned names:

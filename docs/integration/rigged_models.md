@@ -11,7 +11,7 @@ Vehicles face **+x**, animals **+z**, props have their front on **+z**. Everythi
 - **Props:** `game/rigprops.js`, near the player only: shutters (half up, rattling when the shop is searched) and gates on shop fronts, laundry lines and flags on some low roofs, raised boom barriers beside police booths.
 - **Trees:** all eight species, with `windify` (stronger in heavy rain).
 - **Leguna, motorcycle, van-gari:** drivable (`VT` and `physics.js` `VEHICLES` keys `leguna`, `moto`, `van`). Parked and passing ones are the rig's rest pose made static (`rigged.js` `rigStatic`); size, wheels and seats come from the model. The van-gari is pedalled like the rickshaw (stamina, bell, no fuel); the motorcycle balances on four hidden physics wheels and leans into turns (the rider with it); legunas also pass in traffic (motorcycles do not: an empty saddle would show). Saves went to v4: a v3 save keeps everything but its moved vehicles, whose indices shifted.
-- **Not used yet:** `utility_pole_rig`, `cable_span_rig` and the `_rig` trees.
+- **Removed (2026-12-30, never loaded):** `utility_pole_rig`, `cable_span_rig` and the `_rig` trees. They are in git history (commit 1ce85e3) and in `models/dhaka_rigged_models.zip`.
 
 ## 1. Works by copying the files
 

@@ -44,19 +44,6 @@ Nature models were recoloured to natural greens and browns.
 | ~~nature/tree_mango.glb~~ (replaced 2026-12-26 by an original model, see below) | tree_oak | https://kenney.nl/assets/nature-kit | CC0 |
 | ~~nature/tree_banyan.glb~~ (replaced 2026-12-26 by an original model, see below) | tree_detailed | https://kenney.nl/assets/nature-kit | CC0 |
 | nature/bush.glb | tree_fat | https://kenney.nl/assets/nature-kit | CC0 |
-| nature/plant.glb | plant_bushDetailed | https://kenney.nl/assets/nature-kit | CC0 |
-| props/bench.glb | detail-bench | https://kenney.nl/assets/retro-urban-kit | CC0 |
-| props/barrier_construction.glb | detail-barrier-type-a | https://kenney.nl/assets/retro-urban-kit | CC0 |
-| props/barrier_jersey.glb | detail-barrier-strong-type-a | https://kenney.nl/assets/retro-urban-kit | CC0 |
-| props/bin.glb | trashcan | https://kenney.nl/assets/furniture-kit | CC0 |
-| props/dumpster.glb | dumpster | https://kenney.nl/assets/city-kit-roads | CC0 |
-| props/cone.glb | construction-cone | https://kenney.nl/assets/city-kit-roads | CC0 |
-| props/lamp_post.glb | light-curved | https://kenney.nl/assets/city-kit-roads | CC0 |
-| props/traffic_light.glb | traffic-light | https://kenney.nl/assets/city-kit-roads | CC0 |
-| props/sign_stop.glb | road-sign-stop | https://kenney.nl/assets/city-kit-roads | CC0 |
-| props/sign_warning.glb | road-sign-warning | https://kenney.nl/assets/city-kit-roads | CC0 |
-| props/sign_street.glb | road-sign-street | https://kenney.nl/assets/city-kit-roads | CC0 |
-| props/utility_pole.glb | electricity-pole-single | https://kenney.nl/assets/city-kit-roads | CC0 |
 
 ---
 
@@ -132,7 +119,7 @@ textures included. No third-party assets. Details: docs/integration/rigged_model
   tree_neem.glb, tree_krishnachura.glb, palm_royal.glb
 - characters/dog.glb
 - vehicles/sedan.glb, vehicles/sedan_cabin.glb (an original compact four-door; these replace the free3d.com sedan)
-- rigged/trees/*, rigged/animals/*, rigged/props/*, and in rigged/vehicles/: sedan_rig, rickshaw_rig, bus_rig,
+- rigged/animals/*, rigged/props/*, and in rigged/vehicles/: sedan_rig, rickshaw_rig, bus_rig,
   leguna_rig, motorcycle_rig, vangari_rig
 - rigged/vehicles/cng_rig.glb: from "CNG" by asrafullislamsiam, CC BY 4.0, credited under "CNG auto-rickshaw" above.
   Changes: skeleton, new front fork, wheels, handlebar and cage doors.
@@ -170,8 +157,6 @@ Collected for the five-friends storyline; sources and full details in data/asset
 | azan_isha.mp3 | Isha adhan | Moazzambeg Mirza | https://archive.org/details/IshaAzanByMoazzambegMirza07092013 | Public Domain Mark 1.0 |
 | azan_day.mp3 | Evening adhan, Cumilla, Bangladesh (field recording; Dhuhr and Asr) | WallyRe (Radio Aporee) | https://archive.org/details/aporee_59180_67909 | Public Domain Mark 1.0 |
 | ship_horn.ogg | Ship horn (the launch) | Tvabutzku1234 | https://commons.wikimedia.org/wiki/File:Cruise_ship_Albatros_ship_horn.ogg | CC0 1.0 |
-| radio_static.mp3 | Radio static | xhunterko | https://opengameart.org/content/static | CC0 1.0 |
-| metro_brake.ogg | Metro arriving and braking | Work With Sounds / La Fonderie | https://commons.wikimedia.org/wiki/File:WWS_Metro.ogg | CC BY 4.0 |
 
 ## Story voice-over (sounds/voice/)
 

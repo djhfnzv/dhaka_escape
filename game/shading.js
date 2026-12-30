@@ -45,6 +45,9 @@ export function softShadows(THREE) {
   C.lights_fragment_begin = L.replaceAll(call, 'if ( directLight.visible ) { ' + call + ' }')
     .replace('getDirectionalLightInfo( directionalLight, directLight );', 'getDirectionalLightInfo( directionalLight, directLight ); directLight.visible = directLight.color.r > 0.001 && dot( geometryNormal, directLight.direction ) > 0.0;');
   if (C.lights_fragment_begin === L) console.warn('lights: this three.js has another light loop, keeping it');
+  // headlamps (the spotlight with a decay above 1.05, main.js setLamp) are lenses that throw their light far down the road:
+  // what stands right in front of them is lit softly, not burnt out to white
+  C.lights_pars_begin = C.lights_pars_begin.replace('light.color *= getDistanceAttenuation( lightDistance, spotLight.distance, spotLight.decay );', '$& if ( spotLight.decay > 1.05 ) light.color *= lightDistance * lightDistance / ( lightDistance * lightDistance + 45.0 );');
   // the light of the surroundings: three looks it up twice per pixel in the reflection picture. All of the soft part and
   // the reflections of rough surfaces come from nine numbers instead (envSH below, in a LightProbe); only smooth things
   // (glass, paint, wet ground) still look. Without a probe in the scene all is as before.

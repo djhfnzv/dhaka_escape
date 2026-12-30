@@ -45,6 +45,7 @@ import { createLandmarks, inLalbaghFort } from './landmarks.js';
 import { clearAirportBridges, createMonuments } from './monuments.js';
 import { randomLook } from './people.js';
 import { createSeatIK } from './seatik.js';
+import { bikeCockpit } from './bikeview.js';
 import { createWater, MIRROR } from './water.js';
 import { createTunnel } from './tunnel.js';
 import { ROLES, CAST, BACKGROUNDS, BIO, mayDrive, mapBg } from './story.js';
@@ -266,7 +267,7 @@ const loadEnv = (file, key) => new RGBELoader().loadAsync(`assets/sky/${file}`).
   skySH.set(envSky[key], envSH(THREE, (u, v, o) => { let r = 0, g = 0, b = 0, n = 0; const x = Math.floor(u * 128) * cw, y = Math.floor((1 - v) * 64) * cw; for (let j = 0; j < cw && y + j < h; j += 2) for (let i = 0; i < cw; i += 2) { const k = ((y + j) * w + x + i) * N; r += F(data[k]); g += F(data[k + 1]); b += F(data[k + 2]); n++; } o.setRGB(r / n, g / n, b / n); /* (all of it, lamps too: they are most of a night's light) */ }));
   hdr.dispose(); pm.dispose();
 }).catch(e => console.warn(`HDRI ${file} unavailable, keeping the procedural sky reflections`, e));
-loadEnv('kloofendal_misty_morning_puresky_2k.hdr', 'day'); loadEnv('rooftop_night_2k.hdr', 'night');
+const envReady = Promise.all([loadEnv('kloofendal_misty_morning_puresky_2k.hdr', 'day'), loadEnv('rooftop_night_2k.hdr', 'night')]);
 // CC0 PBR texture sets (Poly Haven), tiling in world metres
 const texLoader = new THREE.TextureLoader(), pbr = createPBR({ THREE, renderer, loader: texLoader }); // pbr.js: the sets as detail on roads, buildings and monuments
 ROAD_BUMP.sky = { glsl: SKY_GLSL, uniforms: { ...skyU, ...water.mirrorUniforms } };
@@ -284,7 +285,22 @@ sun.shadow.bias = -0.00012; sunSoftness(sun); scene.add(sun, sun.target);
 const volPass = createVolumetric({ THREE, camera, sun }); composer.insertPass(volPass, 1); finish.air = volPass; // light in the air (volumetric.js): right after the scene
 const shimmer = shimmerPass({ THREE, ShaderPass, camera, fires, time: windTime, blocked: f => { for (let k = 1; k < 6; k++) if (insideBuilding(lerp(camera.position.x, f.x, k / 6), lerp(camera.position.z, f.z, k / 6))) return true; return false; } }); composer.insertPass(shimmer, 3); // hot air over the fires (High)
 const torch = new THREE.SpotLight(0xfff2d0, 0, 45, 0.45, 0.5, 1);
-torch.position.set(0.3, -0.2, 0); camera.add(torch, torch.target); torch.target.position.set(0, -0.3, -5);
+torch.target.position.set(0, -0.3, -5); camera.add(torch, torch.target); torch.position.set(0.3, -0.2, 0);
+// One spotlight does for the torch and for the headlamps: in the hand on foot, on the front of the vehicle while its lamps are
+// on, and off inside a vehicle otherwise (it lit the cabin from within). A lamp of its own for every vehicle changed the number of lights in
+// the scene, and then three rebuilds every material's shader: getting in or out froze the game for up to 8 seconds.
+let torchOn = false; const lampAt = { g: null };
+function setLamp() {
+  const D = drive || (ride && remotes.get(ride.id)?.veh?.m) || null, lit = drive ? drive.lightsOn : !!(D && remotes.get(ride.id).s.veh?.lights), g = D && lit && D.heads.length && lightsNight ? (D.dash ? D.dash.group : D.g) : null;
+  if (g !== lampAt.g) {
+    lampAt.g = g; (g || camera).add(torch, torch.target);
+    if (g) { let x = 0, y = 0; for (const h of D.heads) { x += h.position.x / D.heads.length; y += h.position.y / D.heads.length; } torch.position.set(x, y, 0); torch.target.position.set(x + 16, 0, 0); torch.angle = 0.5; torch.distance = 90; torch.decay = 1.1; torch.color.setHex(0xfff1d6); }
+    else { torch.position.set(0.3, -0.2, 0); torch.target.position.set(0, -0.3, -5); torch.angle = 0.45; torch.distance = 45; torch.decay = 1; torch.color.setHex(0xfff2d0); }
+  }
+  const t = drive ? drive.v.t : ride ? ride.t : seatIn ? seatIn.v.t : null;
+  torch.intensity = g ? 55 * D.heads.length : torchOn && (!t || PEDAL.has(t) || (t === 'moto' && !drive)) ? 3.2 : 0;
+}
+function dropLamp() { if (lampAt.g) { lampAt.g = null; camera.add(torch, torch.target); torch.position.set(0.3, -0.2, 0); torch.target.position.set(0, -0.3, -5); torch.angle = 0.45; torch.distance = 45; torch.decay = 1; torch.color.setHex(0xfff2d0); torch.intensity = 0; } } // before its vehicle leaves the scene
 const FIRE_LIGHT = 7, campLight = new THREE.PointLight(0xffa050, 0, 20, 1.7); scene.add(campLight);
 
 // ================================================================ helpers
@@ -1352,7 +1368,7 @@ function drawTrails() {
   } else if (swingT > 0.02 && game.tp && playerChar?.bat) { playerChar.bat.localToWorld(trV.set(0, 0, 0.5)); const e = 0.45 + 0.75 * dayNow; trails.point('bat3', trV, { color: [e, e, e * 1.15], width: 0.07, life: 0.14 }); }
   if (dark > 0.35) {
     const tails = (key, g, t, speed, k) => { if (Math.abs(speed) < 5) return; (MOD[t]?.lights?.tail || []).slice(0, 2).forEach((p, i) => { trails.point(key + i, g.localToWorld(trV.set(p[0] - 0.05, p[1], p[2])), { color: TAIL.map(c => c * k * dark), width: 0.055, life: 0.34 }); }); };
-    if (drive?.lightsOn) tails('me', drive.g, drive.v.t, drive.speed, 1);
+    if (drive?.lightsOn) tails('me', drive.dash ? drive.rig.root : drive.g, drive.v.t, drive.speed, 1);
     for (const R of remotes.values()) if (R.has && R.veh && R.s.veh?.lights) tails('r' + R.id, R.veh.m.g, R.s.veh.t, R.s.veh.speed || 0, 1);
     const eye = (key, o, v, x, z) => {
       if (Math.hypot(x - player.x, z - player.z) > 45) return; const H = headOf(o);
@@ -1573,7 +1589,7 @@ function updateDogs(dt, night) {
 // ================================================================ driving
 let drive = null; // { v, g, wheels, speed, steer, heads, tails, horn }
 const camState = { yaw: 0, pitch: 0.18, pos: new THREE.Vector3() };
-let beamTexC = null;
+let beamTexC = null; const LAMP_COL = new THREE.Color(0xfff1d6);
 function beamTex() { // two lamp lobes fading out ahead and to the sides (u = ahead, v = across)
   if (beamTexC) return beamTexC;
   const c = document.createElement('canvas'); c.width = 128; c.height = 64; const g = c.getContext('2d'), img = g.createImageData(128, 64);
@@ -1585,12 +1601,14 @@ function beamTex() { // two lamp lobes fading out ahead and to the sides (u = ah
   }
   g.putImageData(img, 0, 0); beamTexC = new THREE.CanvasTexture(c); return beamTexC;
 }
+let bikeKit = null; const SEAT_FOV = { moto: 76, rick: 74, van: 74, cng: 72 }; // (wide enough to see your hands on the bars)
 function makeDriven(v) {
   const m = MOD[v.t], g = new THREE.Group();
   g.add(new THREE.Mesh(new THREE.PlaneGeometry(VT[v.t].hl * 2 + 0.6, VT[v.t].hw * 2 + 0.7).rotateX(-Math.PI / 2).translate(0, 0.21, 0), blobMat));
   // the rigged body (paint, trim and wheels that roll and steer); its glass, lamps and cabin are left to the parts below,
   // which sit in the same places and light up
-  const rig = RIG[v.t] ? makeRig(RIG[v.t], { paint: v.color, hide: ['Glass', 'Head', 'Tail', ...(m.cabin ? ['Cabin'] : [])] }) : null;
+  const rig = RIG[v.t] ? makeRig(RIG[v.t], { paint: v.color, hide: ['Glass', ...(m.cabin ? ['Cabin'] : [])] }) : null, lamps = {};
+  if (rig) rig.root.traverse(o => { if (o.isMesh && (o.material.name === 'Head' || o.material.name === 'Tail')) { lamps[o.material.name] = o; o.material = new THREE.MeshBasicMaterial({ color: o.material.name === 'Head' ? 0x8e969c : 0x400000 }); o.castShadow = false; } }); // the model's own lamps: they lean and steer with it
   if (rig) { g.add(rig.root); if (v.t === 'bus') rig.open('DoorF', 1).open('DoorR', 1); } // the bus rides with its doors open, as before
   else {
     const paint = new THREE.Mesh(m.paint, paintMat(v.t, v.color));
@@ -1607,7 +1625,7 @@ function makeDriven(v) {
     wheels.push({ pivot, spin, front: i < m.steerWheels, flip: z < 0 ? -1 : 1 });
   });
   // headlamps: bright enough to light the road and kerbs some 40 m ahead (at 6 they lit almost nothing), aimed down the road
-  const heads = m.lights.head.map(([x, y, z]) => { const l = new THREE.SpotLight(0xfff1d6, 0, 90, 0.44, 0.5, 1.1); l.position.set(x + 0.12, y, z); l.userData.air = 0.055; l.target.position.set(x + 16, 0, z * 1.4); g.add(l, l.target); return l; });
+  const heads = m.lights.head.map(([x, y, z]) => { const l = new THREE.Object3D(); l.position.set(x + 0.12, y, z); Object.assign(l, { color: LAMP_COL, intensity: 0, distance: 90, angle: 0.44, target: new THREE.Object3D() }); l.userData.air = 0.04; l.target.position.set(x + 16, 0, z * 1.4); g.add(l, l.target); return l; }); // (where the lamps are, for the beams in the air; the light itself: setLamp)
   // the headlamp beam on the road: a soft, warm pool reaching about 22 m ahead (light from a lamp just skims a flat road,
   // so the spotlights alone lit little asphalt); additive, shown with the lamps on, stronger at night
   let beam = null;
@@ -1618,11 +1636,12 @@ function makeDriven(v) {
   }
   let tails, headMesh = null;
   if (m.fromGLB) { // the converted sedan: lamps that light up, see-through glass
-    tails = m.tailLamp ? [new THREE.Mesh(m.tailLamp, new THREE.MeshBasicMaterial({ color: 0x400000 }))] : [];
-    if (m.headLamp) { headMesh = new THREE.Mesh(m.headLamp, new THREE.MeshBasicMaterial({ color: 0x8e969c })); g.add(headMesh); }
+    tails = lamps.Tail ? [] : m.tailLamp ? [new THREE.Mesh(m.tailLamp, new THREE.MeshBasicMaterial({ color: 0x400000 }))] : [];
+    if (lamps.Head) headMesh = lamps.Head; else if (m.headLamp) { headMesh = new THREE.Mesh(m.headLamp, new THREE.MeshBasicMaterial({ color: 0x8e969c })); g.add(headMesh); }
     for (const t of tails) g.add(t);
+    if (lamps.Tail) tails = [lamps.Tail];
     if (m.glass) { const gl = new THREE.Mesh(m.glass, new THREE.MeshPhongMaterial({ color: 0x2c3c48, transparent: true, opacity: 0.38, shininess: 100, specular: 0x9aa4aa, depthWrite: false })); gl.renderOrder = 2; g.add(gl); }
-  } else tails = m.lights.tail.map(([x, y, z]) => { const b = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.12, 0.3), new THREE.MeshBasicMaterial({ color: 0x400000 })); b.position.set(x, y, z); g.add(b); return b; });
+  } else if (lamps.Tail) { tails = [lamps.Tail]; headMesh = lamps.Head || null; } else tails = m.lights.tail.map(([x, y, z]) => { const b = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.12, 0.3), new THREE.MeshBasicMaterial({ color: 0x400000 })); b.position.set(x, y, z); g.add(b); return b; });
   g.position.set(v.x, 0, v.z); g.rotation.y = v.a; scene.add(g);
   const interior = new THREE.Group(); g.add(interior);
   let cabin = null;
@@ -1647,7 +1666,9 @@ function makeDriven(v) {
   }
   const alwaysIn = (v.t === 'sedan' && !!m.fromGLB) || (v.t === 'bus' && !!m.cabin); // seen through the glass from outside too
   interior.visible = alwaysIn || !game.tp;
-  return { v, g, wheels, rig, speed: 0, steer: 0, heads, tails, headMesh, beam, lightsOn: false, stallMsg: 0, interior, alwaysIn, cabin };
+  const dash = rig && v.t === 'moto' ? (bikeKit ||= bikeCockpit(THREE, mergeGeometries)).fit(rig) : null; // dials, levers and mirrors (bikeview.js)
+  if (dash) for (const h of heads) dash.group.add(h, h.target); // the headlamp turns with the bars
+  return { v, g, dash, wheels, rig, speed: 0, steer: 0, heads, tails, headMesh, beam, lightsOn: false, stallMsg: 0, interior, alwaysIn, cabin };
 }
 function nearestVehicle(maxD) {
   let best = null, bd = maxD;
@@ -1680,14 +1701,14 @@ function exitVehicle() {
   const vy = v.y || 0;
   for (const [ox, oz] of [[sx, sz], [-sx, -sz]]) { const p = { x: v.x + ox * (T.hw + 0.8), z: v.z + oz * (T.hw + 0.8) }; if ((vy > 3 || !insideBuilding(p.x, p.z)) && Math.abs(groundAt(p.x, p.z, vy) - vy) < 0.8) { spot = p; break; } }
   if (!spot) spot = { x: v.x - c * (T.hl + 1), z: v.z + s * (T.hl + 1) };
-  scene.remove(drive.g); drive.g.traverse(o => { if (o.isLight) o.dispose?.(); if (o.material && o.material.userData) o.material.userData.gone = true; }); drive.pv.destroy();
+  dropLamp(); scene.remove(drive.g); drive.g.traverse(o => { if (o.material && o.material.userData) o.material.userData.gone = true; }); drive.pv.destroy();
   v.driven = false; gAdd(vehGrid, v.id, v.x, v.z); player.veh = null; drive = null;
   if (parkedOK(v)) { phys.addParked(v.id, v.t, v.x, v.y || 0, v.z, v.a); physParked.add(v.id); }
   const p = { x: spot.x, z: spot.z, y: groundAt(spot.x, spot.z, vy) }; collideAll(p, player.r); // nudged clear of the car, walls and kerbs
   placePlayer(p.x, groundAt(p.x, p.z, vy), p.z); player.yaw = v.a - Math.PI / 2; batMesh.visible = true;
   refreshVehicles(player.x, player.z);
 }
-const _p1 = { x: 0, z: 0 }, _p2 = { x: 0, z: 0 }, DIN = { throttle: 0, brake: 0, steer: 0, handbrake: false, speedScale: 1 };
+const NO_SPOTS = [], _p1 = { x: 0, z: 0 }, _p2 = { x: 0, z: 0 }, DIN = { throttle: 0, brake: 0, steer: 0, handbrake: false, speedScale: 1 };
 // crashes and hard landings of the driven vehicle (dv = velocity change in m/s; same thresholds as the old model)
 let crashCD = 0;
 phys.onImpact(e => {
@@ -1729,7 +1750,18 @@ function updateDriving(dt, day) {
   D.g.position.set(q.x, q.y, q.z); D.g.quaternion.set(q.q.x, q.q.y, q.q.z, q.q.w);
   for (let i = 0; i < D.wheels.length; i++) { const w = D.wheels[i], W = q.wheels[i]; if (!W) continue; w.pivot.position.y = W.y; if (w.front) w.pivot.rotation.y = W.steer; w.spin.rotation.z = W.spin; }
   if (D.rig) { D.rig.steer(q.wheels[0]?.steer || 0).roll(D.speed * dt); D.rig.update(dt); }
-  if (D.rig && v.t === 'moto') { const want = clamp(-(q.wheels[0]?.steer || 0) * Math.abs(D.speed) / 7, -0.45, 0.45); D.rig.root.rotation.x += (want - D.rig.root.rotation.x) * Math.min(1, dt * 6); } // leaning into the turn // the rigged body: wheels (and the rickshaw's pedals) roll, the front steers
+  if (D.rig && v.t === 'moto') { const want = clamp(-(q.wheels[0]?.steer || 0) * Math.abs(D.speed) / 7, -0.45, 0.45); D.rig.root.rotation.x += (want - D.rig.root.rotation.x) * Math.min(1, dt * 6); // leaning into the turn
+    { // the light turns half as far as the bars do (at full lock it lit the houses beside the road), and starts at the lamp
+      const st = (q.wheels[0]?.steer || 0) * 0.5, c = Math.cos(st), s = Math.sin(st), h = D.heads[0], xl = h ? h.position.x : 0.8;
+      for (const t of [h?.target, lampAt.g === D.dash?.group ? torch.target : null]) if (t) t.position.set(xl + 16 * c, 0, 16 * s);
+      if (D.beam) { D.beam.rotation.y = st; D.beam.position.set(xl * (1 - c), 0, xl * s + Math.sin(D.rig.root.rotation.x) * 0.8); }
+    }
+    // both tyres on the road: the physics tips the nose up and down as it speeds up and brakes, which lifted a wheel off the
+    // ground. The bike's slope comes from the ground under its two wheels instead, with only a hint of the tipping
+    const R = D.rig.root, xf = MOD.moto.wheelPos[0][0], xr = MOD.moto.wheelPos[1][0], hf = groundAt(q.x + fx * xf, q.z + fz * xf, q.y + 0.3), hr = groundAt(q.x + fx * xr, q.z + fz * xr, q.y + 0.3), on = q.grounded && Math.abs(hf - q.y) < 0.5 && Math.abs(hr - q.y) < 0.5;
+    const slope = Math.atan2(hf - hr, xf - xr), mid = hr + (hf - hr) * -xr / (xf - xr), G = D.ride2 ||= { on: 0, slope, mid }, k = on && Math.abs(mid - G.mid) < 0.6 ? Math.min(1, dt * 30) : 1; // (a kerb is climbed over a few frames)
+    G.on += ((on ? 1 : 0) - G.on) * Math.min(1, dt * (on ? 25 : 8)); G.slope += (slope - G.slope) * k; G.mid += (mid - G.mid) * k; // in the air the physics' own pose comes back
+    R.rotation.z = (G.slope - q.pitch) * G.on; R.position.y = clamp(G.mid - q.y, -0.4, 0.4) * G.on; } // the rigged body: wheels (and the rickshaw's pedals) roll, the front steers
   const night = 1 - day;
   for (const h of D.heads) h.intensity = D.lightsOn ? 55 : 0;
   if (D.beam) { D.beam.visible = D.lightsOn; D.beam.material.opacity = 0.14 + 0.5 * night; }
@@ -1740,14 +1772,16 @@ function updateDriving(dt, day) {
     const kmh = Math.abs(D.speed) * 3.6, gear = Math.min(4, Math.floor(kmh / 24)), rpm = kmh < 1 ? 850 : 1100 + (kmh - gear * 24) / 24 * 3300 + (D.thr ? 500 : 0);
     D.cabin.userData.setGauges?.(kmh, rpm);
   }
+  if (D.dash) { const kmh = Math.abs(D.speed) * 3.6, gear = Math.min(4, Math.floor(kmh / 26)); D.dash.update(kmh, kmh < 1 ? 1100 : 1800 + (kmh - gear * 26) / 26 * 4200 + (D.thr ? 900 : 0), D.lightsOn ? Math.max(day, 0.55) : day); }
   player.x = v.x; player.z = v.z; player.y = v.y;
   // camera: driver's seat (first person) or chase (third person)
   camState.yaw *= 1 - Math.min(1, (thr ? 1.5 : 0.3) * dt);
   if (!game.tp) {
-    const [lx, ly, lz] = { sedan: MOD.sedan.fromGLB ? [-0.1, 1.19, 0.37] : [-0.15, 1.2, 0.36], cng: MOD.cng.fromGLB ? [0.27, 1.43, 0] : [0.35, 1.5, 0], rick: [0.3, 1.72, 0], bus: MOD.bus.eye || [4.4, 2.2, 0.68], van: [0.3, 1.72, 0], moto: [-0.18, 1.54, 0], leguna: [0.99, 1.51, 0.34] }[v.t] || [0, 1.5, 0]; // the driver's eyes
-    camera.position.copy(_v.set(lx, ly, lz).applyQuaternion(D.g.quaternion).add(D.g.position)); // the seat, tilted with the body
-    const down = { sedan: 0.145, bus: 0.32, moto: 0.4, rick: 0.42, van: 0.42, cng: 0.22, leguna: 0.24 }[v.t] ?? 0.18; // looking down to the wheel, the dials or the handlebar
-    camera.rotation.set(clamp(camState.pitch - down, -0.7, 0.5) + q.pitch, v.a - Math.PI / 2 + camState.yaw, 0);
+    const [lx, ly, lz] = { sedan: MOD.sedan.fromGLB ? [-0.1, 1.19, 0.37] : [-0.15, 1.2, 0.36], cng: MOD.cng.fromGLB ? [0.2, 1.45, 0] : [0.35, 1.5, 0], rick: [0.3, 1.74, 0], bus: MOD.bus.eye || [4.4, 2.2, 0.68], van: [0.3, 1.74, 0], moto: [-0.2, 1.5, 0], leguna: [0.99, 1.51, 0.34] }[v.t] || [0, 1.5, 0]; // the driver's eyes
+    if (v.t === 'moto' && D.rig) { D.g.updateMatrixWorld(); camera.position.copy(_v.set(lx, ly, lz).applyMatrix4(D.rig.root.matrixWorld)); } // the rider leans with the motorcycle
+    else camera.position.copy(_v.set(lx, ly, lz).applyQuaternion(D.g.quaternion).add(D.g.position)); // the seat, tilted with the body
+    const down = { sedan: 0.145, bus: 0.32, moto: 0.56, rick: 0.6, van: 0.6, cng: 0.33, leguna: 0.24 }[v.t] ?? 0.18; // looking down to the wheel, the dials or the handlebar
+    camera.rotation.set(clamp(camState.pitch - down, -0.7, 0.5) + q.pitch + (v.t === 'moto' && D.rig ? D.rig.root.rotation.z : 0), v.a - Math.PI / 2 + camState.yaw, v.t === 'moto' && D.rig ? -D.rig.root.rotation.x * 0.55 : 0); // (the head stays more upright than the bike)
     camState.pos.copy(camera.position);
     return;
   }
@@ -2178,7 +2212,7 @@ addEventListener('keydown', e => {
   if (e.code === 'KeyH' && player.veh) { if (PEDAL.has(player.veh.t)) sfx('bell'); else hornStart(); }
   if (e.code === 'KeyT') {
     if (drive && drive.heads.length) { drive.lightsOn = !drive.lightsOn; say(t(drive.lightsOn ? 'Headlights on.' : 'Headlights off.')); }
-    else { torch.intensity = torch.intensity ? 0 : 3.2; say(t(torch.intensity ? 'Torch on.' : 'Torch off.')); }
+    else { torchOn = !torchOn; say(t(torchOn ? 'Torch on.' : 'Torch off.')); }
   }
   if (e.code === 'KeyV') { if (game.bat > 1) say(t('Your bat is already studded with nails.')); else if (inv.scrap < (perk('mechanic') ? 3 : 5)) say(t('Upgrading the bat needs {c} scrap.', { c: perk('mechanic') ? 3 : 5 })); else { inv.scrap -= perk('mechanic') ? 3 : 5; game.bat = 2; batMesh.studs(true); renderInv(); say(t('Nail bat ready: hits twice as hard.')); sfx('pick'); } }
 });
@@ -2372,7 +2406,7 @@ function saveGame() {
 function readSave() { try { const d = migrateSave(JSON.parse(localStorage.getItem(SAVE_KEY))); return d && d.v === SAVE_VERSION ? d : null; } catch { return null; } }
 function clearSave() { try { localStorage.removeItem(SAVE_KEY); } catch {} }
 function resetWorld() {
-  if (player.veh) { scene.remove(drive.g); drive.g.traverse(o => { if (o.material && o.material.userData) o.material.userData.gone = true; }); drive.pv.destroy(); player.veh.driven = false; gAdd(vehGrid, player.veh.id, player.veh.x, player.veh.z); player.veh = null; drive = null; }
+  if (player.veh) { dropLamp(); scene.remove(drive.g); drive.g.traverse(o => { if (o.material && o.material.userData) o.material.userData.gone = true; }); drive.pv.destroy(); player.veh.driven = false; gAdd(vehGrid, player.veh.id, player.veh.x, player.veh.z); player.veh = null; drive = null; }
   enemies.splice(0).forEach(e => { scene.remove(e.g); ai.removeAgent(e.aid); });
   dogs.splice(0).forEach(dg => { scene.remove(dg.g); ai.removeAgent(dg.aid); });
   barrels.splice(0).forEach(b => { fires.remove(b.fire); scene.remove(b.g); if (b.light) b.light.intensity = 0; });
@@ -2446,7 +2480,7 @@ function raisedOnly(m) {
 // it stands behind the player or a building. Those out of sight leave layer 0 (so they are neither drawn nor posed) but
 // keep a few metres' margin for the shadow they may throw into view.
 const folk = [], folkSeen = new WeakSet(), folkS = new THREE.Sphere(), folkF = new THREE.Frustum(), folkM = new THREE.Matrix4(), bodies = createBodies({ THREE }); let folkT = 0;
-function cullFolk() {
+function cullFolk(dt = 0) {
   if (performance.now() > folkT) {
     folkT = performance.now() + 400;
     for (const o of scene.children) { if (folkSeen.has(o) || o.isLight || o.isInstancedMesh || o.isBatchedMesh || o.isCamera) continue; folkSeen.add(o); const m = []; let skin = false; o.traverse(c => { if (c.isSkinnedMesh) skin = true; if (c.isMesh) m.push(c); }); if (skin) { const b = new THREE.Box3().setFromObject(o), s = b.getSize(_v); folk.push({ o, n: 0, r: Math.min(9, Math.max(1.3, Math.hypot(s.x, s.y, s.z) / 2)), on: true, lvl: 0 }); bodies.add(o); } }
@@ -2458,6 +2492,8 @@ function cullFolk() {
     if (!f.o.visible) continue; const e = f.o.matrixWorld.elements, d = Math.hypot(e[12] - camera.position.x, e[14] - camera.position.z); folkS.center.set(e[12], e[13] + Math.min(1, f.r * 0.6), e[14]); folkS.radius = f.r + (d < 60 ? shade : 0);
     const on = d < f.r + 3 || (d < VR * 0.9 && folkF.intersectsSphere(folkS) && !roadside?.hidden(e[12], e[14], folkS.radius, e[13] + f.r * 2)); if (on !== f.on) showFolk(f, on);
     if (on && !bodies.waiting) f.lvl = bodies.level(f.o, d, f.lvl);
+    if (f.ch === undefined) { f.ch = null; f.o.traverse(o => { if (o.person && !f.ch) f.ch = o.person; }); }
+    if (on && d < 16 && f.ch) { f.ch.root.updateWorldMatrix(true, false); seatIK.plant(f.ch, dt, f.ch.root.matrixWorld.elements[13], groundAt); } // both feet on the kerb, ramp or stair they stand on
   }
 }
 function showFolk(f, on) { f.on = on; f.o.traverse(c => { if (c.isMesh) on ? c.layers.enable(0) : c.layers.disable(0); }); }
@@ -2611,7 +2647,7 @@ function update(dt) {
   if (game.t >= 24) { game.t -= 24; game.day++; dogWant = 4 + (Math.random() * 3 | 0); say(t('Day {d}. You made it through the night.', { d: game.day })); }
   game.ayeshaT = Math.max(0, game.ayeshaT - dt);
   updateWeather(dt, hours);
-  const W = weather, el = Math.sin((game.t - 6) / 12 * Math.PI), dayRaw = smooth(-0.12, 0.25, el), dusk = Math.max(0, 1 - Math.abs(el) * 5) * (el > -0.2 ? 1 : 0); dayNow = dayRaw; setNightLights(!blackout && (lightsNight ? dayRaw < 0.6 : dayRaw < 0.45)); torch.visible = lightsNight || torch.intensity > 0;
+  const W = weather, el = Math.sin((game.t - 6) / 12 * Math.PI), dayRaw = smooth(-0.12, 0.25, el), dusk = Math.max(0, 1 - Math.abs(el) * 5) * (el > -0.2 ? 1 : 0); dayNow = dayRaw; setNightLights(!blackout && (lightsNight ? dayRaw < 0.6 : dayRaw < 0.45)); setLamp(); torch.visible = lightsNight || torch.intensity > 0;
   const day = dayRaw * (1 - W.rain * 0.45);
   tA.copy(skyNight).lerp(skyDay, dayRaw).lerp(storm, W.rain * 0.7 * dayRaw); tB.copy(hazeNight).lerp(hazeDay, dayRaw).lerp(skyDusk, dusk * 0.6).lerp(storm, W.rain * 0.6 * dayRaw);
   if (W.flash > 0) { tA.lerp(new THREE.Color(0xdde6ff), W.flash * 3); tB.lerp(new THREE.Color(0xdde6ff), W.flash * 3); }
@@ -2647,7 +2683,7 @@ function update(dt) {
   { const env = dayRaw < 0.2 && envSky.night ? envSky.night : envSky.day; for (const m of ROAD_MATS) { if (m.envMap !== env) { m.envMap = env; m.needsUpdate = true; } m.envMapIntensity = 0.2 * (0.12 + 0.88 * day); } } // the sky's light on the road
   { // the air: strong shafts from a low sun and in the wet air after rain, a faint haze at noon, none under ground
     const low = 1 - smooth(0.2, 0.8, el), k = inTunnel ? 0 : smooth(0.0, 0.12, el) * (0.14 + 0.95 * low) * (1 + 0.6 * roadWet) * (1 - W.rain * 0.8);
-    volPass.light({ sun: k, warm: low, color: sun.color, spots: drive ? [...drive.heads, torch] : [torch], points: [campLight, ...lightPool], time: windTime.value });
+    volPass.light({ sun: k, warm: low, color: sun.color, spots: drive && !torch.intensity ? NO_SPOTS : lampAt.g && drive ? drive.heads : [torch], points: [campLight, ...lightPool], time: windTime.value });
   }
   fires.update({ camera, dt, rain: W.rain, flood: W.flood > 0.13 ? W.flood : -9, day, height: composer.renderTarget1.height });
   shimmer.place(gfx === 2);
@@ -3017,6 +3053,7 @@ function rebuildPlayerModel() {
   if (playerModel) playerModel.parent?.remove(playerModel);
   playerChar = charOK ? makeCharacter({ ...personOpts(game.char), model: 'player' }) : null; // the owner's player model (characters.js PEOPLE), else the dressed rig
   playerModel = playerChar ? playerChar.root : buildPerson(personOpts(game.char)); playerModel.visible = false; scene.add(playerModel);
+  if (playerChar) { armsOnly(playerChar, true); armsOnly(playerChar, false); } // (made now, not on the first ride)
   if (playerChar && playerChar.handR) { // the cricket bat in the right fist (third-person view)
     const bat = new THREE.Group(), B = makeBat(THREE); B.studs(game.bat > 1); B.rotation.x = Math.PI / 2; B.position.z = 0.13; bat.add(B);
     bat.position.y = 0.08; playerChar.handR.add(bat); playerChar.bat = bat;
@@ -3054,25 +3091,44 @@ function locomote(ch, L, x, z, yaw, dt, wade, still) {
 }
 const myLoco = { spd: 0, lx: 0, lz: 0 };
 const seatIK = createSeatIK(THREE);
+// seen from your own eyes at the wheel or the bars: only the arms are drawn (the triangles that hang on the arm and hand
+// bones), and the whole body goes on casting its shadow
+const ghosts = new WeakMap(), ghost = m => { let g = ghosts.get(m); if (!g) { g = m.clone(); g.colorWrite = g.depthWrite = false; ghosts.set(m, g); } return g; };
+function armsOnly(ch, on) {
+  if (!on && !ch.ownArms) return;
+  if (!ch.ownArms) {
+    ch.ownArms = { on: false, parts: [] }; const skins = []; ch.root.traverse(o => { if (o.isSkinnedMesh) skins.push(o); });
+    for (const o of skins) {
+      const g = o.userData.full || o.geometry, I = g.attributes.skinIndex, W = g.attributes.skinWeight, arm = o.skeleton.bones.map(b => /(Left|Right)(Arm|ForeArm|Hand)|^(Upper|Lower)Arm|^Hand/.test(b.name)), n = g.index ? g.index.count : g.attributes.position.count, out = [];
+      const own = v => { let w = 0; for (let k = 0; k < 4; k++) if (arm[I.getComponent(v, k)]) w += W.getComponent(v, k); return w > 0.5; }, at = k => g.index ? g.index.getX(k) : k;
+      if (!Array.isArray(o.material)) for (let k = 0; k < n; k += 3) { const a = at(k), b = at(k + 1), c = at(k + 2); if (own(a) && own(b) && own(c)) out.push(a, b, c); }
+      let arms = null;
+      if (out.length) { const h = new THREE.BufferGeometry(); for (const k in g.attributes) h.setAttribute(k, g.attributes[k]); h.setIndex(out); arms = new THREE.SkinnedMesh(h, o.material); arms.bind(o.skeleton, o.bindMatrix); arms.position.copy(o.position); arms.quaternion.copy(o.quaternion); arms.scale.copy(o.scale); arms.frustumCulled = false; arms.receiveShadow = true; arms.visible = false; arms.userData.fullGeometry = true; o.parent.add(arms); }
+      ch.ownArms.parts.push({ o, arms, mat: o.material });
+    }
+  }
+  if (ch.ownArms.on === on) return; ch.ownArms.on = on;
+  for (const p of ch.ownArms.parts) { p.o.material = on ? (Array.isArray(p.mat) ? p.mat.map(ghost) : ghost(p.mat)) : p.mat; if (p.arms) p.arms.visible = on; }
+}
 function updatePlayerModel(dt, moving, sprint) {
   myMove.moving = !!moving; myMove.sprint = !!sprint; // for the co-op pose
   const m = playerModel, v = player.veh; if (!m) return;
   if (v && drive && (v.t === 'rick' || v.t === 'cng' || MOD[v.t].rigOnly || (v.t === 'sedan' && MOD.sedan.fromGLB) || (v.t === 'bus' && MOD.bus.fromGLB))) { // on the saddle, behind the CNG handlebar, at the wheel
     const seatOn = v.t === 'moto' && drive.rig ? drive.rig.root : drive.g; // the rider leans with the motorcycle
     if (m.parent !== seatOn) seatOn.add(m);
-    m.visible = game.tp;
+    const own = !game.tp && !!playerChar; m.visible = game.tp || own; // on the motorcycle you see your own arms and hands on the grips
     if (playerChar) { // pedal the rickshaw or sit at the CNG's handlebar
       const o = SEATS[v.t][0]; m.position.set(o[0], o[1], o[2]); m.rotation.set(0, Math.PI / 2, 0);
-      if (PEDAL.has(v.t)) playerChar.play('Pedal', 0.25, clamp(Math.abs(drive.speed) / 4, 0.05, 1.6)); else playerChar.play('Sit', 0.25);
+      if (PEDAL.has(v.t)) playerChar.play('Pedal', playerChar.seatFor === drive ? 0.25 : 0, clamp(Math.abs(drive.speed) / 4, 0.05, 1.6)); else playerChar.play('Sit', playerChar.seatFor === drive ? 0.25 : 0); // (seated at once)
       if (playerChar.bat) playerChar.bat.visible = false; playerChar.update(dt);
       if (playerChar.seatFor !== drive) { seatIK.attach(playerChar, drive, v.t); playerChar.seatFor = drive; }
-      seatIK.apply(playerChar); // hands on the wheel or the handlebar, a car driver's feet on the pedals (seatik.js)
+      armsOnly(playerChar, own); seatIK.apply(playerChar); // hands on the wheel or the handlebar, a car driver's feet on the pedals (seatik.js)
     } else {
       m.position.set(v.t === 'rick' ? 0.12 : 0.4, v.t === 'rick' ? 0.12 : 0.02, 0); m.rotation.set(0, Math.PI / 2, 0);
       walkPh += Math.abs(drive.speed) * dt * 1.6; animatePerson(m, walkPh, v.t === 'rick' ? Math.min(1, Math.abs(drive.speed)) : 0);
     }
   } else {
-    if (playerChar?.seatFor) { seatIK.detach(playerChar); playerChar.seatFor = null; }
+    if (playerChar?.seatFor) { seatIK.detach(playerChar); playerChar.seatFor = null; } if (playerChar) armsOnly(playerChar, false);
     if (m.parent !== scene) scene.add(m);
     m.visible = game.tp && !v;
     m.position.set(player.x, player.y, player.z); m.rotation.set(0, player.yaw + Math.PI, 0);
@@ -3992,8 +4048,7 @@ function remoteVeh(R, sv, dt) {
     }
     if (v) { gDel(vehGrid, v.id, v.x, v.z); v.driven = true; v.remoteBy = R.id; v.moved = true; if (physParked.delete(v.id)) phys.removeParked(v.id); vehDirty = true; }
     const m = makeDriven(v || { id: -1, t: sv.t, x: sv.x, z: sv.z, a: sv.a, color: sv.t === 'sedan' ? 0xf2f2ef : sv.t === 'cng' ? 0x2f8f3a : sv.t === 'bus' ? 0xb8322a : 0x19a7a0 });
-    for (const h of m.heads) { m.g.remove(h.target); m.g.remove(h); h.dispose?.(); } // no extra lights: adding lights recompiles every material
-    m.heads = []; m.interior.visible = true;
+    m.interior.visible = true;
     R.veh = { key, v, m };
   }
   const { v, m } = R.veh;
@@ -4005,7 +4060,7 @@ function remoteVeh(R, sv, dt) {
   if (v) { v.x = sv.x; v.y = sv.y || 0; v.z = sv.z; v.a = sv.a; }
 }
 function remoteVehRelease(R) {
-  const { v, m } = R.veh; R.veh = null;
+  const { v, m } = R.veh; R.veh = null; if (lampAt.g && (lampAt.g === m.g || lampAt.g === m.dash?.group)) dropLamp();
   if (R.root.parent === m.g) scene.add(R.root);
   scene.remove(m.g); m.g.traverse(o => { if (o.material && o.material.userData && o !== R.root) o.material.userData.gone = true; });
   if (v) { v.driven = false; v.remoteBy = null; v.pitch = v.roll = 0; v.checked = true; v.blocked = false; gAdd(vehGrid, v.id, v.x, v.z); vehDirty = true; } // parked where they left it
@@ -4674,8 +4729,20 @@ const stallSpots = Object.values(stalls).filter(Boolean).map(s => s.W(0, -0.5));
 scatter = createScatter({ THREE, scene, M, roads: GROUND_ROADS, trees: scatterTrees, inWater, groundAt, time: windTime, wind: windPower, solid: (x, z) => insideBuilding(x, z) || monuments.blocks(x, z, 0.2) || stallSpots.some(p => Math.hypot(p.x - x, p.z - z) < 2.7) });
 world.onTileLoaded(() => { scatterStale = true; });
 setQuality(gfx, false);
+// three's own compileAsync never ends if a material is thrown away while it waits (the loading screen then stayed for ever):
+// this waits for the programs themselves, leaves out those that are gone, and gives up after 20 s (the rest build on first use)
+async function built(mats) {
+  let left = [...mats].map(m => renderer.properties.get(m).currentProgram).filter(Boolean); const end = performance.now() + 20000;
+  while ((left = left.filter(p => p.program && !p.isReady())).length && performance.now() < end) await new Promise(r => setTimeout(r, 15));
+}
 async function warmShaders() { // compile the night and day light setups up front (see setNightLights)
-  for (const on of [true, false]) { setNightLights(on); torch.visible = on; try { await renderer.compileAsync(scene, camera); } catch { /* compiled on first use */ } }
+  // one of each vehicle as it is when driven, so the first ride needs no new shader either
+  const shown = Object.keys(VT).filter(t => !VT[t].static && MOD[t]).map(t => { try { return makeDriven({ id: -1, t, x: 0, z: 0, a: 0, color: 0xffffff }).g; } catch { return null; } }).filter(Boolean);
+  await Promise.race([envReady, new Promise(r => setTimeout(r, 6000))]); scene.environment = envSky.day; // (shaders differ by the size of the reflection picture: the real ones, not the plain first one)
+  const target = renderer.getRenderTarget(); renderer.setRenderTarget(composer.renderTarget1); // for the picture the scene is really drawn into: drawing straight to the screen takes other shaders
+  for (const on of [true, false]) { setNightLights(on); torch.visible = on; try { await built(renderer.compile(scene, camera)); } catch { /* compiled on first use */ } }
+  renderer.setRenderTarget(target);
+  for (const g of shown) { g.traverse(o => { for (const m of [o.material].flat()) if (m) for (const k of ['map', 'normalMap', 'roughnessMap', 'emissiveMap']) if (m[k]?.image) renderer.initTexture(m[k]); }); scene.remove(g); }
 }
 await warmShaders();
 // head tracking layers on top of whatever view this frame set (every camera path sets its rotation each frame)
@@ -4727,9 +4794,9 @@ function frame() {
   document.body.classList.toggle('incarfp', !game.tp && !!(drive || ride || seatIn));
   { // inside a vehicle in first person the cabin is within arm's reach: clip at 5 cm, not 25 (pillars, seats and the door
     // beside the head were cut away)
-    const inCab = !game.tp && !!(drive || ride || seatIn), nn = inCab ? 0.05 : 0.25, fov = inCab ? 62 : 70; // and a slightly narrower view: the windscreen fills more of it
+    const inCab = !game.tp && !!(drive || ride || seatIn), nn = inCab ? 0.05 : 0.25, fov = inCab ? (SEAT_FOV[drive?.v.t] || 62) : 70; // and a slightly narrower view: the windscreen fills more of it
     if (camera.near !== nn || camera.fov !== fov) { camera.near = nn; camera.fov = fov; camera.updateProjectionMatrix(); } }
-  scatter?.update(camera, gfx ? 1.5 : 0.8); cullTrees?.(camera); fleet.cull(); cullFolk();
+  scatter?.update(camera, gfx ? 1.5 : 0.8); cullTrees?.(camera); fleet.cull(); cullFolk(dt);
   mirrorCity();
   drawTrails(); composer.render(); // (always: the colour grade is part of its last pass)
   requestAnimationFrame(frame);
@@ -4900,4 +4967,4 @@ window.__game = { roadside, navRoute, NAVG, placePlayer, groundAt, insideBuildin
   gDel(vehGrid, v.id, v.x, v.z); Object.assign(v, { x, z, y, a, pitch: 0, roll: 0 }); gAdd(vehGrid, v.id, x, z);
   if (physParked.has(v.id)) phys.addParked(v.id, v.t, x, y || 0, z, a); // addParked replaces the old body
   refreshVehicles(player.x, player.z);
-}, enterVehicle, exitVehicle, phys, pc, placePlayer, get playerChar() { return playerChar; }, myLoco, net, get vchat() { return vchat; }, coopRemotes: () => remotes };
+}, enterVehicle, exitVehicle, phys, pc, placePlayer, get playerChar() { return playerChar; }, get drive() { return drive; }, seatIK, torchTo: on => { torchOn = !!on; }, getOn, makeDriven, myLoco, net, get vchat() { return vchat; }, coopRemotes: () => remotes };
