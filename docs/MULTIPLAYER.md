@@ -61,6 +61,8 @@ The protocol above was extended during implementation. `game/netroom.js` is the 
 - `room.loot` and `loot` events carry seconds left (`left`, 900 s), not timestamps; looting an empty crate gets a resync.
 - `room` includes `chat`, the last 30 messages.
 - `barrel` events carry `drop: [[x, z]…]`, barrels removed by the cap (4 per player, 32 per room), rounded to 0.1 m.
+- New `shove { v: [[vehicle id, type, x, y, z, a, pitch, roll, moving]] }`: parked vehicles that this player's vehicle knocked, about 12 times a second while they slide and once at rest (at most 12 per message). Only the driver's game works out the push; the others show the poses with the same delay as the teammate's vehicle. The room keeps the last 400 and sends them in `room.veh` to late joiners.
+- New `traf { v: [[n, type, x, z, heading, colour, knocked, (y, pitch, roll)]], f: frozen }`, host only, about 6 times a second: the moving traffic (`game/traffic.js`) within 300 m of the other players, at most 70 vehicles. The others show it. A client that knocks one reports it with `shove`, as vehicle id 500000 + n; those are relayed but not remembered.
 - New `clock { clock: {t, day, rate} }` every 10 s and on day change; new `weather { rain, target, left, flood, did1 }`.
 - The quest stage only moves forward (current or current + 1); otherwise `error` and a `quest` resync.
 - `rtc` messages may be up to 16 KB (SDP); everything else 4 KB.

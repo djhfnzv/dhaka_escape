@@ -203,7 +203,7 @@ export async function loadCabinGLB(url, loader) {
   if (!geo) return null;
   // glow: a little light of its own (a bus's long cabin sits in the body's shadow)
   const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0, envMapIntensity: 0.12, emissive: new THREE.Color(1, 1, 1).multiplyScalar(opts.glow || 0) });
-  return () => {
+  const make = () => {
     const g = new THREE.Group(), m = new THREE.Mesh(geo, mat); m.receiveShadow = true; g.add(m); cabinLit(g, opts);
     if (wheel) { // the steering wheel turns about its own axis (local x): grp.userData.steer(radians)
       const pivot = new THREE.Object3D(); pivot.position.copy(wheel.p); pivot.quaternion.copy(wheel.q); g.add(pivot);
@@ -212,6 +212,7 @@ export async function loadCabinGLB(url, loader) {
     }
     return g;
   };
+  return Object.assign(make, { mat, geos: [geo, wheel && wheel.geo.clone().applyQuaternion(wheel.q).translate(wheel.p.x, wheel.p.y, wheel.p.z)].filter(Boolean) }); // (geos: for the lighter copy in the traffic)
 }
 
 // ------------------------------------------------------------------ sedan from a GLB (tools/blender/convert_sedan.py)
@@ -243,6 +244,7 @@ export async function loadVehicleGLB(url, loader, { key = 'dhaka_vehicle', steer
   return {
     paint: geo.Paint, trim: geo.Trim, glass: geo.Glass || null, headLamp: geo.Head || null, tailLamp: geo.Tail || null,
     trimStatic: merge([geo.Trim, geo.Glass, geo.Head, geo.Tail, ...placeWheels(wheel, wheelPos)].filter(Boolean)), wheel, wheelPos, steerWheels,
+    trimOpen: geo.Glass ? merge([geo.Trim, geo.Head, geo.Tail, ...placeWheels(wheel, wheelPos)].filter(Boolean)) : null, // the same without its glass (traffic.js: people inside)
     plates: ex.plates && ex.plates.length ? plates(ex.plates) : null, lights: { head: ex.head || [], tail: ex.tail || [] }, bounds: ex.bounds, fromGLB: true,
     signs: ex.signs && ex.signs.length ? signBoards(ex.signs) : null, seats: ex.seats || null, eye: ex.eye || null,
   };

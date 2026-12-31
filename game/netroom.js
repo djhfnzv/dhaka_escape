@@ -42,6 +42,8 @@ export const LIMITS = Object.freeze({
   lootRate: 1,
   lootMax: 3000,          // emptied crates tracked per room
   lootRespawnS: 900,      // DAY_SECONDS * 1.5, as in main.js
+  shoveMax: 12,           // knocked parked vehicles in one message
+  shovedMax: 400,         // moved parked vehicles remembered per room (for late joiners)
   poseHz: 15,
   roomTtlMs: 60000,       // an empty room is deleted after this
   helloTimeoutMs: 20000,  // a peer that has not sent hello by then is disconnected
@@ -171,6 +173,18 @@ function cleanPose(m) {
   return out;
 }
 
+const MOVING = 500000; // vehicle ids from here on are the moving traffic's (traffic.js): not remembered
+function cleanShove(v, max) { // knocked parked vehicles: [[id, type, x, y, z, a, pitch, roll, moving 1 | 0], ...]; null means invalid
+  if (!Array.isArray(v) || !v.length || v.length > max) return null;
+  const out = [];
+  for (const q of v) {
+    if (!Array.isArray(q) || q.length !== 9 || !int(q[0], 0, 1e6) || typeof q[1] !== 'string' || !VEH_T_RE.test(q[1])) return null;
+    if (!num(q[2], -COORD, COORD) || !num(q[3], -500, 5000) || !num(q[4], -COORD, COORD) || !num(q[5], -1e4, 1e4) || !num(q[6], -10, 10) || !num(q[7], -10, 10) || !int(q[8], 0, 1)) return null;
+    out.push([q[0], q[1], r3(q[2]), r3(q[3]), r3(q[4]), r3(q[5]), r3(q[6]), r3(q[7]), q[8]]);
+  }
+  return out;
+}
+
 function cleanSdp(v) {
   if (!isObj(v) || !['offer', 'answer', 'pranswer', 'rollback'].includes(v.type)) return null;
   if (v.sdp !== undefined && (typeof v.sdp !== 'string' || v.sdp.length > 15000)) return null;
@@ -242,7 +256,7 @@ export function createRoomServer(opts = {}) {
   const roomMax = r => r.story ? L.storyMaxPlayers : L.maxPlayers;
   function roomMsg(r, p) {
     return { t: 'room', code: r.code, you: p.id, host: r.host, players: [...r.players.values()].map(playerInfo),
-      clock: snapshotClock(r), weather: snapshotWeather(r), loot: lootLeft(r), barrels: r.barrels.map(b => [b.x, b.z, b.by]),
+      clock: snapshotClock(r), weather: snapshotWeather(r), loot: lootLeft(r), barrels: r.barrels.map(b => [b.x, b.z, b.by]), veh: [...r.veh.values()],
       quest: { stage: r.quest.stage, accepted: r.quest.accepted }, chat: r.chat.slice(),
       story: r.story ? { beat: r.storyState.beat, tasks: { ...r.storyState.tasks }, flags: { ...r.storyState.flags } } : null,
       started: !!r.started, resume: p.role && r.saves[p.role] || null }; // started: the host has left the lobby; resume: this character's last progress
@@ -252,7 +266,7 @@ export function createRoomServer(opts = {}) {
     for (let i = 0; i < 100 && !code; i++) { const c = String(makeCode()).toUpperCase(); if (CODE_RE.test(c) && !rooms.has(c)) code = c; }
     if (!code) return null;
     const r = { code, players: new Map(), host: null, clock: { t: 8, day: 1 }, weather: { rain: 0, target: 0, left: 0, flood: 0, did1: false },
-      loot: new Map(), barrels: [], quest: { stage: 0, accepted: false }, chat: [], emptySince: null, syncAt: now(),
+      loot: new Map(), barrels: [], veh: new Map(), quest: { stage: 0, accepted: false }, chat: [], emptySince: null, syncAt: now(),
       story: false, storyState: { beat: 0, tasks: {}, flags: {} }, started: false, saves: {} };
     rooms.set(code, r); return r;
   }
@@ -364,6 +378,18 @@ export function createRoomServer(opts = {}) {
       const t = now();
       if (t - p.lastPoseAt >= poseGap) { p.lastPoseAt = t; p.pendingPose = null; broadcast(p.room, { t: 'pose', id: p.id, ...pose }, p, true); }
       else p.pendingPose = pose; // latest wins; tick() sends it when the next 15 Hz slot opens
+    },
+    shove(p, m) { // parked vehicles this player's vehicle knocked: relayed while they slide, and kept for late joiners
+      const r = p.room; if (!r) return;
+      const v = cleanShove(m.v, L.shoveMax); if (!v) return error(p, 'bad shove');
+      for (const q of v) if (q[0] < MOVING) { r.veh.delete(q[0]); r.veh.set(q[0], [...q.slice(0, 8), 0]); if (r.veh.size > L.shovedMax) r.veh.delete(r.veh.keys().next().value); }
+      // resting places go to everyone, the sender too: when two players knock the same car, all end with the same last one
+      broadcast(r, { t: 'shove', by: p.id, v }, v.every(q => q[8]) ? p : null);
+    },
+    traf(p, m) { // the moving traffic, run by the host: rows of up to 10 numbers
+      const r = p.room; if (!r || r.host !== p.id) return;
+      if (!Array.isArray(m.v) || m.v.length > 80 || !m.v.every(q => Array.isArray(q) && q.length >= 7 && q.length <= 10 && q.every(x => num(x, -1e7, 1e7)))) return error(p, 'bad traffic');
+      broadcast(r, { t: 'traf', v: m.v, f: m.f ? 1 : 0 }, p, true);
     },
     ai(p, m) {
       const r = p.room; if (!r || r.host !== p.id) return; // host only; a just-demoted host's late frames are dropped

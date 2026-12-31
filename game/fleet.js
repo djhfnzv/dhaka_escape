@@ -1,11 +1,12 @@
 // fleet.js: things drawn in many copies, in full only near by. createBodies: people and animals (below). createFleet: the
 // parked cars and the moving traffic. A vehicle is 5000 to 8000 triangles, and there can be fifty round
-// the player, so each frame only those in view and not behind a building are drawn, from FAR m on as a lighter copy (small
-// details merged; made here when the game loads). Those out of view still throw their shadow into it.
+// the player, so each frame only those in view and not behind a building are drawn, from FAR m on as a lighter copy and from
+// FAR2 m on as a plainer one (small details merged; made here when the game loads). Those out of view still throw their shadow into it.
 //
 //   const fleet = createFleet({ THREE, scene, camera, hidden(x, z, r, top), shadowReach() })
-//   const p = fleet.pool({ paint, trim, plate, sign, shade, cap, r, h })   geometries and materials: [geometry, material]; r, h: size
+//   const p = fleet.pool({ paint, trim, trimNear, glass, inside, plate, sign, shade, cap, r, h })   geometries and materials: [geometry, material]; r, h: size
 //   p.set(items)    [{ x, y, z, m: Float32Array(16), c: 0xrrggbb }]        fleet.cull()   each frame, before drawing
+const FAR2 = 85, CELL2 = 0.2; // further off still, a plain shape (again under two pixels)
 const FAR = 32, CELL = 0.085; // m: at 32 m a detail this size is under two pixels
 
 // the same shape with everything smaller than a cell merged: corners in one cell become one point (which follows one set of
@@ -48,26 +49,28 @@ export function createBodies({ THREE }) {
 
 export function createFleet({ THREE, scene, camera, hidden, shadowReach }) {
   const pools = [], light = new Map(), F = new THREE.Frustum(), M = new THREE.Matrix4(), last = new THREE.Matrix4(), S = new THREE.Sphere(), K = new THREE.Color(); let settle = 0;
-  const lite = g => { let l = light.get(g); if (!l) light.set(g, l = lighter(THREE, g)); return l; };
+  const lite = (g, cell = CELL) => { let l = light.get(g); if (!l) light.set(g, l = {}); return l[cell] ||= lighter(THREE, g, cell); };
   const inst = (cap, k) => new THREE.InstancedBufferAttribute(new Float32Array(cap * k), k);
-  function pool({ paint, trim, plate, sign, shade, cap, r, h }) {
-    // two orders of the same vehicles, each shared by several meshes. A: near in view, far in view, shadow only, the rest.
-    // B: far in view, shadow only, near in view, the rest
-    const A = inst(cap, 16), B = inst(cap, 16), CA = inst(cap, 3), CB = inst(cap, 3), p = { items: [], stale: true, near: 0, far: 0, sh: 0, all: 0, meshes: [] };
+  function pool({ paint, trim, trimNear, glass, inside, plate, sign, shade, cap, r, h }) { // near by only: trimNear in place of trim, glass one can see through, inside
+    // three orders of the same vehicles, each shared by several meshes. A: near in view, far, very far, shadow only, the rest.
+    // B: far in view, shadow only, near, very far, the rest. D: very far first
+    const A = inst(cap, 16), B = inst(cap, 16), D = inst(cap, 16), CA = inst(cap, 3), CB = inst(cap, 3), CD = inst(cap, 3), p = { items: [], stale: true, near: 0, far: 0, wee: 0, sh: 0, all: 0, meshes: [] };
     const add = (part, attr, colour, main, shadow) => {
       if (!part) return; const im = new THREE.InstancedMesh(part[0], part[1], 1); im.instanceMatrix = attr; if (colour) im.instanceColor = colour; im.count = 0; im.frustumCulled = false; im.castShadow = !!shadow; im.receiveShadow = part !== shade;
       im.onBeforeRender = (a, b, cam) => { im.count = cam === camera ? main() : p.all; }; im.onBeforeShadow = () => { im.count = shadow(); }; im.onAfterRender = im.onAfterShadow = () => { im.count = p.all; };
       scene.add(im); p.meshes.push(im); return im;
     };
-    const near = () => p.near, far = () => p.far, both = () => p.near + p.far, cast = () => p.far + p.sh;
-    for (const [part, colour] of [[paint, true], [trim, false]]) { add(part, A, colour && CA, near, near).userData.noMirror = true; add([lite(part[0]), part[1]], B, colour && CB, far, cast); } // (each throws its own shadow: the lighter one on the full one shows as ridges)
+    const near = () => p.near, far = () => p.far, both = () => p.near + p.far + p.wee, wee = () => p.wee, cast = () => p.far + p.sh;
+    for (const [part, colour] of [[paint, true], [trim, false]]) { add(part === trim && trimNear || part, A, colour && CA, near, near).userData.noMirror = true; add([lite(part[0]), part[1]], B, colour && CB, far, cast); add([lite(part[0], CELL2), part[1]], D, colour && CD, wee, wee).userData.noMirror = true; } // (each throws its own shadow: the lighter one on the full one shows as ridges)
     add(plate, A, null, near, null); if (plate) p.meshes.at(-1).userData.noMirror = true; add(sign, A, null, both, null); add(shade, A, null, both, null);
+    if (inside) add(inside, A, null, near, null).userData.noMirror = true;
+    if (glass) { const g = add(glass, A, null, near, null); g.userData.noMirror = true; g.renderOrder = 2; g.receiveShadow = false; }
     p.set = items => { p.items = items.length > cap ? items.slice(0, cap) : items; p.stale = true; };
     p.cull = (ex, ez, reach) => {
-      const N = [], Q = [], Sh = [], R = [];
-      for (const v of p.items) { const d2 = (v.x - ex) ** 2 + (v.z - ez) ** 2; S.center.set(v.x, v.y + h / 2, v.z); S.radius = r; (F.intersectsSphere(S) && !hidden(v.x, v.z, r, v.y + h) ? d2 < FAR * FAR ? N : Q : d2 < reach * reach ? Sh : R).push(v); }
-      p.near = N.length; p.far = Q.length; p.sh = Sh.length; p.all = p.items.length; p.stale = false;
-      for (const [m, c, L] of [[A, CA, [N, Q, Sh, R]], [B, CB, [Q, Sh, N, R]]]) { let i = 0; for (const l of L) for (const v of l) { m.array.set(v.m, i * 16); K.setHex(v.c).toArray(c.array, i++ * 3); } for (const [a, k] of [[m, 16], [c, 3]]) { a.clearUpdateRanges(); if (i) { a.addUpdateRange(0, i * k); a.needsUpdate = true; } } }
+      const N = [], Q = [], Z = [], Sh = [], R = [];
+      for (const v of p.items) { const d2 = (v.x - ex) ** 2 + (v.z - ez) ** 2; S.center.set(v.x, v.y + h / 2, v.z); S.radius = r; (F.intersectsSphere(S) && !hidden(v.x, v.z, r, v.y + h) ? d2 < FAR * FAR ? N : d2 < FAR2 * FAR2 ? Q : Z : d2 < reach * reach ? Sh : R).push(v); }
+      p.near = N.length; p.far = Q.length; p.wee = Z.length; p.sh = Sh.length; p.all = p.items.length; p.stale = false;
+      for (const [m, c, L] of [[A, CA, [N, Q, Z, Sh, R]], [B, CB, [Q, Sh, N, Z, R]], [D, CD, [Z, N, Q, Sh, R]]]) { let i = 0; for (const l of L) for (const v of l) { m.array.set(v.m, i * 16); K.setHex(v.c).toArray(c.array, i++ * 3); } for (const [a, k] of [[m, 16], [c, 3]]) { a.clearUpdateRanges(); if (i) { a.addUpdateRange(0, i * k); a.needsUpdate = true; } } }
       for (const im of p.meshes) { im.count = p.all; im.visible = p.all > 0; }
     };
     pools.push(p); return p;

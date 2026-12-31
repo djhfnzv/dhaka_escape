@@ -50,6 +50,7 @@
 //     ch.teleport(x, y, z), ch.destroy(), ch.position() -> same object as move
 //     ch.shift(dx, dy, dz)          moved without collision checks, keeping vy and grounded (carried by a moving deck)
 //   P.addParked(id, type, x, y, z, a), P.removeParked(id), P.parkedPose(id)
+//   P.parkedAwake(id), P.moveParked(id, x, y, z, q)   knocked and still moving here; move a fixed one (q: quaternion)
 //   P.onParkedMoved(cb(id, pose))    pose: { x, y, z, a, pitch, roll, q, moving } (reused); called every frame while a
 //                                    knocked parked vehicle moves, then once with moving = false when it settles
 //                                    (it turns fixed again there)
@@ -646,6 +647,8 @@ export async function createPhysics({ THREE = null, roads = null, gravity = -14,
   }
   function poseOf(body, out) { body.translation(_p); body.rotation(out.q); out.x = _p.x; out.y = _p.y; out.z = _p.z; eulerYZX(out.q, _e); out.a = _e.a; out.pitch = _e.pitch; out.roll = _e.roll; return out; }
   function parkedPose(id) { const P = parked.get(id); return P ? poseOf(P.body, PPOSE) : null; }
+  const parkedAwake = id => !!parked.get(id)?.dynamic;
+  function moveParked(id, x, y, z, q) { const P = parked.get(id); if (P && !P.dynamic) { P.body.setTranslation({ x, y, z }, false); P.body.setRotation({ x: q.x, y: q.y, z: q.z, w: q.w }, false); } } // co-op: moved by a teammate
   function wakeParked(P, hitter, hitterMass, hv, J) {
     // turn dynamic and share the hitter's momentum along the line of impact (perfectly inelastic, as if it had
     // been dynamic all along: the hitter lost its normal velocity against the fixed body during this step)
@@ -824,7 +827,7 @@ export async function createPhysics({ THREE = null, roads = null, gravity = -14,
     RAPIER: R, world, GROUPS, VEHICLES,
     step, setRoadArea, flush, addBuildingTile, removeBuildingTile, addBox, removeBox,
     addKinematicBoxes, setKinematicPose, setKinematicEnabled, removeKinematic,
-    createVehicle, createCharacter, addParked, removeParked, parkedPose, addProp, removeProp, raycast, stats,
+    createVehicle, createCharacter, addParked, removeParked, parkedPose, parkedAwake, moveParked, addProp, removeProp, raycast, stats,
     onImpact: cb => { impactCbs.push(cb); }, onParkedMoved: cb => { parkedCbs.push(cb); }, onPropMoved: cb => { propCbs.push(cb); },
     debug: { world, RAPIER: R, onCell(add, remove) { cellHooks.add = add; cellHooks.remove = remove; }, get index() { return RIDX; } },
   };

@@ -176,6 +176,32 @@ test('loot sync: one player empties, everyone sees it, a second try resyncs, res
   assert.deepEqual(rs.room(code).loot, []);
 });
 
+test('shove: knocked parked cars are relayed, their resting place goes to everyone and to late joiners', () => {
+  const { add, hostRoom } = harness({ limits: { shovedMax: 3 } });
+  const { h, code } = hostRoom(); const b = add('B'); b.send({ t: 'join', code });
+  h.send({ t: 'shove', v: [[7, 'sedan', 1.23456, 0, 2, 0.5, 0, 0, 1]] });
+  assert.deepEqual(b.last('shove'), { t: 'shove', by: h.id, v: [[7, 'sedan', 1.235, 0, 2, 0.5, 0, 0, 1]] });
+  assert.equal(h.last('shove'), undefined); // still sliding: not sent back
+  b.send({ t: 'shove', v: [[7, 'sedan', 3, 0, 4, 1, 0, 0, 0]] });
+  assert.equal(h.last('shove').v[0][2], 3); assert.equal(b.last('shove').v[0][2], 3); // at rest: everyone
+  for (const id of [8, 9, 10]) h.send({ t: 'shove', v: [[id, 'cng', id, 0, 0, 0, 0, 0, 0]] });
+  const c = add('C'); c.send({ t: 'join', code });
+  assert.deepEqual(c.last('room').veh.map(q => q[0]), [8, 9, 10]); // the oldest is forgotten past the cap
+  for (const v of [undefined, [], [[1, 'sedan', NaN, 0, 0, 0, 0, 0, 0]], [[1, 'sedan', 1e9, 0, 0, 0, 0, 0, 0]], [[-1, 'sedan', 0, 0, 0, 0, 0, 0, 0]], [[1, '<b>', 0, 0, 0, 0, 0, 0, 0]], [[1, 'sedan', 0, 0]], Array(13).fill([1, 'sedan', 0, 0, 0, 0, 0, 0, 0])]) {
+    b.take('shove'); h.take('error'); h.send({ t: 'shove', v }); assert.equal(b.last('shove'), undefined);
+  }
+});
+
+test('traf: only the host reports the moving traffic; knocks of it are relayed but not remembered', () => {
+  const { add, hostRoom } = harness(); const { h, code } = hostRoom(); const b = add('B'); b.send({ t: 'join', code });
+  const row = [12, 0, 10.5, -3, 1.57, 2, 0];
+  h.send({ t: 'traf', v: [row], f: 0 }); assert.deepEqual(b.last('traf'), { t: 'traf', v: [row], f: 0 });
+  b.send({ t: 'traf', v: [row], f: 0 }); assert.equal(h.last('traf'), undefined);
+  for (const v of [undefined, [[1, 2]], [[...row.slice(0, 6), 'x']], Array(81).fill(row)]) { b.take('traf'); h.send({ t: 'traf', v }); assert.equal(b.last('traf'), undefined); }
+  b.send({ t: 'shove', v: [[500012, 'sedan', 1, 0, 2, 0, 0, 0, 0]] }); assert.equal(h.last('shove').v[0][0], 500012);
+  const c = add('C'); c.send({ t: 'join', code }); assert.deepEqual(c.last('room').veh, []);
+});
+
 test('barrels: at most 4 per player, the oldest is dropped and announced', () => {
   const { add, hostRoom, clock } = harness();
   const { h, code } = hostRoom();

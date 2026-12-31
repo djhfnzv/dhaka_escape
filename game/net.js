@@ -48,7 +48,7 @@ export const wsUrlFor = loc => `${loc.protocol === 'https:' ? 'wss:' : 'ws:'}//$
 export const backoffMs = (n, base = 500, cap = 15000, rnd = Math.random) => Math.round(Math.min(cap, base * 2 ** n) * (0.75 + 0.5 * rnd()));
 const utf8 = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
 export const byteLen = s => utf8 ? utf8.encode(s).length : s.length * 3;
-export const channelOf = text => /^\{"t":"(pose|ai)"/.test(text) ? 'pose' : 'rel';
+export const channelOf = text => /^\{"t":"(pose|ai|traf)"/.test(text) ? 'pose' : 'rel';
 const r2 = n => Math.round((+n || 0) * 100) / 100, r3 = n => Math.round((+n || 0) * 1000) / 1000;
 const num = (v, lo, hi, d) => Number.isFinite(+v) ? Math.min(hi, Math.max(lo, +v)) : d;
 
@@ -164,6 +164,7 @@ export const msg = {
     ride: typeof p.ride === 'string' && RIDE_RE.test(p.ride) ? p.ride : null, // passenger seat 'driverId:seat'
     ts: Math.round(p.ts || 0) }),
   loot: i => ({ t: 'loot', i: i | 0 }),
+  shove: rows => ({ t: 'shove', v: rows.map(q => [q[0] | 0, String(q[1]), r2(q[2]), r2(q[3]), r2(q[4]), r3(q[5]), r3(q[6]), r3(q[7]), q[8] ? 1 : 0]) }), // knocked parked vehicles
   barrel: (x, z) => ({ t: 'barrel', x: r2(x), z: r2(z) }),
   quest: (stage, accepted) => ({ t: 'quest', stage: stage | 0, accepted: !!accepted }),
   chat: text => ({ t: 'chat', text: cleanText(text, CHAT_MAX) }),
@@ -471,6 +472,8 @@ export function createNet({ now = () => (globalThis.performance ? performance.no
     start: () => net.send(msg.start()),
     progress: s => net.send(msg.progress(s)),
     loot: i => net.send(msg.loot(i)),
+    shove: rows => net.send(msg.shove(rows)),
+    traf: (v, f) => net.send({ t: 'traf', v, f: f ? 1 : 0 }), // the host's moving traffic (traffic.js rows)
     barrel: (x, z) => net.send(msg.barrel(x, z)),
     quest: (stage, accepted) => net.send(msg.quest(stage, accepted)),
     story: (beat, arg) => net.send(msg.story(beat, arg)),

@@ -19,7 +19,9 @@ import { createVoices } from './voices.js';
 import { createSoundscape } from './soundscape.js';
 import { buildTeaStall, buildBakery, makeKettle, makeRadio } from './stalls.js';
 import { createTraffic } from './traffic.js';
-import { createFleet, createBodies } from './fleet.js';
+import { createDrivers } from './drivers.js';
+import { kerbside } from './parking.js';
+import { lighter, createFleet, createBodies } from './fleet.js';
 import { NEXT, batInHand, createActs, whole, fidget, pace, once as isOnce, DOWN, SOLO } from './acts.js';
 import { createHeadTrack } from './headtrack.js';
 import { LINES, VOICES } from './survivor_lines.js';
@@ -55,7 +57,7 @@ import { createDirector, BEAT, MUFTI_STEPS } from './story_director.js';
 const STORY_TEXT = await import('./story_text.js').catch(() => ({})); // the story's words (EN/BN); empty until written
 import { createPhysics, loadRapier, VEHICLES } from './physics.js';
 import { createAI, loadRecast, insideSafe, NISHI_TYPES } from './ai.js';
-import { createNet, createVoice, GIVE_ITEMS } from './net.js';
+import { createNet, createVoice, createInterp, GIVE_ITEMS } from './net.js';
 import { createNetUI } from './netui.js';
 import { createHudExtras } from './hudextras.js';
 import { bgTimer } from './signal.js';
@@ -853,6 +855,7 @@ for (const t of ['leguna', 'moto', 'van']) {
   const S = rigStatic(a), G = S.geo, I = a.info, B = S.bounds, P = VEHICLES[t];
   MOD[t] = { paint: G.Paint, trim: G.Trim, glass: G.Glass || null, headLamp: G.Head || null, tailLamp: G.Tail || null,
     trimStatic: mergeGeometries([G.Trim, G.Glass, G.Head, G.Tail, G.Load].filter(Boolean)), wheelPos: S.wheelPos, steerWheels: 1,
+    trimOpen: G.Glass ? mergeGeometries([G.Trim, G.Head, G.Tail, G.Load].filter(Boolean)) : null,
     plates: null, lights: { head: I.head || [], tail: I.tail || [] }, bounds: B, fromGLB: true, seats: I.seats || null, rigOnly: true };
   P.r = VT[t].r = S.wheelPos[0][1];
   P.hl = VT[t].hl = +((B[1][0] - B[0][0]) / 2).toFixed(2); P.hw = VT[t].hw = +((B[1][2] - B[0][2]) / 2).toFixed(2); P.y1 = B[1][1] - 0.05;
@@ -970,10 +973,43 @@ function syncAiVehicles(x, z) {
   for (const i of aiVeh.keys()) if (!seen.has(i)) { aiVeh.delete(i); ai.removeBuildingTile('veh' + i); }
 }
 phys.onParkedMoved((id, q) => {
+  if (id >= TID) { traffic.knock(id - TID, q); if (coop()) { shoves.delete(id); shoveOut.set(id, q.moving ? 1 : 0); } return; }
   const v = veh[id]; if (!v || v.driven) return;
   gDel(vehGrid, id, v.x, v.z); v.x = q.x; v.y = q.y; v.z = q.z; v.a = q.a; v.pitch = q.pitch; v.roll = q.roll; v.moved = true; gAdd(vehGrid, id, v.x, v.z);
-  vehDirty = true;
+  vehDirty = true; if (coop()) { shoves.delete(id); shoveOut.set(id, q.moving ? 1 : 0); }
 });
+// co-op: parked vehicles knocked by a teammate. Only the driver's own game works out the push; it reports the poses
+// (net 'shove', about 12 a second) and the others show them with the same delay as the teammate's vehicle.
+const TID = 500000, vehOf = id => id >= TID ? traffic.byN(id - TID) : veh[id]; // from TID on: the moving traffic (traffic.js)
+const shoveOut = new Map(), shoves = new Map(); let shoveAt = 0; // to report: id -> still moving; shown: id -> { buf, end }
+function shovePlace(v, s) {
+  if (v.n) { traffic.knock(v.n, s, false); if (v.body) phys.moveParked(TID + v.n, v.x, v.y, v.z, _q.setFromEuler(_eu.set(v.roll, v.a, v.pitch, 'YZX'))); return; }
+  gDel(vehGrid, v.id, v.x, v.z); v.x = s.x; v.y = s.y; v.z = s.z; v.a = s.a; v.pitch = s.pitch; v.roll = s.roll; v.moved = true; v.blocked = false; gAdd(vehGrid, v.id, v.x, v.z);
+  phys.moveParked(v.id, v.x, v.y, v.z, _q.setFromEuler(_eu.set(v.roll, v.a, v.pitch, 'YZX')));
+  if (Math.hypot(v.x - player.x, v.z - player.z) < VR + 80) vehDirty = true;
+}
+function shoveIn(r, live) {
+  const v = Array.isArray(r) ? vehOf(r[0]) : null; if (!v || v.t !== r[1] || v.driven || phys.parkedAwake(r[0])) return; // (awake: I am pushing it myself, and my last report counts)
+  const [x, y, z, a, pitch, roll] = r.slice(2, 8).map(Number), s = { x, y, z, a, pitch, roll }; if (!Object.values(s).every(Number.isFinite)) return;
+  if (!live) { shoves.delete(r[0]); return shovePlace(v, s); }
+  let q = shoves.get(r[0]); const now = performance.now();
+  if (!q) { shoves.set(r[0], q = { buf: createInterp(), end: false }); q.buf.push({ x: v.x, y: v.y || 0, z: v.z, a: v.a, pitch: v.pitch || 0, roll: v.roll || 0 }, now - 80); }
+  q.buf.push(s, now); q.end = !r[8];
+}
+function shoveFrame() {
+  const now = performance.now();
+  for (const [id, q] of shoves) {
+    const v = vehOf(id); if (!v) { shoves.delete(id); continue; } const over = now - q.buf.lastT > (q.end ? q.buf.delay : 3000); // (3 s: the driver dropped out half-way)
+    if (!v.driven) shovePlace(v, over ? q.buf.last : q.buf.sample(now));
+    if (over || v.driven) shoves.delete(id);
+  }
+  if (!coop()) return shoveOut.clear();
+  if (!shoveOut.size || now - shoveAt < 80) return;
+  shoveAt = now; const rows = [];
+  for (const [id, m] of shoveOut) { const v = vehOf(id); if (!v || v.driven) { shoveOut.delete(id); continue; } rows.push([id, v.t, v.x, v.y || 0, v.z, v.a, v.pitch || 0, v.roll || 0, m]); if (rows.length === 12) break; }
+  if (rows.length && net.shove(rows)) for (const q of rows) shoveOut.delete(q[0]);
+}
+const shoveAll = () => { for (const v of veh) if (v.moved && !v.driven) shoveOut.set(v.id, 0); }; // a new room: where my moved vehicles stand
 function refreshVehicles(x, z) {
   const lists = Object.fromEntries(Object.keys(pools).map(k => [k, []]));
   const VRv = VR + 80, VR2 = VRv * VRv;
@@ -1002,12 +1038,14 @@ function obbPush(p, r, v) { // push circle p out of vehicle v's footprint
 }
 // collideAll / obbPush: only the exit spot still uses these 2D pushes (the Nishi walk on the ai.js navmesh); the player and the driven
 // vehicle collide through physics.js
+let trafficNear = () => []; // (set where the traffic is made)
 function collideAll(p, r) {
   const y = p.y || 0;
   if (y < 4) collide(p, r);
   roads.collide(p, r, y); metro.collide(p, r, y); props.collide(p, r, y);
   if (y > 3) return false; // up on a deck: parked cars are below
   let hit = false; gQuery(vehGrid, p.x, p.z, 8, i => { if (obbPush(p, r, veh[i])) hit = true; });
+  for (const c of trafficNear(p.x, p.z)) if (obbPush(p, r, c)) hit = true;
   return hit;
 }
 
@@ -1298,9 +1336,11 @@ const pinBeam = new THREE.Mesh(beam.geometry, new THREE.MeshBasicMaterial({ colo
 scene.add(beam);
 pinBeam.visible = false;
 const NAVG = buildRoadGraph(M); // road graph for GPS routes (nav.js: snapped junctions, one-way streets, road classes)
-// the opening's moving traffic (traffic.js): local and cosmetic, it stops dead at the white light
+// the moving traffic with people in it (traffic.js, drivers.js): in dev mode and the opening; it stops dead at the white light
 const traffic = createTraffic({ THREE, scene, NG: NAVG, M, MOD, VT,
-  fleet, mats: { paint: k => paintMat(k), trim: new THREE.MeshPhongMaterial({ vertexColors: true, shininess: 70, specular: 0x555555 }), blob: blobMat },
+  createInterp, cabins: Object.fromEntries(['sedan', 'bus'].filter(t => MOD[t].cabin?.geos).map(t => [t, mergeGeometries(MOD[t].cabin.geos.map(g => lighter(THREE, g, 0.05)))])),
+  body: { add: c => phys.addParked(TID + c.n, c.t, c.x, c.y || 0, c.z, c.a), move: c => phys.moveParked(TID + c.n, c.x, c.y || 0, c.z, _q.setFromAxisAngle(UP, c.a)), remove: c => phys.removeParked(TID + c.n), awake: c => phys.parkedAwake(TID + c.n) },
+  fleet, mats: { cabin: MOD.sedan.cabin?.mat, glass: new THREE.MeshPhongMaterial({ color: 0x2c3c48, transparent: true, opacity: 0.38, shininess: 100, specular: 0x9aa4aa, depthWrite: false }), paint: k => paintMat(k), trim: new THREE.MeshPhongMaterial({ vertexColors: true, shininess: 70, specular: 0x555555 }), blob: blobMat },
   blocked(x, z, r) { // a parked (or abandoned) vehicle at this point of the lane
     let hit = false;
     gQuery(vehGrid, x, z, r + 6, i => { const v = veh[i]; if (hit || v.blocked || v.driven) return; const T = VT[v.t], fx = Math.cos(v.a), fz = -Math.sin(v.a), dx = x - v.x, dz = z - v.z;
@@ -1308,13 +1348,14 @@ const traffic = createTraffic({ THREE, scene, NG: NAVG, M, MOD, VT,
     return hit;
   },
   obstacles() { // the people and vehicles the traffic must not run into
-    const out = [player.veh ? { x: player.veh.x, z: player.veh.z, r: VT[player.veh.t].hl, player: true } : { x: player.x, z: player.z, r: 0.6, player: true }];
-    for (const Rm of remotes.values()) if (Rm.has) out.push(Rm.s.veh ? { x: Rm.s.veh.x, z: Rm.s.veh.z, r: VT[Rm.s.veh.t] ? VT[Rm.s.veh.t].hl : 2 } : { x: Rm.s.x, z: Rm.s.z, r: 0.6 });
+    const out = [player.veh ? { x: player.x, z: player.z, r: VT[player.veh.t].hl, w: 1.6, player: true } : { x: player.x, z: player.z, r: 0.6, player: true }];
+    for (const Rm of remotes.values()) if (Rm.has) out.push(Rm.s.veh ? { x: Rm.s.veh.x, z: Rm.s.veh.z, r: VT[Rm.s.veh.t] ? VT[Rm.s.veh.t].hl : 2, w: 1.6, player: true } : { x: Rm.s.x, z: Rm.s.z, r: 0.6 });
     return out;
   },
   honk(x, z, t) { const d = Math.hypot(x - player.x, z - player.z); if (d < 70) playSnd(t === 'bus' ? 'horn_bus' : t === 'cng' ? 'horn_beep' : 'horn_car', 0.28 * (1 - d / 70), 0.95 + Math.random() * 0.1, 0, 'amb'); },
 });
-const _tdir = new THREE.Vector3();
+trafficNear = (x, z) => traffic.near(x, z, 8);
+const _tdir = new THREE.Vector3(); let trafficWant = 1, trafficHum = null, trafSend = 0, trafSent = 0; // trafficWant: the console's 'traffic' command, 0..1
 let route = null, routeKey = '', routeFrom = { x: 1e9, z: 1e9 }, cityMap = null;
 const gps = makeGpsStrip(THREE, { heightAt: roads.heightAt }); scene.add(gps.mesh); // the route on the road: moving chevrons, follows flyover decks
 const navHud = createNavHud(document.body); // the turn-by-turn pill at the top
@@ -1732,7 +1773,7 @@ function exitVehicle() {
   if (!spot) spot = { x: v.x - c * (T.hl + 1), z: v.z + s * (T.hl + 1) };
   exitAnim = null; const E = ENTER[v.t]; if (first && game.tp && E && playerChar?.has(E[1]) && playerModel.parent) { playerModel.updateWorldMatrix(true, false); const q = playerModel.matrixWorld.elements, moto = v.t === 'moto', D = playerChar.info[E[1]].duration, speed = 1.9; exitAnim = { clip: E[1], speed, dur: D / speed, x: q[12], y: q[13], z: q[14], side: moto ? -0.45 : 0.81, up: moto ? 0.33 : 0 }; }
   dropLamp(); scene.remove(drive.g); drive.g.traverse(o => { if (o.material && o.material.userData) o.material.userData.gone = true; }); drive.pv.destroy();
-  v.driven = false; gAdd(vehGrid, v.id, v.x, v.z); player.veh = null; drive = null;
+  v.driven = false; gAdd(vehGrid, v.id, v.x, v.z); player.veh = null; drive = null; if (coop()) shoveOut.set(v.id, 0);
   if (parkedOK(v)) { phys.addParked(v.id, v.t, v.x, v.y || 0, v.z, v.a); physParked.add(v.id); }
   const p = { x: spot.x, z: spot.z, y: groundAt(spot.x, spot.z, vy) }; collideAll(p, player.r); // nudged clear of the car, walls and kerbs
   placePlayer(p.x, groundAt(p.x, p.z, vy), p.z); player.yaw = v.a - Math.PI / 2; batMesh.visible = true; myLoco.lx = player.x; myLoco.lz = player.z; myLoco.spd = 0;
@@ -2478,7 +2519,7 @@ function resetWorld() {
     n.aid = ai.addAgent('survivor', { x: n.hx, y: 0, z: n.hz }, { camp: { x: n.fx, z: n.fz }, home: { x: n.hx, z: n.hz } });
   }
   addaStage.reset(false); // the old kettle back on the stove
-  spawnT = 0; dogT = 0;
+  spawnT = 0; dogT = 0; traffic.clear();
   loot.forEach((l, i) => { l.empty = 0; setCrate(i); }); crates.instanceMatrix.needsUpdate = true;
   batMesh.visible = true; batMesh.studs(false);
 }
@@ -2771,12 +2812,15 @@ function update(dt) {
   phys.setRoadArea(player.x, player.z);
   if (player.veh) driveInput(dt);
   { // the traffic: drives in the opening (to the adda), stops dead at the white light, gone by morning
-    const tb = game.story ? game.story.beat : 99, on = tb <= 2 && trafficLevel > 0;
-    if (tb === 3) traffic.freeze(); else if ((tb >= 4 || (on && traffic.frozen)) && (traffic.count || traffic.frozen)) traffic.clear();
+    const tb = game.story ? game.story.beat : 99, free = !game.story, on = trafficWant > 0 && (free || (tb <= 2 && trafficLevel > 0)), follow = coop() && !net.isHost;
+    if (follow) { /* the host's word */ } else if (tb === 3) traffic.freeze(); else if ((tb >= 4 && !on || on && traffic.frozen) && (traffic.count || traffic.frozen)) traffic.clear(); // (free play counts as beat 99)
     camera.getWorldDirection(_tdir);
-    traffic.update(dt, { px: player.x, pz: player.z, camYaw: Math.atan2(-_tdir.x, -_tdir.z), active: on, night: 1 - day });
+    const foci = [player]; if (coop() && !follow) for (const Rm of remotes.values()) if (Rm.has) foci.push(Rm.s);
+    traffic.update(dt, { foci, camYaw: Math.atan2(-_tdir.x, -_tdir.z), active: on, night: 1 - day, level: trafficWant * (free && day < 0.15 ? 0.4 : 1) * [0.5, 0.8, 1][gfx], follow });
+    if (coop() && !follow && foci.length > 1 && performance.now() - trafSend > 160) { trafSend = performance.now(); const rows = traffic.rows(foci.slice(1)); if (rows.length || trafSent) net.traf(rows, traffic.frozen); trafSent = rows.length; }
+    if (free && trafficGain && AC && trafficHum !== on) { trafficHum = on; trafficGain.gain.setTargetAtTime(on ? 0.3 : 0, AC.currentTime, 0.8); } else if (!free) trafficHum = null; // the hum of the street
   }
-  phys.step(dt); crashCD -= dt;
+  phys.step(dt); crashCD -= dt; shoveFrame();
   if (vehDirty) { vehDirty = false; refreshVehicles(player.x, player.z); }
   const night = dayRaw < 0.15;
   if (drone) drone.gain.value = (1 - dayRaw) * 0.085;
@@ -3838,6 +3882,7 @@ async function coopEnterWorld() {
   coopReady = true; if (!game.story) coopSpawnOffset(); // (the story starts each friend at their own prologue spot)
   const room = coopRoomPending || net.room;
   if (coopRoomPending) coopApplyRoom(coopRoomPending);
+  if (net.isHost) shoveAll();
   const resumed = coopResume(room);
   camera.position.set(player.x, 1.65, player.z);
   netUI.status(pick('Loading the area…', 'এলাকাটি লোড হচ্ছে…'));
@@ -3884,6 +3929,7 @@ function coopApplyRoom(m) {
   crates.instanceMatrix.needsUpdate = true;
   barrels.splice(0).forEach(b => { fires.remove(b.fire); scene.remove(b.g); if (b.light) b.light.intensity = 0; });
   for (const b of m.barrels || []) placeBarrel(+b[0], +b[1]);
+  for (const r of m.veh || []) shoveIn(r, false);
   refreshSafe();
   coopQuest(m.quest, false);
   for (const c of (m.chat || []).slice(-5)) netUI.addChat(c.name, c.text);
@@ -3944,6 +3990,8 @@ net.on('barrel', m => {
   if (near(m.x, m.z) < 0) placeBarrel(m.x, m.z); else refreshSafe();
   if (m.by !== net.id && Math.hypot(m.x - player.x, m.z - player.z) < 60) say(tpl(pick('{n} lit a fire barrel.', '{n} আগুনের ড্রাম জ্বালিয়েছেন।'), { n: net.players.get(m.by)?.name || '?' }));
 });
+net.on('traf', m => traffic.show(m));
+net.on('shove', m => { if (coopReady) for (const r of m.v || []) shoveIn(r, true); });
 net.on('quest', m => coopQuest(m, m.by != null && m.by !== net.id));
 net.on('chat', m => netUI.addChat(m.name, m.text));
 net.on('hit', m => coopHit(m));
@@ -3976,6 +4024,7 @@ function coopPushState(keep) { // into a room we just opened (it starts empty); 
   net.transport?.room?.setClock?.(net.code, keep.t, keep.day);
   for (let s = 1; s <= keep.q; s++) net.quest(s, false);
   if (keep.qa) net.quest(keep.q, true);
+  shoveAll();
   game.q = keep.q; game.qa = keep.qa;
   let k = 0; const lt = setInterval(() => { if (!coop() || k >= keep.loot.length) { clearInterval(lt); return; } net.loot(keep.loot[k++]); }, 1100); // the room allows about 1 a second
   keep.barrels.forEach(([x, z], i) => setTimeout(() => { if (coop()) net.barrel(x, z); }, 300 + i * 650));
@@ -4695,6 +4744,7 @@ async function travelTo(x, z, name) {
 }
 const ITEM_ALIAS = { food: 'food', khabar: 'food', 'খাবার': 'food', water: 'water', pani: 'water', 'পানি': 'water', med: 'med', medkit: 'med', medkits: 'med', 'মেডকিট': 'med', fuel: 'fuel', can: 'fuel', 'জ্বালানি': 'fuel', scrap: 'scrap', 'স্ক্র্যাপ': 'scrap' };
 const HELP = [
+  ['traffic <0-100 | on | off>', 'dev mode: how much moving traffic', 'ডেভ মোড: রাস্তায় কতটা চলন্ত গাড়ি'],
   ['spawn <vehicle> [drive]', 'dev mode: put a vehicle in front of you (sedan, cng, rickshaw, bus, leguna, motorcycle, van); drive: get in at once', 'ডেভ মোড: সামনে একটা গাড়ি আনুন (sedan, cng, rickshaw, bus, leguna, motorcycle, van); drive: সাথে সাথে উঠে পড়ুন'],
   ['goto <place>', 'travel to a place, road, shop or metro station: goto gulshan 1, goto farmgate, goto sadarghat', 'কোনো জায়গা, রাস্তা, দোকান বা মেট্রো স্টেশনে যান: goto gulshan 1, goto farmgate'],
   ['goto <x> <z> | home | car | waypoint | <teammate>', 'coordinates, the tea stall, your car, the map waypoint, a teammate', 'স্থানাঙ্ক, চায়ের দোকান, আপনার গাড়ি, ম্যাপের ওয়েপয়েন্ট, কোনো সঙ্গী'],
@@ -4745,6 +4795,10 @@ function conRun(line) {
       for (const R of remotes.values()) conPrint(`${R.name}${R.has ? ' · ' + fmtKm(Math.hypot(R.s.x - player.x, R.s.z - player.z)) : ''}${R.veh ? ' · ' + vehWord(R.s.veh.t) : ''}`);
       if (!remotes.size) conPrint(pick('Nobody else is here yet.', 'এখনো আর কেউ নেই।'));
       break;
+    }
+    case 'traffic': { // dev mode: how much moving traffic, 0 to 100
+      if (!game.dev) return conPrint(pick('traffic works in dev mode.', 'traffic শুধু ডেভ মোডে চলে।'), '#ff8a8a');
+      const n = rest === 'off' ? 0 : rest === 'on' || !rest ? 100 : clamp(+rest || 0, 0, 100); trafficWant = n / 100; return conPrint(pick('Traffic: ', 'ট্রাফিক: ') + digits(n) + '%');
     }
     case 'spawn': case 'vehicle': case 'veh': case 'car': { // dev mode: any vehicle, a few metres ahead, facing where you look
       if (!game.dev) return conPrint(pick('spawn works in dev mode (the start screen: Dev mode).', 'spawn শুধু ডেভ মোডে চলে (শুরুর পর্দা: ডেভ মোড)।'), '#ff8a8a');
@@ -4861,6 +4915,25 @@ cityMap = createCityMap({ M, world, getState: mapState, actions: { // buildings 
   onOpenChange(open) { if (open) { document.exitPointerLock?.(); $('talk').style.display = 'none'; } else tryLock(); },
 } });
 await stage('Waking the city…', 94);
+{ // vehicles parked along the streets of the whole city (parking.js). Last in the list, so that the ids in saved games stay
+  const spots = Object.values(stalls).filter(Boolean).map(s => s.W(0, 0)), n0 = veh.length, t0 = performance.now();
+  const inV = (v, x, z, m) => { const T = VT[v.t], c = Math.cos(v.a), s = Math.sin(v.a), dx = x - v.x, dz = z - v.z; return Math.abs(dx * c - dz * s) < T.hl + m && Math.abs(dx * s + dz * c) < T.hw + m; };
+  const free = v => { // looked at once the buildings round it are there
+    if (Math.abs(v.x) > HX - 5 || Math.abs(v.z) > HZ - 5) return false; let near = false; gQuery(vehGrid, v.x, v.z, 12, i => { const q = veh[i]; if (i < v.id && !q.moved && Math.hypot(q.x - v.x, q.z - v.z) < (VT[q.t].hl + VT[v.t].hl) * 0.55) near = true; }); if (near) return false;
+    const T = VT[v.t], c = Math.cos(v.a), s = Math.sin(v.a); let ok = true;
+    for (const u of [-1, 0, 1]) for (const w of [-1, 1]) { const x = v.x + c * u * T.hl + s * w * (T.hw - 0.05), z = v.z - s * u * T.hl + c * w * (T.hw - 0.05); if (insideBuilding(x, z) || inWater(x, z) || monuments.blocks(x, z, 0.6) || onFootbridge(x, z, 0.6) || Math.abs(groundAt(x, z) - v.y) > 0.03) return false; }
+    for (const [g, L] of [[lampGrid, lamps], [poleGrid, poles]]) gQuery(g, v.x, v.z, 8, i => { if (inV(v, L[i].x, L[i].z, 0.3)) ok = false; });
+    gQuery(lootGrid, v.x, v.z, 8, i => { const l = loot[i]; if (l.placed && inV(v, l.x, l.z, 0.7)) ok = false; });
+    for (const u of [-0.7, 0, 0.7]) { const p = { x: v.x + c * u * T.hl, z: v.z - s * u * T.hl }, x = p.x, z = p.z; props.collide(p, T.hw, 0); if (Math.hypot(p.x - x, p.z - z) > 0.01) return false; }
+    return ok;
+  };
+  for (const k of kerbside({ NG: NAVG, VT, known: t => !!VT[t] && !!MOD[t] })) {
+    if (Math.hypot(k.x - 1225, k.z + 4440) < 120 || spots.some(p => Math.hypot(p.x - k.x, p.z - k.z) < 9)) continue; // (Khilkhet: the story's cars start there)
+    const v = addVeh(k.t, k.x, k.z, k.a); v.y = k.foot ? 0.2 : 0; v.checked = false;
+    afterBuildings(v.x, v.z, () => { v.checked = true; if (!v.moved && !v.driven && !free(v)) { v.blocked = true; gDel(vehGrid, v.id, v.x, v.z); } });
+  }
+  console.log('[load] parked along the streets:', veh.length - n0, 'in', Math.round(performance.now() - t0), 'ms');
+}
 newGame();
 camera.position.set(player.x, 1.65, player.z);
 await prepareArea(player.x, player.z); // buildings within 400 m and roads within 1.5 km, before the start screen
@@ -4889,6 +4962,10 @@ async function warmShaders() { // compile the night and day light setups up fron
   renderer.setRenderTarget(target);
   for (const g of shown) { g.traverse(o => { for (const m of [o.material].flat()) if (m) for (const k of ['map', 'normalMap', 'roughnessMap', 'emissiveMap']) if (m[k]?.image) renderer.initTexture(m[k]); }); scene.remove(g); }
 }
+if (charOK) try { // the people in the traffic
+  const t0 = performance.now(); traffic.people = createDrivers({ THREE, merge: mergeGeometries, scene, makeCharacter, makeDriven, seatIK, seats: SEATS, pedal: PEDAL, rider: RIDER, types: ['sedan', 'cng', 'rick', 'bus', 'leguna', 'moto', 'van'].filter(t => VT[t] && MOD[t] && SEATS[t]) });
+  console.log('[load] drivers', Math.round(performance.now() - t0), 'ms,', Math.round(traffic.people.tris), 'triangles in all');
+} catch (e) { console.warn('the traffic drives without people', e); }
 await warmShaders();
 // head tracking layers on top of whatever view this frame set (every camera path sets its rotation each frame)
 function applyHead() {
