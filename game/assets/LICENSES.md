@@ -98,7 +98,8 @@ Original model for this project, built from code by tools/blender/make_rickshaw.
 
 ## Dhaka city bus (vehicles/bus.glb, bus_cabin.glb)
 
-Original model for this project, built from code by tools/blender/make_bus.py (no third-party assets). The company name
+Original model for this project, built from code by tools/blender/make_bus.py (no third-party assets); the interior (bus_cabin.glb) is
+the owner's own model, tools/blender/make_bus_cabin.py. The company name
 "নিশিপার পরিবহন" on its boards is invented.
 
 ## CNG auto-rickshaw (vehicles/cng.glb)

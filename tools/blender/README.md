@@ -215,14 +215,18 @@ the wheels, lamps, plates and bounds, plus:
 - `seats`: the driver and 8 teammates
 - `eye`: the driver's eye, for the first-person view
 
-`game/assets/vehicles/bus_cabin.glb` is the bus's interior (about 4.9k triangles). Its mesh Cabin has:
-- the floor and door steps, the walls and the ceiling, with tube lights and fans
-- the driver's raised seat, a partition rail, the dashboard and the engine hump with its cushion and gear lever
-- 2 + 2 rows of seats with head cloths and a back bench, grab rails and poles
+`game/assets/vehicles/bus_cabin.glb` is the bus's interior, the owner's (`make_bus_cabin.py`, about 39.6k triangles; only the
+bus that a player drives has one). Its mesh Cabin has:
+- the floor and door steps, the walls and the ceiling, with tube lights, caged fans and hanging straps
+- the driver's seat, the dashboard with switches and radio, the engine cover and the gear lever
+- 2 + 2 rows of patterned seats with head cloths, armrests and a back bench, grab rails and poles
 - a fringe of tassels over the windscreen
 
+`make_bus.py` writes the older, plainer cabin (4.9k) to the same file: run `make_bus_cabin.py` after it. The rig
+(`bus_rig.glb`) is kept without its own copy of the interior: `node tools/strip_mesh.mjs <in> <out> Cabin` after building it.
+
 Its mesh Wheel is the near-flat steering wheel, turned by the game. Its extras `dhaka_cabin` say where the lit dials go,
-and how much light of its own the cabin has. Together the two files are about 9k triangles.
+and how much light of its own the cabin has. WheelPad is the horn pad.
 
 ```
 "C:\Program Files\Blender Foundation\Blender 5.3\blender.exe" -b --factory-startup --python D:\gameBuild\tools\blender\make_bus.py

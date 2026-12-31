@@ -59,7 +59,7 @@ A skinned mesh cannot be instanced, so parked vehicles and the far forest should
 |---|---|---|---|
 | `rickshaw_rig` | 8.8k | `Hood` | Pedal, Drive, Steer, Hood_Fold, Hood_Raise |
 | `cng_rig` | 13.9k | `DoorL`, `DoorR` | Drive, Steer, EngineIdle, DoorL_Open, DoorR_Open |
-| `bus_rig` | 12.9k with cabin | `DoorF`, `DoorR` | Drive, Steer, EngineIdle, DoorF_Open, DoorR_Open, Wipers |
+| `bus_rig` | 8.0k, no cabin (`vehicles/bus_cabin.glb` is shown in it) | `DoorF`, `DoorR` | Drive, Steer, EngineIdle, DoorF_Open, DoorR_Open, Wipers |
 | `sedan_rig` | 66.8k with cabin, engine bay and boot | `DoorFL`, `DoorFR`, `DoorRL`, `DoorRR`, `Bonnet`, `Boot` | Drive, Steer, EngineIdle, one per door, Doors_Open, Bonnet_Open, Boot_Open, Wipers |
 | `leguna_rig` (new) | 7.1k | `DoorL`, `DoorR`, `Step` | Drive, Steer, EngineIdle, DoorL_Open, DoorR_Open, Step_Fold |
 | `motorcycle_rig` (new) | 7.3k | `Stand` | Drive, Steer, EngineIdle, Stand_Down, Kick_Start, Lean |

@@ -257,10 +257,10 @@ def vangari():
 
 # ================================================================ bus
 def bus():
-    S, ex, _ = read_glb(VEH + 'bus.glb'); C, _, cn = read_glb(VEH + 'bus_cabin.glb'); paint, trim, glass, head, tail = P5(); cab = RPart('Cabin', rough=.9); r = .5
+    S, ex, _ = read_glb(VEH + 'bus.glb'); C, _, cn = read_glb(VEH + 'bus_cabin.glb'); paint, trim, glass, head, tail = P5(); cab = RPart('Cabin', rough=.9, ao=False); r = .5   # (its shading is baked in already: make_bus_cabin.py)
     wip = lambda m, n, c: not (m[0] > 5.215 and 1.47 < m[1] < 2.09 and .33 < abs(m[2]) < .66 and c.mean() < .02 and abs(m[2]) > .1)
     for p, k in ((paint, 'Paint'), (trim, 'Trim'), (glass, 'Glass'), (head, 'Head'), (tail, 'Tail')): add_tris(p, S[k], 'Body', wip if k == 'Trim' else (lambda *a: True))
-    add_tris(cab, C['Cabin'], 'Body'); add_tris(cab, C['Wheel'], 'SteeringWheel'); hp, hq = cn['Wheel']; ax = hq @ Vector((1, 0, 0))
+    add_tris(cab, C['Cabin'], 'Body'); [add_tris(cab, C[k], 'SteeringWheel') for k in ('Wheel', 'WheelPad') if k in C]; hp, hq = cn['Wheel']; ax = hq @ Vector((1, 0, 0)); ax = ax if ax.y > 0 else -ax   # up the column, to the driver
     bones = dict(Root=dict(at=(0, 0, 0)), Body=dict(at=(0, .8, 0), parent='Root', len=.8), SteeringWheel=dict(at=hp, tail=hp + ax * .15, parent='Body')); P = {}
     for sgn, n in ((-1, 'L'), (1, 'R')):                # wipers
         z = -.12 if sgn < 0 else .55; q = Vector((5.325, 1.44, z)); bones['Wiper' + n] = dict(at=q, tail=q + Vector((.99, -.095, 0)) * .15, parent='Body', side=(0, 0, 1)); trim.bone = 'Wiper' + n; up = Vector((-.095, .99, 0)); tip = q + up * .62 + Vector((.004, 0, -.02))

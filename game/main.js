@@ -835,7 +835,7 @@ if (MOD.cng.fromGLB) { // physics wheels, size and footprint from the model
   P.hl = VT.cng.hl = +((B[1][0] - B[0][0]) / 2).toFixed(2); P.hw = VT.cng.hw = +((B[1][2] - B[0][2]) / 2).toFixed(2); P.y1 = B[1][1] - 0.05;
 }
 if (MOD.bus.fromGLB) { // the Dhaka bus (tools/blender/make_bus.py): its cabin (seats, driver's cab), wheels from the model
-  MOD.bus.cabin = await loadCabinGLB('assets/vehicles/bus_cabin.glb', new GLTFLoader());
+  MOD.bus.cabin = await loadCabinGLB('assets/vehicles/bus_cabin.glb?v=2', new GLTFLoader());
   const W = MOD.bus.wheelPos; VEHICLES.bus.wheels = W.map(p => [p[0], p[2]]); VEHICLES.bus.r = W[0][1];
 }
 if (MOD.sedan.fromGLB) { // the physics wheels sit where the model's wheels are, at their size; the Blender-built cabin
@@ -1810,7 +1810,7 @@ function updateDriving(dt, day) {
     const [lx, ly, lz] = { sedan: MOD.sedan.fromGLB ? [-0.1, 1.19, 0.37] : [-0.15, 1.2, 0.36], cng: MOD.cng.fromGLB ? [0.2, 1.45, 0] : [0.35, 1.5, 0], rick: [0.3, 1.74, 0], bus: MOD.bus.eye || [4.4, 2.2, 0.68], van: [0.3, 1.74, 0], moto: [-0.2, 1.5, 0], leguna: [0.99, 1.51, 0.34] }[v.t] || [0, 1.5, 0]; // the driver's eyes
     if (v.t === 'moto' && D.rig) { D.g.updateMatrixWorld(); camera.position.copy(_v.set(lx, ly, lz).applyMatrix4(D.rig.root.matrixWorld)); } // the rider leans with the motorcycle
     else camera.position.copy(_v.set(lx, ly, lz).applyQuaternion(D.g.quaternion).add(D.g.position)); // the seat, tilted with the body
-    const down = { sedan: 0.145, bus: 0.32, moto: 0.56, rick: 0.6, van: 0.6, cng: 0.33, leguna: 0.24 }[v.t] ?? 0.18; // looking down to the wheel, the dials or the handlebar
+    const down = { sedan: 0.145, bus: 0.5, moto: 0.56, rick: 0.6, van: 0.6, cng: 0.33, leguna: 0.24 }[v.t] ?? 0.18; // looking down to the wheel, the dials or the handlebar
     camera.rotation.set(clamp(camState.pitch - down, -0.7, 0.5) + q.pitch + (v.t === 'moto' && D.rig ? D.rig.root.rotation.z : 0), v.a - Math.PI / 2 + camState.yaw, v.t === 'moto' && D.rig ? -D.rig.root.rotation.x * 0.55 : 0); // (the head stays more upright than the bike)
     camState.pos.copy(camera.position);
     return;

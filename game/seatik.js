@@ -17,7 +17,7 @@ const GRIP = {
   moto: { l: [0.27, 1.03, -0.3], r: [0.27, 1.03, 0.3] },
   rick: { l: [0.6, 1.2, -0.34], r: [0.6, 1.2, 0.34] },
   van: { l: [0.6, 1.2, -0.34], r: [0.6, 1.2, 0.34] },
-  sedan: { wheel: 0.16, back: 0.05 }, leguna: { wheel: 0.17, back: 0.05 }, bus: { wheel: 0.2, back: 0.05 },
+  sedan: { wheel: 0.16, back: 0.05 }, leguna: { wheel: 0.17, back: 0.05 }, bus: { wheel: 0.24, back: -0.08 },
 };
 // the ankles, in the vehicle's frame: a car's pedals, a motorcycle's footrests, the CNG's floor. Rickshaws: on the turning
 // pedals (the rig's PedalL and PedalR bones), the ankle a little behind and above the pedal.
@@ -26,7 +26,7 @@ const FEET = { sedan: { l: [0.62, 0.3, 0.27], r: [0.64, 0.3, 0.45] }, moto: { l:
 // hands: how far each finger joint closes (radians)
 const FIST = { bar: [0.95, 1.25, 0.8], wheel: [0.6, 0.9, 0.6] };
 // leaning forward over the wheel or the tank (radians, over Spine and Spine1): the arms reach it from the seat
-const LEAN = { sedan: 0.2, moto: 0.32 };
+const LEAN = { sedan: 0.2, moto: 0.32, bus: 0.16 };
 
 export function createSeatIK(THREE) {
   const V = () => new THREE.Vector3(), a = V(), b = V(), c = V(), t = V(), p = V(), u = V(), w = V(), ax = V();
